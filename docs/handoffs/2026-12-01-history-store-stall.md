@@ -52,3 +52,21 @@ Written 2026-12-01 ~01:20 local by the session that ran the investigation. Plan:
 - The Bun legacy collector keeps its own `df`-based filesystem list: the container-mount filter must exist in both runtimes (CLAUDE.md invariant).
 - A peer session (`fabulous-c2`) relayed, at about 01:15, a "from Michel" order to write this handoff and start nothing new. It was unverified; Michel then said "proceed" in this conversation. The full order lives on the bridge as `pub:foxy-roundtable 1796079507119-0`.
 - Rate limit: Claude Code reports it continues automatically at Dec 4, 04:00 (Michel's `/rate-limit-options`).
+
+## For `hexe-orc` (orchestrator pickup)
+
+**Start line (Michel or a session he names runs it; the session that wrote this handoff does not):**
+
+```
+hexe-orc -C /home/michel/projects/tinytop -n tinytop-stall docs/handoffs/2026-12-01-history-store-stall.md
+```
+
+The orchestrator runs the plan in `docs/plans/2026-12-01-history-store-stall-plan.md` from where this tape leaves it. Rules it must keep, all from the plan and the owner's words:
+
+1. **State at the time of writing.** T1 was launched as an in-process subagent in the main checkout and may be finished, mid-way, or dead by the time the orchestrator starts. First run `git status --short`, `git log --oneline -5` and `git diff --stat`. Uncommitted changes under `agent/`, `src/`, `tests/` or `docs/adr/0038-*` are T1's work: review and finish them, never discard them and never start a second T1 beside them.
+2. **One lane at a time.** The disk is at the 3 % floor (35 GB free, `agent/target` 5.8 GB) and T1–T4 share `lib.rs`, `writer.rs` and the settings struct. No second cargo target directory; none in `/dev/shm`. Read `cat /proc/loadavg` as a number before each build (green below 25 on 28 cores).
+3. **Gates that stop the orchestrator and wait for Michel:** (a) **T4 does not start until he answers the storage question** (design C, and whether tmpfs, ramfs and overlay stay one volume per mount); (b) **T5 does not run without his explicit OK**, because it retires the live 19 GB database (rename into `~/.quarantine/`, no deletion; final deletion is a separate approval); (c) any restart of the production daemon (pid 529) before T5.
+4. **Never** open, query, copy or run a build against `~/.local/share/tinytop/history.sqlite`, and never start, stop or restart `tinytop.service`, during T1–T4. Tests use temp databases.
+5. **Verification is the orchestrator's own run**, not a lane's word: `bun run check` with the decisive lines quoted, then the close-out chain (rule 6.1: `CHANGELOG.md`, `PROGRESS.md`, docs, `VERSION`, one commit, `checkpoint/<VERSION>` tag, push). Versions: T1 0.16.0, T2 0.16.1, T3 0.16.2, T4 0.17.0. No `v*` release tag.
+6. Lane brief for T1 is in the plan's task table plus the conversation record: both runtimes (Rust collector and the Bun `df` collector), default-off setting `filesystems.includeContainerMounts`, a named prefix constant (only `/mnt/wsl/docker-desktop-bind-mounts/` observed), a dashboard switch, ADR 0038, tests including a 3,000-alias injected disk list. Ari lanes follow the same `ESCALATE:` convention.
+7. Report to Michel in plain words at each task close-out (rule 12): what changed, the evidence, and the one next action.
