@@ -17,7 +17,7 @@ use std::{
     str::FromStr,
     sync::{Arc, Mutex},
     task::{Context, Poll, Waker},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -62,6 +62,12 @@ pub const MAX_TOP_PROCESS_COUNT: i64 = 50;
 /// Maximum rows deleted per statement in detail/fast-process pruning so a
 /// single delete never monopolizes the SQLite writer connection (T2).
 pub const DETAIL_PRUNE_BATCH_ROWS: i64 = 5_000;
+/// Maximum time a write caller waits to acquire the single writer connection (T3).
+pub const WRITER_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum time a read API caller waits to acquire a read-only connection (T3).
+pub const READER_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Concurrent read-only connections kept for API queries under WAL mode (T3).
+pub const READER_MAX_CONNECTIONS: u32 = 4;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PruneBatchOutcome {
@@ -760,6 +766,7 @@ pub struct HistoryMarker {
 #[derive(Debug, Clone)]
 pub struct SqliteHistoryStore {
     pool: SqlitePool,
+    read_pool: SqlitePool,
     database_path: PathBuf,
     writer_gate: Arc<WriterGate>,
     current_identity: Arc<Mutex<Option<CurrentIdentity>>>,
@@ -1289,15 +1296,23 @@ async fn upsert_filesystem_row(
     Ok(())
 }
 
+fn is_in_memory_sqlite(database_url: &str, db_path: &Path) -> bool {
+    database_url.contains(":memory:")
+        || db_path.as_os_str().is_empty()
+        || db_path == Path::new(":memory:")
+}
+
 impl SqliteHistoryStore {
     pub async fn connect(database_url: &str) -> Result<Self, StoreError> {
         let options = SqliteConnectOptions::from_str(database_url)?.create_if_missing(true);
         let db_path = options.get_filename().to_path_buf();
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
+            .acquire_timeout(WRITER_ACQUIRE_TIMEOUT)
             .connect_with(options)
             .await?;
-        let store = Self {
+        let mut store = Self {
+            read_pool: pool.clone(),
             pool,
             database_path: db_path.clone(),
             writer_gate: Arc::new(WriterGate::default()),
@@ -1313,6 +1328,25 @@ impl SqliteHistoryStore {
         let _migration_report = migration::ensure_schema(&store.pool, &db_path, now_ms()).await?;
         store.migrate_runtime_kind_to_canonical().await?;
         store.prime_writer_state().await?;
+        if !is_in_memory_sqlite(database_url, &db_path) {
+            let read_options = SqliteConnectOptions::from_str(database_url)?
+                .create_if_missing(false)
+                .read_only(true)
+                .busy_timeout(Duration::from_secs(5));
+            store.read_pool = SqlitePoolOptions::new()
+                .max_connections(READER_MAX_CONNECTIONS)
+                .acquire_timeout(READER_ACQUIRE_TIMEOUT)
+                .after_connect(|conn, _meta| {
+                    Box::pin(async move {
+                        sqlx::query("PRAGMA query_only = ON")
+                            .execute(&mut *conn)
+                            .await?;
+                        Ok(())
+                    })
+                })
+                .connect_with(read_options)
+                .await?;
+        }
         Ok(store)
     }
 
@@ -1339,9 +1373,11 @@ impl SqliteHistoryStore {
 
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
+            .acquire_timeout(WRITER_ACQUIRE_TIMEOUT)
             .connect_with(options)
             .await?;
         Ok(Self {
+            read_pool: pool.clone(),
             pool,
             database_path,
             writer_gate: Arc::new(WriterGate::default()),
@@ -1494,13 +1530,21 @@ impl SqliteHistoryStore {
     }
 
     pub async fn close(self) -> Result<(), StoreError> {
+        self.read_pool.close().await;
         self.pool.close().await;
         Ok(())
     }
 
+    #[doc(hidden)]
+    pub async fn acquire_writer_for_test(
+        &self,
+    ) -> Result<sqlx::pool::PoolConnection<Sqlite>, StoreError> {
+        Ok(self.pool.acquire().await?)
+    }
+
     pub async fn user_version(&self) -> Result<i64, StoreError> {
         Ok(sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&self.pool)
+            .fetch_one(&self.read_pool)
             .await?)
     }
 
@@ -1516,7 +1560,7 @@ impl SqliteHistoryStore {
     }
 
     pub async fn get_settings(&self) -> Result<DashboardSettings, StoreError> {
-        let mut connection = self.pool.acquire().await?;
+        let mut connection = self.read_pool.acquire().await?;
         get_settings_on(&mut connection).await
     }
 
@@ -1524,7 +1568,7 @@ impl SqliteHistoryStore {
         &self,
         key: &str,
     ) -> Result<Option<T>, StoreError> {
-        let mut connection = self.pool.acquire().await?;
+        let mut connection = self.read_pool.acquire().await?;
         history_state_get_on(&mut connection, key).await
     }
 
@@ -2177,7 +2221,7 @@ impl SqliteHistoryStore {
             )
             .bind(since_ms)
             .bind(until_ms)
-            .fetch_all(&self.pool)
+            .fetch_all(&self.read_pool)
             .await?;
             return rows
                 .into_iter()
@@ -2221,7 +2265,7 @@ impl SqliteHistoryStore {
         let rows = sqlx::query(AssertSqlSafe(sql))
             .bind(since_ms)
             .bind(until_ms)
-            .fetch_all(&self.pool)
+            .fetch_all(&self.read_pool)
             .await?;
         rows.into_iter().map(tier_bucket_from_row).collect()
     }
@@ -2539,7 +2583,7 @@ impl SqliteHistoryStore {
         .bind(query.since_ms)
         .bind(query.until_ms)
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await?;
 
         self.assemble_history_snapshots(rows, tolerate_process_read_errors)
@@ -2564,7 +2608,7 @@ impl SqliteHistoryStore {
             FROM host_identity
             "#,
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await?
         {
             identities.insert(
@@ -2611,7 +2655,7 @@ impl SqliteHistoryStore {
         )
         .bind(first_ms)
         .bind(last_ms)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await;
         let fast_rows = match fast_rows {
             Ok(rows) => rows,
@@ -2644,7 +2688,7 @@ impl SqliteHistoryStore {
         )
         .bind(first_ms.saturating_sub(fallback_ms))
         .bind(last_ms)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await;
         let minute_rows = match minute_rows {
             Ok(rows) => rows,
@@ -2678,7 +2722,7 @@ impl SqliteHistoryStore {
         )
         .bind(first_ms)
         .bind(last_ms)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await?
         {
             gpus_by_capture
@@ -2738,7 +2782,7 @@ impl SqliteHistoryStore {
         )
         .bind(first_key)
         .bind(last_key)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await?;
         let filesystem_events = sqlx::query(
             r#"
@@ -2763,7 +2807,7 @@ impl SqliteHistoryStore {
         )
         .bind(first_key)
         .bind(last_key)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await?;
         let mut row_index = 0_usize;
         let mut event_index = 0_usize;
@@ -3001,7 +3045,7 @@ impl SqliteHistoryStore {
         .bind(query.until_ms)
         .bind(mount)
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await?;
         let mut samples = rows
             .into_iter()
@@ -3049,7 +3093,7 @@ impl SqliteHistoryStore {
         .bind(query.until_ms)
         .bind(adapter)
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await?;
         let mut samples = rows
             .into_iter()
@@ -3124,7 +3168,7 @@ impl SqliteHistoryStore {
             .bind(query.since_ms)
             .bind(query.until_ms)
             .bind(limit)
-            .fetch_all(&self.pool)
+            .fetch_all(&self.read_pool)
             .await?;
 
         let mut captures = Vec::<HistoryProcessCapture>::new();
@@ -3198,7 +3242,7 @@ impl SqliteHistoryStore {
         .bind(query.since_ms)
         .bind(query.until_ms)
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await?;
 
         let mut markers = rows
@@ -3255,7 +3299,7 @@ impl SqliteHistoryStore {
             FROM metric_samples
             "#,
         )))
-        .fetch_one(&self.pool)
+        .fetch_one(&self.read_pool)
         .await?;
 
         Ok(StoreStats {
@@ -3282,7 +3326,7 @@ impl SqliteHistoryStore {
               AND name IN ('gpu_adapters', 'gpu_samples', 'sensor_dim', 'sensor_samples')
             "#,
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&self.read_pool)
         .await?;
         Ok(OptionalHistoryTables {
             gpu_adapters: row.try_get::<i64, _>("gpu_adapters")? != 0,
@@ -3310,7 +3354,7 @@ impl SqliteHistoryStore {
                 FROM sensor_samples
                 "#,
             )
-            .fetch_one(&self.pool)
+            .fetch_one(&self.read_pool)
             .await?;
             Some(HistoryThermalCoverage {
                 enabled: settings.thermal.enabled,
@@ -3330,7 +3374,7 @@ impl SqliteHistoryStore {
             FROM metric_rollups_1m
             "#,
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&self.read_pool)
         .await?;
         let l3_enabled = self
             .history_state_get::<bool>("l3Enabled")
@@ -3357,7 +3401,7 @@ impl SqliteHistoryStore {
                 tier.table()
             );
             let tier_row = sqlx::query(AssertSqlSafe(sql))
-                .fetch_one(&self.pool)
+                .fetch_one(&self.read_pool)
                 .await?;
             tiers.push(HistoryTierCoverage {
                 tier: match tier {
@@ -3493,7 +3537,7 @@ impl SqliteHistoryStore {
                 "SELECT COUNT(*) FROM metric_samples WHERE captured_at_ms < ?",
             )
             .bind(cutoff_ms)
-            .fetch_one(&self.pool)
+            .fetch_one(&self.read_pool)
             .await?);
         }
 
@@ -3504,7 +3548,7 @@ impl SqliteHistoryStore {
         Ok(sqlx::query_scalar(AssertSqlSafe(sql))
             .bind(tier.resolution_ms())
             .bind(cutoff_ms)
-            .fetch_one(&self.pool)
+            .fetch_one(&self.read_pool)
             .await?)
     }
 
@@ -3517,7 +3561,7 @@ impl SqliteHistoryStore {
                 "SELECT COUNT(*) FROM process_samples_fast WHERE captured_at_ms < ?",
             )
             .bind(cutoff_ms)
-            .fetch_one(&self.pool)
+            .fetch_one(&self.read_pool)
             .await?,
         )
     }
@@ -3526,7 +3570,7 @@ impl SqliteHistoryStore {
         Ok(
             sqlx::query_scalar("SELECT COUNT(*) FROM gpu_samples WHERE captured_at_ms < ?")
                 .bind(cutoff_ms)
-                .fetch_one(&self.pool)
+                .fetch_one(&self.read_pool)
                 .await?,
         )
     }
@@ -3535,7 +3579,7 @@ impl SqliteHistoryStore {
         Ok(
             sqlx::query_scalar("SELECT COUNT(*) FROM sensor_samples WHERE captured_at_ms < ?")
                 .bind(cutoff_ms)
-                .fetch_one(&self.pool)
+                .fetch_one(&self.read_pool)
                 .await?,
         )
     }
@@ -3855,7 +3899,7 @@ impl SqliteHistoryStore {
 
     pub async fn integrity_check(&self) -> Result<String, StoreError> {
         let row = sqlx::query("PRAGMA integrity_check")
-            .fetch_one(&self.pool)
+            .fetch_one(&self.read_pool)
             .await?;
         Ok(row.try_get::<String, _>(0)?)
     }
@@ -3867,11 +3911,11 @@ impl SqliteHistoryStore {
 
     async fn database_bytes(&self) -> Result<i64, StoreError> {
         let page_count = sqlx::query("PRAGMA page_count")
-            .fetch_one(&self.pool)
+            .fetch_one(&self.read_pool)
             .await?
             .try_get::<i64, _>(0)?;
         let page_size = sqlx::query("PRAGMA page_size")
-            .fetch_one(&self.pool)
+            .fetch_one(&self.read_pool)
             .await?
             .try_get::<i64, _>(0)?;
         Ok(page_count.saturating_mul(page_size))
@@ -3903,7 +3947,7 @@ impl SqliteHistoryStore {
             .bind(query.since_ms)
             .bind(query.until_ms)
             .bind(limit)
-            .fetch_all(&self.pool)
+            .fetch_all(&self.read_pool)
             .await?;
 
             let mut points = rows
@@ -3947,7 +3991,7 @@ impl SqliteHistoryStore {
             .bind(query.since_ms)
             .bind(query.until_ms)
             .bind(limit)
-            .fetch_all(&self.pool)
+            .fetch_all(&self.read_pool)
             .await?;
 
         let mut points = rows
@@ -3997,7 +4041,7 @@ impl SqliteHistoryStore {
         .bind(query.since_ms)
         .bind(query.until_ms)
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(&self.read_pool)
         .await?;
 
         let mut markers = Vec::new();

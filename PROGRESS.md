@@ -2,14 +2,16 @@
 
 ## Current Version
 
-- Version: `0.16.1`
+- Version: `0.16.2`
 - Date: 2026-12-04
 - Status: **history store stall and 19 GB growth plan** (`docs/plans/2026-12-01-history-store-stall-plan.md`,
-  approved 2026-12-01) IN PROGRESS. **0.16.0** (T1, ADR 0038) excluded container-runtime mounts by default
-  via opt-in `filesystems.includeContainerMounts` in both runtimes. **0.16.1** (T2) moved history maintenance
-  off the sampler onto a dedicated budgeted background task with 5,000-row batched deletes for detail and
-  gone-mount pruning, logged maintenance duration, and set `MissedTickBehavior::Delay` on the collection loop.
-  Next: T3 (0.16.2, read-only connection pool + visible sampler staleness).
+  approved 2026-12-01) IN PROGRESS — **paused at D1 decision gate before T4**. **0.16.0** (T1, ADR 0038)
+  excluded container-runtime mounts by default via opt-in `filesystems.includeContainerMounts` in both
+  runtimes. **0.16.1** (T2) moved history maintenance off the sampler onto a dedicated budgeted background
+  task with 5,000-row batched deletes and set `MissedTickBehavior::Delay` on the collection loop. **0.16.2**
+  (T3) added a 4-connection read-only SQLite pool (`3 s` acquire timeout) for API reads, exposed `sampler`
+  health and lag on `/version` and `/api/snapshot`, and added the dashboard staleness banner.
+  Next: Michel's decision on D1 (schema v7 storage model, T4 `0.17.0`), then explicit OK for T5 deploy/repair.
 - Completed prior plan (0.15.2, 2026-10-09): the **memory-ranked processes plan** (`docs/plans/2026-10-09-memory-ranked-processes-plan.md`,
   approved 2026-10-09) is built and reviewed. What it delivered, in order: **0.12.1** raised the
   default process count from 8 to 12 and named the constant; **0.13.0** (task 1) made a sample the

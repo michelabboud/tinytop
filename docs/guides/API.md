@@ -79,6 +79,13 @@ Rust response:
       "sqliteUrl": "sqlite:///home/michel/.local/share/tinytop/history.sqlite",
       "sqlitePath": "/home/michel/.local/share/tinytop/history.sqlite"
     }
+  },
+  "sampler": {
+    "lastTickDurationMs": 24,
+    "lastMaintenanceDurationMs": 12,
+    "lastSampleAtMs": 1796338474052,
+    "pollIntervalMs": 1500,
+    "lagMs": 0
   }
 }
 ```
@@ -218,7 +225,7 @@ Response shape:
 }
 ```
 
-The example above is shortened. `filesystemsCapturedAtMs` is Unix time in milliseconds and can be older than `timestamp` between filesystem checks. `cpu.times` is optional: it is present on the Linux collector and absent on the sysinfo-based macOS/Windows collectors. Filesystem rows and pressure data are included when present, `load.runnable`, `load.totalThreads`, and `load.lastPid` are omitted when their collector has no source, and `processes.length` is between `topProcessCount` and twice that (see "The process object" below). `gpus` is absent when no adapter is detected. Each GPU row always carries `id`, `vendor`, `name`, and `driver`; its metric fields are absent when unavailable. `busyPercent` is absent on the first fdinfo tick, on proprietary-NVIDIA identity-only adapters, and whenever the selected source cannot report it. On Linux, fdinfo-derived adapter busy is a lower bound over processes readable by the daemon's user, and `processes[].gpuPercent` covers only those readable processes; `gpuPercent` is absent when no per-process source is available.
+The example above is shortened. The Rust daemon also attaches a `sampler` object (`lastTickDurationMs`, `lastMaintenanceDurationMs`, `lastSampleAtMs`, `pollIntervalMs`, `lagMs`) to `/api/snapshot`, `/snapshot/latest`, `/version`, and `/api/version` computed against the current clock so clients can detect sampler lag immediately even while `/api/snapshot` answers from memory. `filesystemsCapturedAtMs` is Unix time in milliseconds and can be older than `timestamp` between filesystem checks. `cpu.times` is optional: it is present on the Linux collector and absent on the sysinfo-based macOS/Windows collectors. Filesystem rows and pressure data are included when present, `load.runnable`, `load.totalThreads`, and `load.lastPid` are omitted when their collector has no source, and `processes.length` is between `topProcessCount` and twice that (see "The process object" below). `gpus` is absent when no adapter is detected. Each GPU row always carries `id`, `vendor`, `name`, and `driver`; its metric fields are absent when unavailable. `busyPercent` is absent on the first fdinfo tick, on proprietary-NVIDIA identity-only adapters, and whenever the selected source cannot report it. On Linux, fdinfo-derived adapter busy is a lower bound over processes readable by the daemon's user, and `processes[].gpuPercent` covers only those readable processes; `gpuPercent` is absent when no per-process source is available.
 
 #### The process object
 
@@ -818,6 +825,13 @@ Response:
       "sqliteUrl": "sqlite:///home/michel/.local/share/tinytop/history.sqlite",
       "sqlitePath": "/home/michel/.local/share/tinytop/history.sqlite"
     }
+  },
+  "sampler": {
+    "lastTickDurationMs": 24,
+    "lastMaintenanceDurationMs": 12,
+    "lastSampleAtMs": 1796338474052,
+    "pollIntervalMs": 1500,
+    "lagMs": 0
   }
 }
 ```

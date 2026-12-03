@@ -587,6 +587,21 @@ h1 {
   padding: 0.9rem 1rem;
 }
 
+.staleness-banner {
+  border: 1px solid color-mix(in srgb, var(--amber) 55%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--amber) 16%, var(--panel-bg-strong));
+  color: var(--text);
+  font-size: 0.88rem;
+  font-weight: 650;
+  line-height: 1.45;
+  padding: 0.8rem 1rem;
+}
+
+.staleness-banner[hidden] {
+  display: none;
+}
+
 .runtime-origin-notice {
   border: 1px solid color-mix(in srgb, var(--cyan) 46%, var(--border));
   border-radius: 12px;

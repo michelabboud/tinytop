@@ -719,3 +719,94 @@ async fn reconnect_migrates_legacy_debug_runtime_kind_to_canonical() {
 
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[tokio::test]
+async fn read_routes_do_not_block_while_writer_connection_is_held() {
+    // Break caught: with max_connections(1), any API read queues behind a long
+    // write/maintenance transaction until sqlx's acquire timeout expires (T3).
+    let dir = std::env::temp_dir().join(format!(
+        "tinytop-read-pool-test-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let db_path = dir.join("history.sqlite");
+    let database_url = format!("sqlite://{}", db_path.display());
+
+    let store = SqliteHistoryStore::connect(&database_url)
+        .await
+        .expect("store should connect");
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_millis(),
+    )
+    .expect("now_ms fits i64");
+    store
+        .insert_snapshot(now_ms, &snapshot("2026-12-04T00:00:10Z", 25.0))
+        .await
+        .expect("seed snapshot");
+
+    // Hold the sole writer connection open with an active write transaction.
+    let mut writer_conn = store
+        .acquire_writer_for_test()
+        .await
+        .expect("acquire writer");
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *writer_conn)
+        .await
+        .expect("begin immediate on writer");
+
+    let read_result = tokio::time::timeout(std::time::Duration::from_millis(500), async {
+        let settings = store
+            .get_settings()
+            .await
+            .expect("get_settings via read_pool");
+        let stats = store.stats().await.expect("stats via read_pool");
+        let coverage = store
+            .history_coverage(&settings)
+            .await
+            .expect("history_coverage via read_pool");
+        let samples = store
+            .read_history(HistoryQuery {
+                since_ms: Some(now_ms - 60_000),
+                until_ms: None,
+                limit: Some(10),
+            })
+            .await
+            .expect("read_history via read_pool");
+        let points = store
+            .read_history_points(HistoryPointsQuery {
+                since_ms: Some(now_ms - 60_000),
+                until_ms: None,
+                limit: Some(10),
+                source: HistoryPointMode::Auto,
+            })
+            .await
+            .expect("read_history_points via read_pool");
+        let markers = store
+            .read_history_markers(HistoryQuery::default(), 60_000)
+            .await
+            .expect("read_history_markers via read_pool");
+        (stats, coverage, samples, points, markers)
+    })
+    .await
+    .expect("read queries must complete immediately while the writer connection is held");
+
+    assert_eq!(read_result.0.sample_count, 1);
+    assert_eq!(read_result.1.sample_count, 1);
+    assert_eq!(read_result.2.len(), 1);
+    assert_eq!(read_result.3.len(), 1);
+    assert!(read_result.4.is_empty());
+
+    sqlx::query("ROLLBACK")
+        .execute(&mut *writer_conn)
+        .await
+        .expect("rollback writer tx");
+    drop(writer_conn);
+    store.close().await.expect("close store");
+    std::fs::remove_dir_all(dir).ok();
+}

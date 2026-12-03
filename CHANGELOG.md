@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.2 - 2026-12-04
+
+Task 3 of the history store stall and 19 GB growth plan (`docs/plans/2026-12-01-history-store-stall-plan.md`): read routes get their own read-only SQLite connection pool with a shorter acquire timeout, `/version` and `/api/snapshot` expose sampler health and lag, and the dashboard shows a staleness banner when the newest sample falls behind.
+
+- **Dedicated read-only SQLite pool.** `SqliteHistoryStore` now maintains a separate read-only pool (`READER_MAX_CONNECTIONS = 4`, `read_only(true)`, `PRAGMA query_only = ON`, `READER_ACQUIRE_TIMEOUT = 3 s`) for file-backed WAL databases alongside the single writer connection (`WRITER_ACQUIRE_TIMEOUT = 10 s`). API reads (`get_settings`, `history_coverage`, `stats`, `read_history*`, `read_tier_buckets`, `count_*`) no longer queue behind writes or maintenance.
+- **Sampler health and lag on `/version` and `/api/snapshot`.** Both `/version` (`/api/version`) and the `/api/snapshot` (`/snapshot/latest`) response envelope now include a live-computed `sampler` object reporting `lastTickDurationMs`, `lastMaintenanceDurationMs`, `lastSampleAtMs`, `pollIntervalMs`, and `lagMs`.
+- **Dashboard staleness banner.** Added `#staleness-banner` (`role="alert"`, hidden when healthy) driven by `evaluateSampleStaleness` in `ladder-rules.js` (triggers when the newest sample is older than `max(5 s, 3 × pollIntervalMs)` and updates the live badge to **Stale**), with fallback to `snapshot.timestamp` on runtimes without `sampler`.
+- **Tests.** Added `read_routes_do_not_block_while_writer_connection_is_held` (`tinytop-store`), `api_reads_succeed_while_writer_connection_is_held` and `version_and_snapshot_report_sampler_tick_maintenance_and_lag` (`tinytop-agent`), and `tests/dashboard-staleness.test.ts` (Bun).
+
 ## 0.16.1 - 2026-12-04
 
 Task 2 of the history store stall and 19 GB growth plan (`docs/plans/2026-12-01-history-store-stall-plan.md`): history maintenance moves off the sampler tick onto its own budgeted background task with bounded batched deletes, and the collection loop uses `MissedTickBehavior::Delay`.

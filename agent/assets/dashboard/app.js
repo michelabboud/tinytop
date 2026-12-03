@@ -11,6 +11,7 @@ import {
   describeImportPlan,
   describeOtelCoverage,
   disabledMetricsFromSelection,
+  evaluateSampleStaleness,
   exportFilenameFrom,
   fallbackWindowKey,
   formatCount,
@@ -341,6 +342,7 @@ const state = {
 
 const elements = {
   statusMessage: document.querySelector("#status-message"),
+  stalenessBanner: document.querySelector("#staleness-banner"),
   liveDot: document.querySelector("#live-dot"),
   liveLabel: document.querySelector("#live-label"),
   runtimeSummary: document.querySelector("#runtime-summary"),
@@ -3964,6 +3966,15 @@ async function importSettingsFile(file) {
   }
 }
 
+function renderStalenessBanner(snapshot) {
+  const verdict = evaluateSampleStaleness(snapshot, state.pollMs, Date.now());
+  if (elements.stalenessBanner) {
+    setText(elements.stalenessBanner, verdict.stale ? verdict.message : "");
+    setHidden(elements.stalenessBanner, !verdict.stale);
+  }
+  return verdict;
+}
+
 async function fetchSnapshot() {
   if (state.loading || state.paused) return;
   state.loading = true;
@@ -3976,8 +3987,9 @@ async function fetchSnapshot() {
     setHidden(elements.statusMessage, true);
     renderSnapshot(snapshot);
     renderOperatorStatus(snapshot);
+    const staleness = renderStalenessBanner(snapshot);
     void fetchHistoryCoverage();
-    setLiveStatus("live", "Live");
+    setLiveStatus(staleness.stale ? "stale" : "live", staleness.stale ? "Stale" : "Live");
   } catch (error) {
     setHidden(elements.statusMessage, false);
     setText(elements.statusMessage, error instanceof Error ? error.message : "Snapshot failed");

@@ -105,6 +105,60 @@ pub enum DashboardAssets {
     Disabled,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SamplerHealth {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_tick_duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_maintenance_duration_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_sample_at_ms: Option<i64>,
+    poll_interval_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lag_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+struct SamplerHealthState {
+    last_tick_duration_ms: Option<u64>,
+    last_maintenance_duration_ms: Option<u64>,
+    last_sample_at_ms: Option<i64>,
+    poll_interval_ms: u64,
+}
+
+impl SamplerHealthState {
+    fn new(poll_interval_ms: u64) -> Self {
+        Self {
+            last_tick_duration_ms: None,
+            last_maintenance_duration_ms: None,
+            last_sample_at_ms: None,
+            poll_interval_ms: poll_interval_ms.max(250),
+        }
+    }
+
+    fn snapshot(&self, now_ms: i64) -> SamplerHealth {
+        let lag_ms = self.last_sample_at_ms.map(|last_ms| {
+            let age_ms = u64::try_from(now_ms.saturating_sub(last_ms).max(0)).unwrap_or(u64::MAX);
+            age_ms.saturating_sub(self.poll_interval_ms)
+        });
+        SamplerHealth {
+            last_tick_duration_ms: self.last_tick_duration_ms,
+            last_maintenance_duration_ms: self.last_maintenance_duration_ms,
+            last_sample_at_ms: self.last_sample_at_ms,
+            poll_interval_ms: self.poll_interval_ms,
+            lag_ms,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct SnapshotEnvelope<'a> {
+    #[serde(flatten)]
+    snapshot: &'a SystemSnapshot,
+    sampler: SamplerHealth,
+}
+
 #[derive(Clone)]
 pub(crate) struct AppState {
     collector: Arc<Mutex<NativeCollector>>,
@@ -115,6 +169,44 @@ pub(crate) struct AppState {
     embed_frame_ancestors: String,
     otel: Arc<Mutex<OtelStatus>>,
     latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
+    sampler_health: Arc<std::sync::Mutex<SamplerHealthState>>,
+}
+
+impl AppState {
+    fn sampler_health_snapshot(&self) -> SamplerHealth {
+        let now = now_ms().unwrap_or_default();
+        self.sampler_health
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .snapshot(now)
+    }
+
+    fn record_tick_health(&self, sample_at_ms: i64, duration_ms: u64) {
+        let mut health = self
+            .sampler_health
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        health.last_sample_at_ms = Some(sample_at_ms);
+        health.last_tick_duration_ms = Some(duration_ms);
+    }
+
+    fn record_maintenance_duration(&self, duration_ms: u64) {
+        let mut health = self
+            .sampler_health
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        health.last_maintenance_duration_ms = Some(duration_ms);
+    }
+
+    fn record_poll_interval_ms(&self, poll_interval_ms: i64) {
+        if let Ok(ms) = u64::try_from(poll_interval_ms) {
+            let mut health = self
+                .sampler_health
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            health.poll_interval_ms = ms.max(250);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -247,6 +339,7 @@ struct VersionResponse {
     dashboard: &'static str,
     capabilities: Vec<&'static str>,
     daemon: DaemonMetadata,
+    sampler: SamplerHealth,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -313,6 +406,9 @@ pub async fn serve(options: ServeOptions) -> Result<(), ServeError> {
         embed_frame_ancestors: options.embed_frame_ancestors.clone(),
         otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
         latest_snapshot: Arc::new(latest_snapshot),
+        sampler_health: Arc::new(std::sync::Mutex::new(SamplerHealthState::new(
+            options.poll_ms,
+        ))),
     };
 
     configure_collector_if_changed(&state).await;
@@ -398,6 +494,7 @@ async fn health(State(state): State<AppState>) -> Response {
 }
 
 async fn version(State(state): State<AppState>) -> Response {
+    let sampler = state.sampler_health_snapshot();
     no_store(Json(VersionResponse {
         status: "ok",
         app: "tinytop",
@@ -407,6 +504,7 @@ async fn version(State(state): State<AppState>) -> Response {
         dashboard: dashboard_asset_label(&state.dashboard_assets),
         capabilities: capabilities_for_dashboard(&state.dashboard_assets),
         daemon: state.daemon,
+        sampler,
     }))
 }
 
@@ -526,7 +624,11 @@ async fn latest_snapshot(State(state): State<AppState>) -> Result<Response, Serv
     // every production request; the 503 covers only a pre-collection state.
     let snapshot = state.latest_snapshot.borrow().clone();
     let snapshot = snapshot.ok_or(ServeError::NoSnapshotYet)?;
-    Ok(no_store(Json(snapshot.as_ref())).into_response())
+    let envelope = SnapshotEnvelope {
+        snapshot: snapshot.as_ref(),
+        sampler: state.sampler_health_snapshot(),
+    };
+    Ok(no_store(Json(envelope)).into_response())
 }
 
 async fn collect_snapshot(State(state): State<AppState>) -> Result<Response, ServeError> {
@@ -766,19 +868,23 @@ fn should_backfill_empty_history(params: &HistoryParams) -> bool {
 }
 
 pub(crate) async fn collect_and_store(state: &AppState) -> Result<HistorySample, ServeError> {
+    let tick_started = std::time::Instant::now();
     let snapshot = {
         let mut collector = state.collector.lock().await;
         collector.collect()?
     };
+    let captured_at_ms = now_ms()?;
     state
         .latest_snapshot
         .send_replace(Some(Arc::new(snapshot.clone())));
     let sample = state
         .store
-        .insert_snapshot(now_ms()?, &snapshot)
+        .insert_snapshot(captured_at_ms, &snapshot)
         .await
         .map_err(ServeError::from)?;
     configure_collector_if_changed(state).await;
+    let tick_duration_ms = tick_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+    state.record_tick_health(captured_at_ms, tick_duration_ms);
     Ok(sample)
 }
 
@@ -815,6 +921,7 @@ async fn configure_collector_if_changed(state: &AppState) {
             return;
         }
     };
+    state.record_poll_interval_ms(settings.poll_interval_ms);
     let desired = collector_config_from(&settings);
     if applied.as_ref() == Some(&desired) {
         return;
@@ -991,6 +1098,7 @@ async fn maintain_history(
     let report = match tinytop_store::maintenance::maintain(&state.store, settings, now).await {
         Ok(report) => report,
         Err(error) => {
+            state.record_maintenance_duration(error.report.duration_ms);
             eprintln!(
                 "history maintenance completed with an error in {} ms: {error}; partial report: {:?}",
                 error.report.duration_ms, error.report
@@ -998,6 +1106,7 @@ async fn maintain_history(
             return Ok(());
         }
     };
+    state.record_maintenance_duration(report.duration_ms);
     log_maintenance_report(&report);
     Ok(())
 }
@@ -1018,6 +1127,7 @@ async fn maintain_history_with_budget(
     {
         Ok(report) => report,
         Err(error) => {
+            state.record_maintenance_duration(error.report.duration_ms);
             eprintln!(
                 "history maintenance completed with an error in {} ms: {error}; partial report: {:?}",
                 error.report.duration_ms, error.report
@@ -1025,6 +1135,7 @@ async fn maintain_history_with_budget(
             return Ok(());
         }
     };
+    state.record_maintenance_duration(report.duration_ms);
     log_maintenance_report(&report);
     Ok(())
 }
@@ -1874,6 +1985,9 @@ pub(crate) mod tests {
             embed_frame_ancestors: "'self'".to_string(),
             otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
             latest_snapshot: Arc::new(latest_snapshot),
+            sampler_health: Arc::new(std::sync::Mutex::new(SamplerHealthState::new(
+                u64::try_from(settings.poll_interval_ms).unwrap_or(1_500),
+            ))),
         };
         (fixture, state)
     }
@@ -3936,5 +4050,86 @@ pub(crate) mod tests {
             !maintenance_done,
             "two samples should arrive before the 800 ms sleeping maintenance finishes (elapsed={elapsed:?})"
         );
+    }
+
+    #[tokio::test]
+    async fn version_and_snapshot_report_sampler_tick_maintenance_and_lag() {
+        // Break caught: /version or /api/snapshot omits sampler health metrics or
+        // fails to surface growing lag when no fresh sample arrives (T3).
+        let (_fixture, state) = test_state("sampler-health-surface").await;
+        collect_and_store(&state).await.expect("initial sample");
+        run_scheduled_maintenance(
+            &state,
+            tinytop_store::maintenance::DEFAULT_MAINTENANCE_BUDGET,
+        )
+        .await
+        .expect("scheduled maintenance");
+
+        let (v_status, version_json) = request_json(router(state.clone()), "/version").await;
+        assert_eq!(v_status, StatusCode::OK);
+        assert!(version_json["sampler"]["lastTickDurationMs"].is_u64());
+        assert!(version_json["sampler"]["lastMaintenanceDurationMs"].is_u64());
+        assert!(version_json["sampler"]["lastSampleAtMs"].is_i64());
+        assert_eq!(version_json["sampler"]["pollIntervalMs"], json!(1_500));
+        assert!(version_json["sampler"]["lagMs"].is_u64());
+
+        let (s_status, snap_json) = request_json(router(state.clone()), "/api/snapshot").await;
+        assert_eq!(s_status, StatusCode::OK);
+        assert!(snap_json["sampler"]["lastTickDurationMs"].is_u64());
+        assert!(snap_json["sampler"]["lastMaintenanceDurationMs"].is_u64());
+        assert!(snap_json["sampler"]["lastSampleAtMs"].is_i64());
+        assert_eq!(snap_json["sampler"]["pollIntervalMs"], json!(1_500));
+
+        // Simulate a 60-second sampler stall and verify both routes report lag.
+        {
+            let mut health = state.sampler_health.lock().expect("sampler health mutex");
+            health.last_sample_at_ms = Some(now_ms().expect("now") - 60_000);
+        }
+        let (_, stale_version) = request_json(router(state.clone()), "/version").await;
+        let (_, stale_snap) = request_json(router(state.clone()), "/api/snapshot").await;
+        let version_lag = stale_version["sampler"]["lagMs"]
+            .as_u64()
+            .expect("version lagMs");
+        let snap_lag = stale_snap["sampler"]["lagMs"]
+            .as_u64()
+            .expect("snapshot lagMs");
+        assert!(
+            version_lag >= 55_000,
+            "expected >= 55000 ms lag on /version, got {version_lag}"
+        );
+        assert!(
+            snap_lag >= 55_000,
+            "expected >= 55000 ms lag on /api/snapshot, got {snap_lag}"
+        );
+    }
+
+    #[tokio::test]
+    async fn api_reads_succeed_while_writer_connection_is_held() {
+        // Break caught: /api/settings, /api/history, /api/history/points, or
+        // /api/history/coverage stalls behind a busy writer connection (T3).
+        let (_fixture, state) = test_state("api-reads-independent-of-writer").await;
+        collect_and_store(&state).await.expect("seed sample");
+
+        let _writer_conn = state
+            .store
+            .acquire_writer_for_test()
+            .await
+            .expect("hold writer");
+
+        let app = router(state.clone());
+        let results = tokio::time::timeout(Duration::from_millis(500), async {
+            let s = request_json(app.clone(), "/api/settings").await;
+            let c = request_json(app.clone(), "/api/history/coverage").await;
+            let h = request_json(app.clone(), "/api/history").await;
+            let p = request_json(app.clone(), "/api/history/points").await;
+            (s, c, h, p)
+        })
+        .await
+        .expect("read API routes must not block behind a held writer");
+
+        assert_eq!(results.0.0, StatusCode::OK);
+        assert_eq!(results.1.0, StatusCode::OK);
+        assert_eq!(results.2.0, StatusCode::OK);
+        assert_eq!(results.3.0, StatusCode::OK);
     }
 }

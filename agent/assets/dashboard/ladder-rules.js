@@ -979,3 +979,56 @@ export function liveSampleEntersHistory(historyWindowKey) {
 export function liveSampleDrivesTiles(historyWindowKey, selectedAtMs) {
   return !liveSampleEntersHistory(historyWindowKey) && selectedAtMs === null;
 }
+
+export const STALE_SAMPLE_POLL_MULTIPLIER = 3;
+export const MIN_STALE_SAMPLE_AGE_MS = 5_000;
+
+/**
+ * Decide whether the newest live sample is older than a few poll intervals and
+ * should surface a visible staleness banner (T3).
+ *
+ * Uses `snapshot.sampler` when the Rust daemon supplies it and falls back to
+ * `snapshot.timestamp` so legacy Bun and older daemons also report a stalled
+ * sample instead of silently appearing live.
+ */
+export function evaluateSampleStaleness(snapshot, pollIntervalMs, nowMs = Date.now()) {
+  const pollMs = Math.max(250, Number(snapshot?.sampler?.pollIntervalMs ?? pollIntervalMs) || 1_500);
+  const thresholdMs = Math.max(MIN_STALE_SAMPLE_AGE_MS, pollMs * STALE_SAMPLE_POLL_MULTIPLIER);
+  const rawSampleAt = snapshot?.sampler?.lastSampleAtMs;
+  const sampleAtMs =
+    rawSampleAt !== null && rawSampleAt !== undefined && Number.isFinite(Number(rawSampleAt))
+      ? Number(rawSampleAt)
+      : Date.parse(snapshot?.timestamp ?? "");
+  const rawLag = snapshot?.sampler?.lagMs;
+  const hasLag = rawLag !== null && rawLag !== undefined && Number.isFinite(Number(rawLag));
+  const hasTimestamp = Number.isFinite(sampleAtMs);
+
+  if (!hasTimestamp && !hasLag) {
+    return { stale: false, ageMs: 0, lagMs: 0, thresholdMs, message: "" };
+  }
+
+  const ageMs = hasTimestamp ? Math.max(0, nowMs - sampleAtMs) : Math.max(0, Number(rawLag) + pollMs);
+  const lagMs = hasLag ? Math.max(0, Number(rawLag)) : Math.max(0, ageMs - pollMs);
+  if (ageMs <= thresholdMs) {
+    return { stale: false, ageMs, lagMs, thresholdMs, message: "" };
+  }
+
+  const ageSec = Math.round(ageMs / 1_000);
+  const pollSec = (pollMs / 1_000).toFixed(1);
+  const parts = [`Sampler is behind — newest sample is ${ageSec}s old (poll interval ${pollSec}s).`];
+  const rawTick = snapshot?.sampler?.lastTickDurationMs;
+  if (rawTick !== null && rawTick !== undefined && Number.isFinite(Number(rawTick))) {
+    parts.push(`Last tick: ${Math.round(Number(rawTick))} ms.`);
+  }
+  const rawMaint = snapshot?.sampler?.lastMaintenanceDurationMs;
+  if (rawMaint !== null && rawMaint !== undefined && Number.isFinite(Number(rawMaint))) {
+    parts.push(`Last maintenance: ${Math.round(Number(rawMaint))} ms.`);
+  }
+  return {
+    stale: true,
+    ageMs,
+    lagMs,
+    thresholdMs,
+    message: parts.join(" "),
+  };
+}
