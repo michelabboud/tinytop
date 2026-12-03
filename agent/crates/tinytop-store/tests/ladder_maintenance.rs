@@ -1228,3 +1228,129 @@ fn snapshot(captured_at_ms: i64, cpu: f64) -> SystemSnapshot {
         sensors: Vec::new(),
     }
 }
+
+#[tokio::test]
+async fn prune_detail_history_batched_respects_batch_limit_and_time_budget_and_resumes_gone_mounts()
+{
+    // Break caught: detail pruning deletes unboundedly in one giant transaction,
+    // ignores its time budget, or drops a gone mount's marker before draining
+    // its fs_samples rows.
+    let fixture = TempDatabase::new("detail-batched-budget");
+    let store = fixture.store().await;
+    let pool = fixture.pool().await;
+
+    // Seed 12 expired rows for active mount "/" (timestamps 1..=12),
+    // 12 rows + 3 mount events (ending in present=0) for gone mount "/ephemeral",
+    // and 12 expired minute-tier process rows.
+    let mut tx = pool.begin().await.expect("seed tx");
+    sqlx::query("INSERT INTO process_commands (command_id, command) VALUES (1, 'worker')")
+        .execute(&mut *tx)
+        .await
+        .expect("seed command");
+    for ts in 1_i64..=12 {
+        sqlx::query(
+            "INSERT INTO fs_samples (captured_at_ms, mount, filesystem, fs_type, size_bytes, used_bytes, available_bytes, used_percent)
+             VALUES (?1, '/', '/dev/sda1', 'ext4', 100, ?2, 50, 50.0)",
+        )
+        .bind(ts * 1_000)
+        .bind(ts)
+        .execute(&mut *tx)
+        .await
+        .expect("seed active fs_samples");
+        sqlx::query(
+            "INSERT INTO fs_samples (captured_at_ms, mount, filesystem, fs_type, size_bytes, used_bytes, available_bytes, used_percent)
+             VALUES (?1, '/ephemeral', '/dev/sdb1', 'ext4', 100, ?2, 50, 50.0)",
+        )
+        .bind(ts * 1_000)
+        .bind(ts)
+        .execute(&mut *tx)
+        .await
+        .expect("seed gone fs_samples");
+        sqlx::query(
+            "INSERT INTO process_samples (captured_at_ms, rank, pid, command_id, cpu_percent, memory_percent, rss_bytes)
+             VALUES (?1, 0, 42, 1, 1.0, 1.0, 100)",
+        )
+        .bind(ts * 1_000)
+        .execute(&mut *tx)
+        .await
+        .expect("seed process_samples");
+    }
+    for (ts, present) in [(1_000_i64, 1_i64), (5_000, 1), (12_000, 0)] {
+        sqlx::query(
+            "INSERT INTO fs_mount_events (captured_at_ms, mount, present) VALUES (?1, '/ephemeral', ?2)",
+        )
+        .bind(ts)
+        .bind(present)
+        .execute(&mut *tx)
+        .await
+        .expect("seed gone mount events");
+    }
+    sqlx::query(
+        "INSERT INTO fs_mount_events (captured_at_ms, mount, present) VALUES (1000, '/', 1)",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("seed active mount event");
+    tx.commit().await.expect("commit seed");
+
+    let cutoff_ms = 100_000;
+    let first = store
+        .prune_detail_history_batched(cutoff_ms, 5, Some(std::time::Instant::now()))
+        .await
+        .expect("bounded pass should succeed");
+    assert!(
+        first.budget_exhausted,
+        "already-elapsed deadline must stop after the first batch"
+    );
+    assert_eq!(first.deleted, 5, "must delete at most one 5-row batch");
+
+    let gone_events_after_first: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM fs_mount_events WHERE mount = '/ephemeral'")
+            .fetch_one(&pool)
+            .await
+            .expect("count gone events");
+    assert_eq!(
+        gone_events_after_first, 3,
+        "gone-mount events must stay intact until an unbudgeted/follow-up pass reaches them"
+    );
+
+    let rest = store
+        .prune_detail_history_batched(cutoff_ms, 5, None)
+        .await
+        .expect("follow-up pass should drain remaining expired rows");
+    assert!(!rest.budget_exhausted);
+
+    let active_fs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_samples WHERE mount = '/'")
+        .fetch_one(&pool)
+        .await
+        .expect("count active fs");
+    let gone_fs: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM fs_samples WHERE mount = '/ephemeral'")
+            .fetch_one(&pool)
+            .await
+            .expect("count gone fs");
+    let gone_events: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM fs_mount_events WHERE mount = '/ephemeral'")
+            .fetch_one(&pool)
+            .await
+            .expect("count gone events");
+    let remaining_proc: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM process_samples")
+        .fetch_one(&pool)
+        .await
+        .expect("count process_samples");
+
+    assert_eq!(
+        active_fs, 1,
+        "active mount keeps its newest carry-forward floor"
+    );
+    assert_eq!(
+        gone_fs, 0,
+        "gone mount fs_samples must be completely drained"
+    );
+    assert_eq!(
+        gone_events, 0,
+        "gone mount events must be completely drained"
+    );
+    assert_eq!(remaining_proc, 0, "expired process_samples must be drained");
+    pool.close().await;
+}

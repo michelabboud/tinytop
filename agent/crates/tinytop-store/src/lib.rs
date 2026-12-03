@@ -59,6 +59,34 @@ pub const MIN_TOP_PROCESS_COUNT: i64 = 1;
 /// `process_samples_fast` on every tick.
 pub const MAX_TOP_PROCESS_COUNT: i64 = 50;
 
+/// Maximum rows deleted per statement in detail/fast-process pruning so a
+/// single delete never monopolizes the SQLite writer connection (T2).
+pub const DETAIL_PRUNE_BATCH_ROWS: i64 = 5_000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PruneBatchOutcome {
+    pub deleted: u64,
+    pub budget_exhausted: bool,
+}
+
+fn budget_exceeded(deadline: Option<std::time::Instant>) -> bool {
+    deadline.is_some_and(|limit| std::time::Instant::now() >= limit)
+}
+
+pub(crate) async fn yield_once() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await;
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistorySample {
@@ -3530,87 +3558,241 @@ impl SqliteHistoryStore {
         Ok(result.rows_affected())
     }
 
-    pub(crate) async fn prune_detail_history(&self, cutoff_ms: i64) -> Result<u64, StoreError> {
-        let mut transaction = self.pool.begin().await?;
-        let mut deleted = sqlx::query(
-            r#"
-            DELETE FROM fs_samples
-            WHERE captured_at_ms < ?
-              AND captured_at_ms < (
-                SELECT MAX(newest.captured_at_ms)
-                FROM fs_samples newest
-                WHERE newest.mount = fs_samples.mount
-              )
-            "#,
-        )
-        .bind(cutoff_ms)
-        .execute(&mut *transaction)
-        .await?
-        .rows_affected();
-        deleted = deleted.saturating_add(
-            sqlx::query(
+    pub async fn prune_detail_history_batched(
+        &self,
+        cutoff_ms: i64,
+        batch_size: i64,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<PruneBatchOutcome, StoreError> {
+        let batch_size = batch_size.max(1);
+        let mut deleted = 0_u64;
+
+        // 1. Expired fs_samples rows (keeping each mount's newest carry-forward floor).
+        loop {
+            let batch_deleted = sqlx::query(
                 r#"
-                DELETE FROM fs_mount_events
-                WHERE captured_at_ms < ?
-                  AND captured_at_ms < (
-                    SELECT MAX(newest.captured_at_ms)
-                    FROM fs_mount_events newest
-                    WHERE newest.mount = fs_mount_events.mount
-                  )
+                DELETE FROM fs_samples
+                WHERE rowid IN (
+                  SELECT rowid FROM fs_samples
+                  WHERE captured_at_ms < ?1
+                    AND captured_at_ms < (
+                      SELECT MAX(newest.captured_at_ms)
+                      FROM fs_samples newest
+                      WHERE newest.mount = fs_samples.mount
+                    )
+                  ORDER BY captured_at_ms, mount
+                  LIMIT ?2
+                )
                 "#,
             )
             .bind(cutoff_ms)
-            .execute(&mut *transaction)
+            .bind(batch_size)
+            .execute(&self.pool)
             .await?
-            .rows_affected(),
-        );
+            .rows_affected();
+            deleted = deleted.saturating_add(batch_deleted);
+            if batch_deleted < batch_size as u64 {
+                break;
+            }
+            if budget_exceeded(deadline) {
+                return Ok(PruneBatchOutcome {
+                    deleted,
+                    budget_exhausted: true,
+                });
+            }
+            yield_once().await;
+        }
+
+        if budget_exceeded(deadline) {
+            return Ok(PruneBatchOutcome {
+                deleted,
+                budget_exhausted: true,
+            });
+        }
+
+        // 2. Expired fs_mount_events rows (WITHOUT ROWID; keeping each mount's newest event).
+        loop {
+            let batch_deleted = sqlx::query(
+                r#"
+                DELETE FROM fs_mount_events
+                WHERE (mount, captured_at_ms) IN (
+                  SELECT mount, captured_at_ms FROM fs_mount_events
+                  WHERE captured_at_ms < ?1
+                    AND captured_at_ms < (
+                      SELECT MAX(newest.captured_at_ms)
+                      FROM fs_mount_events newest
+                      WHERE newest.mount = fs_mount_events.mount
+                    )
+                  ORDER BY mount, captured_at_ms
+                  LIMIT ?2
+                )
+                "#,
+            )
+            .bind(cutoff_ms)
+            .bind(batch_size)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+            deleted = deleted.saturating_add(batch_deleted);
+            if batch_deleted < batch_size as u64 {
+                break;
+            }
+            if budget_exceeded(deadline) {
+                return Ok(PruneBatchOutcome {
+                    deleted,
+                    budget_exhausted: true,
+                });
+            }
+            yield_once().await;
+        }
+
+        if budget_exceeded(deadline) {
+            return Ok(PruneBatchOutcome {
+                deleted,
+                budget_exhausted: true,
+            });
+        }
+
+        // 3. Gone mounts: drain fs_samples in bounded batches first, then
+        // fs_mount_events oldest-first so an interrupted pass keeps the latest
+        // present = 0 marker and resumes cleanly on the next pass.
         let gone_mounts = sqlx::query_scalar::<_, String>(
             r#"
             SELECT e.mount
             FROM fs_mount_events e
-            WHERE e.captured_at_ms < ?
+            WHERE e.captured_at_ms < ?1
               AND e.present = 0
               AND e.captured_at_ms = (
                 SELECT MAX(newest.captured_at_ms)
                 FROM fs_mount_events newest
                 WHERE newest.mount = e.mount
               )
+            ORDER BY e.mount
             "#,
         )
         .bind(cutoff_ms)
-        .fetch_all(&mut *transaction)
+        .fetch_all(&self.pool)
         .await?;
+
         for mount in gone_mounts {
-            deleted = deleted.saturating_add(
-                sqlx::query("DELETE FROM fs_samples WHERE mount = ?")
-                    .bind(&mount)
-                    .execute(&mut *transaction)
-                    .await?
-                    .rows_affected(),
-            );
-            deleted = deleted.saturating_add(
-                sqlx::query("DELETE FROM fs_mount_events WHERE mount = ?")
-                    .bind(&mount)
-                    .execute(&mut *transaction)
-                    .await?
-                    .rows_affected(),
-            );
+            loop {
+                let batch_deleted = sqlx::query(
+                    r#"
+                    DELETE FROM fs_samples
+                    WHERE rowid IN (
+                      SELECT rowid FROM fs_samples
+                      WHERE mount = ?1
+                      LIMIT ?2
+                    )
+                    "#,
+                )
+                .bind(&mount)
+                .bind(batch_size)
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
+                deleted = deleted.saturating_add(batch_deleted);
+                if batch_deleted < batch_size as u64 {
+                    break;
+                }
+                if budget_exceeded(deadline) {
+                    return Ok(PruneBatchOutcome {
+                        deleted,
+                        budget_exhausted: true,
+                    });
+                }
+                yield_once().await;
+            }
+
+            if budget_exceeded(deadline) {
+                return Ok(PruneBatchOutcome {
+                    deleted,
+                    budget_exhausted: true,
+                });
+            }
+
+            loop {
+                let batch_deleted = sqlx::query(
+                    r#"
+                    DELETE FROM fs_mount_events
+                    WHERE (mount, captured_at_ms) IN (
+                      SELECT mount, captured_at_ms FROM fs_mount_events
+                      WHERE mount = ?1
+                      ORDER BY captured_at_ms ASC
+                      LIMIT ?2
+                    )
+                    "#,
+                )
+                .bind(&mount)
+                .bind(batch_size)
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
+                deleted = deleted.saturating_add(batch_deleted);
+                if batch_deleted < batch_size as u64 {
+                    break;
+                }
+                if budget_exceeded(deadline) {
+                    return Ok(PruneBatchOutcome {
+                        deleted,
+                        budget_exhausted: true,
+                    });
+                }
+                yield_once().await;
+            }
+
+            if budget_exceeded(deadline) {
+                return Ok(PruneBatchOutcome {
+                    deleted,
+                    budget_exhausted: true,
+                });
+            }
         }
-        let processes = sqlx::query("DELETE FROM process_samples WHERE captured_at_ms < ?")
+
+        // 4. Expired minute-tier process_samples rows in bounded batches.
+        loop {
+            let batch_deleted = sqlx::query(
+                r#"
+                DELETE FROM process_samples
+                WHERE rowid IN (
+                  SELECT rowid FROM process_samples
+                  WHERE captured_at_ms < ?1
+                  ORDER BY captured_at_ms, rank
+                  LIMIT ?2
+                )
+                "#,
+            )
             .bind(cutoff_ms)
-            .execute(&mut *transaction)
+            .bind(batch_size)
+            .execute(&self.pool)
             .await?
             .rows_affected();
-        transaction.commit().await?;
-        Ok(deleted.saturating_add(processes))
+            deleted = deleted.saturating_add(batch_deleted);
+            if batch_deleted < batch_size as u64 {
+                break;
+            }
+            if budget_exceeded(deadline) {
+                return Ok(PruneBatchOutcome {
+                    deleted,
+                    budget_exhausted: true,
+                });
+            }
+            yield_once().await;
+        }
+
+        Ok(PruneBatchOutcome {
+            deleted,
+            budget_exhausted: false,
+        })
     }
 
-    pub(crate) async fn prune_process_fast_history(
+    pub(crate) async fn prune_process_fast_history_batched(
         &self,
         cutoff_ms: i64,
-    ) -> Result<u64, StoreError> {
-        const PROCESS_FAST_PRUNE_BATCH: i64 = 5_000;
-
+        batch_size: i64,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<PruneBatchOutcome, StoreError> {
+        let batch_size = batch_size.max(1);
         let mut total = 0_u64;
         loop {
             let deleted = sqlx::query(
@@ -3625,14 +3807,24 @@ impl SqliteHistoryStore {
                 "#,
             )
             .bind(cutoff_ms)
-            .bind(PROCESS_FAST_PRUNE_BATCH)
+            .bind(batch_size)
             .execute(&self.pool)
             .await?
             .rows_affected();
             total = total.saturating_add(deleted);
-            if deleted < PROCESS_FAST_PRUNE_BATCH as u64 {
-                return Ok(total);
+            if deleted < batch_size as u64 {
+                return Ok(PruneBatchOutcome {
+                    deleted: total,
+                    budget_exhausted: false,
+                });
             }
+            if budget_exceeded(deadline) {
+                return Ok(PruneBatchOutcome {
+                    deleted: total,
+                    budget_exhausted: true,
+                });
+            }
+            yield_once().await;
         }
     }
 

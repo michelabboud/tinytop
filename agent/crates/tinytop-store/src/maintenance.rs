@@ -1,5 +1,7 @@
+use std::time::{Duration, Instant};
+
 use crate::{
-    DashboardSettings, SqliteHistoryStore, StoreError,
+    DETAIL_PRUNE_BATCH_ROWS, DashboardSettings, SqliteHistoryStore, StoreError,
     archive::{ARCHIVE_BATCH_ROWS, MAX_ARCHIVE_BATCHES_PER_TICK, archive_paths, move_expired_l4},
     ladder::{Tier, TierBucket, bucket_start_for, fold, grace_ms, is_complete},
     retention_ladder::{ArchiveSettings, RetentionLadder},
@@ -8,6 +10,10 @@ use crate::{
 const MAX_PROMOTIONS_PER_TICK: i64 = 50;
 const ORPHAN_COMMAND_PRUNE_BATCH: i64 = 1_000;
 const DAY_MS: i64 = 86_400_000;
+
+/// Default wall-clock budget for a single scheduled maintenance pass so
+/// background pruning yields back cleanly and never starves the sampler (T2).
+pub const DEFAULT_MAINTENANCE_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LadderConfig {
@@ -33,6 +39,24 @@ pub struct MaintenanceReport {
     pub orphan_commands: u64,
     pub expired_l4: i64,
     pub archived_l4: i64,
+    pub duration_ms: u64,
+    pub budget_exhausted: bool,
+}
+
+impl MaintenanceReport {
+    pub fn has_work(&self) -> bool {
+        self.promoted_l3 > 0
+            || self.promoted_l4 > 0
+            || self.pruned.iter().any(|count| *count > 0)
+            || self.detail_rows > 0
+            || self.detail_rows_pruned > 0
+            || self.gpu_rows > 0
+            || self.sensor_rows > 0
+            || self.process_fast_rows > 0
+            || self.orphan_commands > 0
+            || self.expired_l4 > 0
+            || self.archived_l4 > 0
+    }
 }
 
 #[derive(Debug)]
@@ -77,6 +101,31 @@ pub async fn maintain(
             .to_ladder_config(settings.poll_interval_ms),
         &settings.retention_ladder.archive,
         now_ms,
+        None,
+    )
+    .await
+}
+
+/// Run one maintenance pass bounded by a wall-clock `budget`. Long-running
+/// batch deletes stop cleanly when the deadline elapses and resume on the next
+/// scheduled pass.
+// StoreError boxing is a Phase-3 refactor.
+#[allow(clippy::result_large_err)]
+pub async fn maintain_with_budget(
+    store: &SqliteHistoryStore,
+    settings: &DashboardSettings,
+    now_ms: i64,
+    budget: Duration,
+) -> Result<MaintenanceReport, MaintenanceError> {
+    settings.validate()?;
+    maintain_with_archive(
+        store,
+        &settings
+            .retention_ladder
+            .to_ladder_config(settings.poll_interval_ms),
+        &settings.retention_ladder.archive,
+        now_ms,
+        Some(Instant::now() + budget),
     )
     .await
 }
@@ -89,7 +138,15 @@ pub async fn maintain_with_config(
     config: &LadderConfig,
     now_ms: i64,
 ) -> Result<MaintenanceReport, MaintenanceError> {
-    maintain_with_archive(store, config, &ArchiveSettings::default(), now_ms).await
+    maintain_with_archive(store, config, &ArchiveSettings::default(), now_ms, None).await
+}
+
+fn budget_exceeded(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|limit| Instant::now() >= limit)
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis().min(u64::MAX as u128) as u64
 }
 
 // StoreError boxing is a Phase-3 refactor.
@@ -99,7 +156,9 @@ async fn maintain_with_archive(
     config: &LadderConfig,
     archive: &ArchiveSettings,
     now_ms: i64,
+    deadline: Option<Instant>,
 ) -> Result<MaintenanceReport, MaintenanceError> {
+    let started = Instant::now();
     let mut report = MaintenanceReport::default();
     let mut first_error = None;
 
@@ -225,29 +284,53 @@ async fn maintain_with_archive(
     }
 
     match store
-        .prune_detail_history(now_ms.saturating_sub(config.l2_keep_ms))
+        .prune_detail_history_batched(
+            now_ms.saturating_sub(config.l2_keep_ms),
+            DETAIL_PRUNE_BATCH_ROWS,
+            deadline,
+        )
         .await
     {
-        Ok(count) => {
-            report.detail_rows_pruned = count;
-            if count > 0 {
-                eprintln!("history maintenance info: deleted {count} expired detail rows");
+        Ok(outcome) => {
+            report.detail_rows_pruned = outcome.deleted;
+            if outcome.budget_exhausted {
+                report.budget_exhausted = true;
+            }
+            if outcome.deleted > 0 {
+                eprintln!(
+                    "history maintenance info: deleted {} expired detail rows",
+                    outcome.deleted
+                );
             }
         }
         Err(error) => record_step_error(&mut first_error, "prune detail rows", error),
     }
 
-    match store
-        .prune_process_fast_history(now_ms.saturating_sub(config.process_fast_keep_ms))
-        .await
-    {
-        Ok(count) => {
-            report.process_fast_rows = count;
-            if count > 0 {
-                eprintln!("history maintenance info: deleted {count} expired fast process rows");
+    if !report.budget_exhausted && !budget_exceeded(deadline) {
+        match store
+            .prune_process_fast_history_batched(
+                now_ms.saturating_sub(config.process_fast_keep_ms),
+                DETAIL_PRUNE_BATCH_ROWS,
+                deadline,
+            )
+            .await
+        {
+            Ok(outcome) => {
+                report.process_fast_rows = outcome.deleted;
+                if outcome.budget_exhausted {
+                    report.budget_exhausted = true;
+                }
+                if outcome.deleted > 0 {
+                    eprintln!(
+                        "history maintenance info: deleted {} expired fast process rows",
+                        outcome.deleted
+                    );
+                }
             }
+            Err(error) => record_step_error(&mut first_error, "prune fast process rows", error),
         }
-        Err(error) => record_step_error(&mut first_error, "prune fast process rows", error),
+    } else {
+        report.budget_exhausted = true;
     }
 
     // A command can only become orphaned when process rows are deleted.
@@ -255,6 +338,8 @@ async fn maintain_with_archive(
         .detail_rows_pruned
         .saturating_add(report.process_fast_rows)
         > 0
+        && !report.budget_exhausted
+        && !budget_exceeded(deadline)
     {
         loop {
             match store
@@ -266,6 +351,11 @@ async fn maintain_with_archive(
                     if count < ORPHAN_COMMAND_PRUNE_BATCH as u64 {
                         break;
                     }
+                    if budget_exceeded(deadline) {
+                        report.budget_exhausted = true;
+                        break;
+                    }
+                    crate::yield_once().await;
                 }
                 Err(error) => {
                     record_step_error(&mut first_error, "prune orphan commands", error);
@@ -279,6 +369,16 @@ async fn maintain_with_archive(
                 report.orphan_commands
             );
         }
+    }
+
+    if report.budget_exhausted || budget_exceeded(deadline) {
+        report.budget_exhausted = true;
+        report.duration_ms = elapsed_ms(started);
+        return if let Some(error) = first_error {
+            Err(MaintenanceError { report, error })
+        } else {
+            Ok(report)
+        };
     }
 
     let l2_dependent_watermark = if config.l3.is_some() {
@@ -340,6 +440,7 @@ async fn maintain_with_archive(
         }
     }
 
+    report.duration_ms = elapsed_ms(started);
     if let Some(error) = first_error {
         Err(MaintenanceError { report, error })
     } else {

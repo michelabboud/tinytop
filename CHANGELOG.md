@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.16.1 - 2026-12-04
+
+Task 2 of the history store stall and 19 GB growth plan (`docs/plans/2026-12-01-history-store-stall-plan.md`): history maintenance moves off the sampler tick onto its own budgeted background task with bounded batched deletes, and the collection loop uses `MissedTickBehavior::Delay`.
+
+- **Maintenance off the sampler.** `collect_and_store` no longer awaits `maintain_history` on every sampling tick. Scheduled maintenance runs in its own background task (`spawn_maintenance_loop`, every `30 s`, `MissedTickBehavior::Delay`) with a `2 s` wall-clock budget (`DEFAULT_MAINTENANCE_BUDGET`), and logs `duration_ms` and `budget_exhausted` whenever work ran, the budget expired, or a pass took `>= 100 ms`.
+- **Bounded batched deletes for detail and gone-mount pruning.** `prune_detail_history_batched` applies the 5,000-row batch pattern (`DETAIL_PRUNE_BATCH_ROWS`) to `fs_samples`, `fs_mount_events` (`WITHOUT ROWID`), gone-mount `fs_samples` and `fs_mount_events` (oldest-first so a mid-mount budget stop preserves the latest `present = 0` marker and resumes cleanly), `process_samples`, and `process_samples_fast`, yielding between batches and stopping when the time budget expires.
+- **No burst catch-up after a slow tick.** `spawn_collection_loop` now sets `tokio::time::MissedTickBehavior::Delay` on its collection interval, closing the 2026-10-09 `BACKLOG.md` item.
+- **Tests.** Added `sleeping_maintenance_step_does_not_delay_the_next_sample` and `collect_and_store_does_not_run_maintenance_inline` in `tinytop-agent`, plus `prune_detail_history_batched_respects_batch_limit_and_time_budget_and_resumes_gone_mounts` in `tinytop-store`.
+
 ## 0.16.0 - 2026-12-04
 
 Task 1 of the history store stall and 19 GB growth plan (`docs/plans/2026-12-01-history-store-stall-plan.md`, ADR 0038): container-runtime mounts are excluded by default in both runtimes and opt-in through Settings.

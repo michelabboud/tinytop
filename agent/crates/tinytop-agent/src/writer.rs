@@ -45,6 +45,8 @@ const DEFAULT_HISTORY_LIMIT: i64 = 120;
 const OTEL_TICK_SECS: u64 = 5;
 const OTEL_SETTINGS_ERROR_RETRY_SECS: u64 = 60;
 const OTEL_EXPORT_TIMEOUT_SECS: u64 = 10;
+const MAINTENANCE_INTERVAL_SECS: u64 = 30;
+const SLOW_MAINTENANCE_LOG_MS: u64 = 100;
 
 #[derive(Default)]
 struct OtelSchedule {
@@ -329,6 +331,11 @@ pub async fn serve(options: ServeOptions) -> Result<(), ServeError> {
         )
         .await?;
     let _collection_task = spawn_collection_loop(state.clone(), options.poll_ms);
+    let _maintenance_task = spawn_maintenance_loop(
+        state.clone(),
+        Duration::from_secs(MAINTENANCE_INTERVAL_SECS),
+        tinytop_store::maintenance::DEFAULT_MAINTENANCE_BUDGET,
+    );
     let _cold_export_task = spawn_cold_export_loop(state.clone());
     let _disk_check_task = spawn_disk_check_loop(state.clone());
     let _otel_export_task =
@@ -771,8 +778,6 @@ pub(crate) async fn collect_and_store(state: &AppState) -> Result<HistorySample,
         .insert_snapshot(now_ms()?, &snapshot)
         .await
         .map_err(ServeError::from)?;
-    let settings = state.store.get_settings().await?;
-    maintain_history(state, &settings).await?;
     configure_collector_if_changed(state).await;
     Ok(sample)
 }
@@ -959,6 +964,25 @@ pub(crate) fn spawn_otel_export_loop(state: AppState, tick: Duration) -> JoinHan
     })
 }
 
+fn log_maintenance_report(report: &tinytop_store::maintenance::MaintenanceReport) {
+    if report.has_work() || report.budget_exhausted || report.duration_ms >= SLOW_MAINTENANCE_LOG_MS
+    {
+        eprintln!(
+            "history maintenance info: duration_ms={} budget_exhausted={} promoted_l3={} promoted_l4={} pruned={:?} detail_pruned={} fast_pruned={} orphans={} expired_l4={} archived_l4={}",
+            report.duration_ms,
+            report.budget_exhausted,
+            report.promoted_l3,
+            report.promoted_l4,
+            report.pruned,
+            report.detail_rows_pruned,
+            report.process_fast_rows,
+            report.orphan_commands,
+            report.expired_l4,
+            report.archived_l4,
+        );
+    }
+}
+
 async fn maintain_history(
     state: &AppState,
     settings: &DashboardSettings,
@@ -968,28 +992,91 @@ async fn maintain_history(
         Ok(report) => report,
         Err(error) => {
             eprintln!(
-                "history maintenance completed with an error: {error}; partial report: {:?}",
-                error.report
+                "history maintenance completed with an error in {} ms: {error}; partial report: {:?}",
+                error.report.duration_ms, error.report
             );
             return Ok(());
         }
     };
-    if report != tinytop_store::maintenance::MaintenanceReport::default() {
-        eprintln!("history maintenance debug: {report:?}");
-    }
-    if report.pruned.iter().any(|count| *count > 0) || report.expired_l4 > 0 {
-        eprintln!(
-            "history maintenance info: deleted tier rows {:?}, expired L4 rows {}, archived L4 rows {}",
-            report.pruned, report.expired_l4, report.archived_l4
-        );
-    }
+    log_maintenance_report(&report);
     Ok(())
+}
+
+async fn maintain_history_with_budget(
+    state: &AppState,
+    settings: &DashboardSettings,
+    budget: Duration,
+) -> Result<(), ServeError> {
+    let now = now_ms()?;
+    let report = match tinytop_store::maintenance::maintain_with_budget(
+        &state.store,
+        settings,
+        now,
+        budget,
+    )
+    .await
+    {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!(
+                "history maintenance completed with an error in {} ms: {error}; partial report: {:?}",
+                error.report.duration_ms, error.report
+            );
+            return Ok(());
+        }
+    };
+    log_maintenance_report(&report);
+    Ok(())
+}
+
+async fn run_scheduled_maintenance(state: &AppState, budget: Duration) -> Result<(), ServeError> {
+    let settings = state.store.get_settings().await?;
+    maintain_history_with_budget(state, &settings, budget).await
+}
+
+fn spawn_maintenance_loop(
+    state: AppState,
+    interval_duration: Duration,
+    budget: Duration,
+) -> JoinHandle<()> {
+    spawn_maintenance_loop_with(interval_duration, true, move || {
+        let state = state.clone();
+        async move {
+            if let Err(error) = run_scheduled_maintenance(&state, budget).await {
+                eprintln!("scheduled maintenance failed: {error}");
+            }
+        }
+    })
+}
+
+fn spawn_maintenance_loop_with<F, Fut>(
+    interval_duration: Duration,
+    skip_initial_tick: bool,
+    mut step: F,
+) -> JoinHandle<()>
+where
+    F: FnMut() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send,
+{
+    let interval_duration = interval_duration.max(Duration::from_millis(10));
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(interval_duration);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        if skip_initial_tick {
+            interval.tick().await;
+        }
+        loop {
+            interval.tick().await;
+            step().await;
+        }
+    })
 }
 
 fn spawn_collection_loop(state: AppState, poll_ms: u64) -> JoinHandle<()> {
     let interval_ms = poll_ms.max(250);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(interval_ms));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             interval.tick().await;
             if let Err(error) = collect_and_store(&state).await {
@@ -3737,5 +3824,117 @@ pub(crate) mod tests {
             .expect("markers should read");
         assert_eq!(markers.len(), 1);
         assert_eq!(markers[0].details, json!({ "changed": ["otel"] }));
+    }
+
+    #[tokio::test]
+    async fn collect_and_store_does_not_run_maintenance_inline() {
+        // Break caught: collect_and_store still awaits maintain_history inline on
+        // every sampler tick instead of leaving pruning to the maintenance task.
+        let (_fixture, state) = test_state("collect-no-inline-maintenance").await;
+        let aged_ms = now_ms().expect("now") - (10 * 86_400_000_i64);
+        insert_fixture_snapshot(&state.store, aged_ms).await;
+
+        collect_and_store(&state).await.expect("sampler tick");
+        let after_tick = state
+            .store
+            .read_history(HistoryQuery {
+                since_ms: Some(aged_ms),
+                until_ms: Some(aged_ms),
+                limit: Some(5),
+            })
+            .await
+            .expect("read aged row after tick");
+        assert_eq!(
+            after_tick.len(),
+            1,
+            "sampler tick must not run retention pruning inline"
+        );
+
+        run_scheduled_maintenance(
+            &state,
+            tinytop_store::maintenance::DEFAULT_MAINTENANCE_BUDGET,
+        )
+        .await
+        .expect("scheduled maintenance");
+        let after_maintenance = state
+            .store
+            .read_history(HistoryQuery {
+                since_ms: Some(aged_ms),
+                until_ms: Some(aged_ms),
+                limit: Some(5),
+            })
+            .await
+            .expect("read aged row after maintenance");
+        assert_eq!(
+            after_maintenance.len(),
+            0,
+            "scheduled maintenance task must prune expired rows"
+        );
+    }
+
+    #[tokio::test]
+    async fn sleeping_maintenance_step_does_not_delay_the_next_sample() {
+        // Break caught: a slow or sleeping maintenance step blocks the sampler loop
+        // from emitting the next live sample on cadence (T2 regression).
+        let (_fixture, state) = test_state("sleeping-maintenance-does-not-block-sampler").await;
+        #[cfg(target_os = "linux")]
+        {
+            let mut collector = state.collector.lock().await;
+            *collector =
+                tinytop_collectors::linux::LinuxCollector::default().with_disk_source(|| {
+                    vec![tinytop_collectors::linux::DiskEntry {
+                        name: "/dev/sdd".to_string(),
+                        fs_type: "ext4".to_string(),
+                        mount: std::path::PathBuf::from("/"),
+                        total_bytes: 1_000_000,
+                        available_bytes: 500_000,
+                    }]
+                });
+        }
+        // Prime the first-sample 200 ms CPU baseline so subsequent ticks run at
+        // steady-state speed.
+        collect_and_store(&state).await.expect("warmup sample");
+
+        let maint_started = Arc::new(tokio::sync::Notify::new());
+        let maint_finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let started_signal = Arc::clone(&maint_started);
+        let finished_flag = Arc::clone(&maint_finished);
+
+        let maintenance_task =
+            spawn_maintenance_loop_with(Duration::from_millis(20), false, move || {
+                let started_signal = Arc::clone(&started_signal);
+                let finished_flag = Arc::clone(&finished_flag);
+                async move {
+                    started_signal.notify_one();
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    finished_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+
+        // Wait until the sleeping maintenance step is actively in flight.
+        tokio::time::timeout(Duration::from_secs(2), maint_started.notified())
+            .await
+            .expect("maintenance step should start promptly");
+
+        let mut rx = state.latest_snapshot.subscribe();
+        let collection_task = spawn_collection_loop(state.clone(), 250);
+
+        let started_sampling = std::time::Instant::now();
+        for sample_index in 1..=2 {
+            tokio::time::timeout(Duration::from_millis(600), rx.changed())
+                .await
+                .unwrap_or_else(|_| panic!("sample #{sample_index} was delayed by maintenance"))
+                .expect("snapshot channel open");
+        }
+        let elapsed = started_sampling.elapsed();
+        let maintenance_done = maint_finished.load(std::sync::atomic::Ordering::SeqCst);
+
+        collection_task.abort();
+        maintenance_task.abort();
+
+        assert!(
+            !maintenance_done,
+            "two samples should arrive before the 800 ms sleeping maintenance finishes (elapsed={elapsed:?})"
+        );
     }
 }
