@@ -3,6 +3,7 @@
     all(feature = "windows-collector", target_os = "windows"),
 ))]
 mod common;
+pub mod container_mounts;
 pub mod gpu;
 #[cfg(all(feature = "linux-collector", target_os = "linux"))]
 pub mod linux;
@@ -29,7 +30,8 @@ pub type CollectorResult<T> = Result<T, CollectorError>;
 pub const DEFAULT_TOP_PROCESS_COUNT: usize = 12;
 
 /// Runtime collector settings. These defaults mirror the store's
-/// `topProcessCount` and `retentionLadder.detailIntervalSec` defaults. The
+/// `topProcessCount`, `retentionLadder.detailIntervalSec` and
+/// `filesystems.includeContainerMounts` defaults. The
 /// daemon configures its collector before the first sample, so they govern only
 /// `tinytop-agent collect --json` and direct collector tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +40,11 @@ pub struct CollectorConfig {
     pub filesystems_interval: Duration,
     pub thermal_enabled: bool,
     pub thermal_extra_chips: Vec<String>,
+    /// Keep mounts under a container-runtime root (see
+    /// [`container_mounts::CONTAINER_RUNTIME_MOUNT_PREFIXES`]) in the sample.
+    /// Off by default: one container host can add thousands of aliased mounts
+    /// (ADR 0038).
+    pub include_container_mounts: bool,
 }
 
 impl Default for CollectorConfig {
@@ -47,6 +54,7 @@ impl Default for CollectorConfig {
             filesystems_interval: Duration::from_secs(60),
             thermal_enabled: false,
             thermal_extra_chips: Vec::new(),
+            include_container_mounts: false,
         }
     }
 }

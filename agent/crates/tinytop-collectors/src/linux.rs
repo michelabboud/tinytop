@@ -25,6 +25,7 @@ use tinytop_types::{
 
 use crate::{
     Collector, CollectorConfig, CollectorError, CollectorResult,
+    container_mounts::is_container_runtime_mount,
     gpu::{GpuAdapter, GpuBackend, GpuScanStats, attach_gpu, detect_backend},
     process_rank::rank_processes,
     thermal::{self, ThermalSensor},
@@ -89,6 +90,20 @@ pub struct LinuxSlowSources {
     pub df_blocks_text: String,
     pub df_inodes_text: String,
 }
+
+/// One mounted filesystem as the slow tick enumerates it, before it becomes
+/// `df`-compatible text. This is the seam a test uses to give the collector a
+/// disk list of its own ([`LinuxCollector::with_disk_source`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiskEntry {
+    pub name: String,
+    pub fs_type: String,
+    pub mount: PathBuf,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
+type DiskSource = Box<dyn FnMut() -> Vec<DiskEntry> + Send>;
 
 struct LinuxSlowCache {
     taken_at: Instant,
@@ -223,6 +238,11 @@ pub struct LinuxCollector {
     gpu: Option<Box<dyn GpuBackend>>,
     gpu_adapters: Vec<GpuAdapter>,
     gpu_detector: Option<GpuDetector>,
+    disk_source: DiskSource,
+    /// Set when a configuration change alters which mounts the sample keeps,
+    /// so the next collection enumerates filesystems again instead of serving
+    /// the cached list until the filesystem interval runs out (ADR 0031).
+    slow_refresh_pending: bool,
     thermal_sensors: Vec<ThermalSensor>,
     thermal_root: PathBuf,
     thermal_enabled: bool,
@@ -250,6 +270,8 @@ impl Default for LinuxCollector {
             gpu: detect_backend(),
             gpu_adapters: Vec::new(),
             gpu_detector: Some(Box::new(detect_backend)),
+            disk_source: Box::new(read_disk_entries),
+            slow_refresh_pending: false,
             thermal_sensors: Vec::new(),
             thermal_root: PathBuf::from(DEFAULT_THERMAL_ROOT),
             thermal_enabled: false,
@@ -276,6 +298,8 @@ impl LinuxCollector {
             gpu: None,
             gpu_adapters: Vec::new(),
             gpu_detector: None,
+            disk_source: Box::new(read_disk_entries),
+            slow_refresh_pending: false,
             thermal_sensors: Vec::new(),
             thermal_root: PathBuf::from(DEFAULT_THERMAL_ROOT),
             thermal_enabled: false,
@@ -298,6 +322,19 @@ impl LinuxCollector {
         let mut collector = Self::without_gpu(Box::new(Instant::now));
         collector.gpu = Some(backend);
         collector
+    }
+
+    /// Replace the filesystem enumeration with `source`, called once per slow
+    /// tick in place of the `sysinfo` disk list. Everything after it — the
+    /// container-mount filter, the inode reads, the snapshot — runs unchanged.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_disk_source(
+        mut self,
+        source: impl FnMut() -> Vec<DiskEntry> + Send + 'static,
+    ) -> Self {
+        self.disk_source = Box::new(source);
+        self
     }
 
     #[doc(hidden)]
@@ -331,11 +368,16 @@ impl LinuxCollector {
 
         let now = (self.clock)();
         let first_slow_tick = self.slow_cache.is_none();
-        let slow_due = self.slow_cache.as_ref().is_none_or(|cache| {
-            now.duration_since(cache.taken_at) >= self.config.filesystems_interval
-        });
+        let slow_due = self.slow_refresh_pending
+            || self.slow_cache.as_ref().is_none_or(|cache| {
+                now.duration_since(cache.taken_at) >= self.config.filesystems_interval
+            });
         if slow_due {
-            let sources = collect_slow_sources()?;
+            let sources = collect_slow_sources_from(
+                (self.disk_source)(),
+                self.config.include_container_mounts,
+            )?;
+            self.slow_refresh_pending = false;
             self.slow_enumerations = self.slow_enumerations.saturating_add(1);
             self.slow_cache = Some(LinuxSlowCache {
                 taken_at: now,
@@ -413,6 +455,9 @@ impl Collector for LinuxCollector {
         self.thermal_enabled = config.thermal_enabled;
         self.thermal_extra_chips
             .clone_from(&config.thermal_extra_chips);
+        if self.config.include_container_mounts != config.include_container_mounts {
+            self.slow_refresh_pending = true;
+        }
         if self.config != config {
             self.config = config;
         }
@@ -542,10 +587,23 @@ fn collect_fast_sources_with(
     })
 }
 
+/// The slow sources with a fresh filesystem enumeration, keeping the default
+/// set of mounts (container-runtime mounts left out; ADR 0038).
 pub fn collect_slow_sources() -> CollectorResult<LinuxSlowSources> {
-    let disks = Disks::new_with_refreshed_list_specifics(
-        DiskRefreshKind::nothing().with_kind().with_storage(),
-    );
+    collect_slow_sources_from(
+        read_disk_entries(),
+        CollectorConfig::default().include_container_mounts,
+    )
+}
+
+/// The slow sources for an already enumerated disk list. Mounts under a
+/// container-runtime root are dropped here, before their inodes are read and
+/// before they reach the snapshot, unless `include_container_mounts` is set.
+pub fn collect_slow_sources_from(
+    disks: Vec<DiskEntry>,
+    include_container_mounts: bool,
+) -> CollectorResult<LinuxSlowSources> {
+    let disks = keep_mounts(disks, include_container_mounts);
     Ok(LinuxSlowSources {
         captured_at_ms: now_unix_ms()?,
         hostname: System::host_name().unwrap_or_else(|| "unknown".to_string()),
@@ -556,9 +614,39 @@ pub fn collect_slow_sources() -> CollectorResult<LinuxSlowSources> {
         kernel_release: System::kernel_version().unwrap_or_else(|| env::consts::OS.to_string()),
         wsl_distro_name: env::var("WSL_DISTRO_NAME").ok(),
         wsl_interop: env::var("WSL_INTEROP").ok(),
-        df_blocks_text: sysinfo_df_blocks_text(&disks),
+        df_blocks_text: df_blocks_text(&disks),
         df_inodes_text: statvfs_inodes_text(&disks),
     })
+}
+
+/// The mounts a sample keeps: all of them when `include_container_mounts` is
+/// set, otherwise every mount that is not under a container-runtime root.
+fn keep_mounts(disks: Vec<DiskEntry>, include_container_mounts: bool) -> Vec<DiskEntry> {
+    if include_container_mounts {
+        return disks;
+    }
+    disks
+        .into_iter()
+        .filter(|disk| !is_container_runtime_mount(&path_to_string(&disk.mount)))
+        .collect()
+}
+
+/// Enumerate mounted filesystems through `sysinfo`.
+pub fn read_disk_entries() -> Vec<DiskEntry> {
+    let disks = Disks::new_with_refreshed_list_specifics(
+        DiskRefreshKind::nothing().with_kind().with_storage(),
+    );
+    disks
+        .list()
+        .iter()
+        .map(|disk| DiskEntry {
+            name: os_str_to_string(disk.name()),
+            fs_type: os_str_to_string(disk.file_system()),
+            mount: disk.mount_point().to_path_buf(),
+            total_bytes: disk.total_space(),
+            available_bytes: disk.available_space(),
+        })
+        .collect()
 }
 
 /// Collect every source in one shot, including a fresh filesystem enumeration.
@@ -1134,22 +1222,22 @@ fn procfs_loadavg_text() -> CollectorResult<String> {
     ))
 }
 
-fn sysinfo_df_blocks_text(disks: &Disks) -> String {
+fn df_blocks_text(disks: &[DiskEntry]) -> String {
     let mut lines = vec!["Filesystem Type 1-blocks Used Available Use% Mounted on".to_string()];
-    for disk in disks.list() {
-        let size = disk.total_space();
-        let available = disk.available_space();
+    for disk in disks {
+        let size = disk.total_bytes;
+        let available = disk.available_bytes;
         let used = size.saturating_sub(available);
         let used_percent = percent(used, size);
         lines.push(format!(
             "{} {} {} {} {} {}% {}",
-            os_str_to_string(disk.name()),
-            os_str_to_string(disk.file_system()),
+            disk.name,
+            disk.fs_type,
             size,
             used,
             available,
             used_percent,
-            path_to_string(disk.mount_point()),
+            path_to_string(&disk.mount),
         ));
     }
     lines.join("\n")
@@ -1161,18 +1249,19 @@ fn sysinfo_df_blocks_text(disks: &Disks) -> String {
 /// collector deliberately avoids subprocesses (ADR 0005/0012 and the
 /// `linux_collector_does_not_shell_out_for_host_metrics` guard test), so it reads
 /// the same numbers directly via `statvfs`: `f_files` is the total inode count and
-/// `f_ffree` the free count. We iterate the *same* `Disks` list already used for
-/// the block-usage text so the mount strings match exactly and
+/// `f_ffree` the free count. We iterate the *same* filtered [`DiskEntry`] list
+/// already used for the block-usage text, so the mount strings match exactly,
+/// no excluded container mount is ever stat'ed, and
 /// [`merge_filesystems`] can join blocks to inodes by mount. The output is fed
 /// through the existing [`parse_inodes`] path unchanged.
 ///
 /// A mount we cannot stat (permission denied, disappeared, or an unresponsive
 /// network filesystem) is simply omitted, leaving its inode fields null — the
 /// same result the previous `String::new()` placeholder produced.
-fn statvfs_inodes_text(disks: &Disks) -> String {
+fn statvfs_inodes_text(disks: &[DiskEntry]) -> String {
     let mut lines = vec!["Filesystem Type Inodes IUsed IFree IUse% Mounted on".to_string()];
-    for disk in disks.list() {
-        let mount = disk.mount_point();
+    for disk in disks {
+        let mount = disk.mount.as_path();
         let Ok(stat) = rustix::fs::statvfs(mount) else {
             continue;
         };
@@ -1181,8 +1270,8 @@ fn statvfs_inodes_text(disks: &Disks) -> String {
         let used = total.saturating_sub(free);
         lines.push(format!(
             "{} {} {} {} {} {}% {}",
-            os_str_to_string(disk.name()),
-            os_str_to_string(disk.file_system()),
+            disk.name,
+            disk.fs_type,
             total,
             used,
             free,

@@ -7,6 +7,9 @@ export type DashboardSettings = {
   rollupRetentionDays: number;
   topProcessCount: number;
   redactionDefault: boolean;
+  filesystems: {
+    includeContainerMounts: boolean;
+  };
   thresholds: {
     cpuWarn: number;
     cpuCritical: number;
@@ -44,6 +47,9 @@ export const DEFAULT_DASHBOARD_SETTINGS: DashboardSettings = {
   rollupRetentionDays: 30,
   topProcessCount: DEFAULT_TOP_PROCESS_COUNT,
   redactionDefault: false,
+  filesystems: {
+    includeContainerMounts: false,
+  },
   thresholds: {
     cpuWarn: 80,
     cpuCritical: 95,
@@ -83,6 +89,7 @@ const allowedHistoryWindows = new Set([
 export function cloneDashboardSettings(settings = DEFAULT_DASHBOARD_SETTINGS): DashboardSettings {
   return {
     ...settings,
+    filesystems: { ...settings.filesystems },
     thresholds: { ...settings.thresholds },
     enabledSections: { ...settings.enabledSections },
   };
@@ -103,6 +110,18 @@ export function normalizeDashboardSettings(value: unknown): DashboardSettings {
   next.rollupRetentionDays = numberValue(incoming.rollupRetentionDays, next.rollupRetentionDays);
   next.topProcessCount = numberValue(incoming.topProcessCount, next.topProcessCount);
   next.redactionDefault = Boolean(incoming.redactionDefault);
+  if (incoming.filesystems !== undefined) {
+    if (!incoming.filesystems || typeof incoming.filesystems !== "object" || Array.isArray(incoming.filesystems)) {
+      throw new Error("filesystems must be an object");
+    }
+    const rawInclude = (incoming.filesystems as Record<string, unknown>).includeContainerMounts;
+    if (rawInclude !== undefined && typeof rawInclude !== "boolean") {
+      throw new Error("filesystems.includeContainerMounts must be a boolean");
+    }
+    next.filesystems = {
+      includeContainerMounts: rawInclude ?? next.filesystems.includeContainerMounts,
+    };
+  }
   next.thresholds = {
     cpuWarn: numberValue(incoming.thresholds?.cpuWarn, next.thresholds.cpuWarn),
     cpuCritical: numberValue(incoming.thresholds?.cpuCritical, next.thresholds.cpuCritical),

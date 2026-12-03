@@ -2,9 +2,13 @@
 
 ## Current Version
 
-- Version: `0.15.2`
-- Date: 2026-10-09
-- Status: the **memory-ranked processes plan** (`docs/plans/2026-10-09-memory-ranked-processes-plan.md`,
+- Version: `0.16.0`
+- Date: 2026-12-04
+- Status: **history store stall and 19 GB growth plan** (`docs/plans/2026-12-01-history-store-stall-plan.md`,
+  approved 2026-12-01) IN PROGRESS. **0.16.0** (T1, ADR 0038) excludes container-runtime mounts by default
+  via opt-in `filesystems.includeContainerMounts` (default `false`) in both Rust and Bun collectors, Settings
+  (General → Daemon), and export/import. Next: T2 (0.16.1, maintenance off the sampler + `MissedTickBehavior::Delay`).
+- Completed prior plan (0.15.2, 2026-10-09): the **memory-ranked processes plan** (`docs/plans/2026-10-09-memory-ranked-processes-plan.md`,
   approved 2026-10-09) is built and reviewed. What it delivered, in order: **0.12.1** raised the
   default process count from 8 to 12 and named the constant; **0.13.0** (task 1) made a sample the
   union of two lists, the top N by CPU and the top N by memory, where memory is RSS plus swap, and

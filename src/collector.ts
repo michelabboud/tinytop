@@ -1,4 +1,5 @@
 import os from "node:os";
+import { isContainerRuntimeMount } from "./container-mounts";
 import {
   calculateCpuUsage,
   detectLinuxRuntime,
@@ -45,6 +46,10 @@ export type SnapshotSources = {
   dfBlocksText: string;
   dfInodesText: string;
   processes: ProcessSnapshot[];
+};
+
+export type SnapshotBuildOptions = {
+  includeContainerMounts?: boolean;
 };
 
 export type FilesystemSnapshot = FilesystemBlocks & {
@@ -129,10 +134,17 @@ function parsePrettyName(osReleaseText: string): string {
   return pretty || "Linux";
 }
 
-function mergeFilesystems(blocks: FilesystemBlocks[], inodeText: string): FilesystemSnapshot[] {
+function mergeFilesystems(
+  blocks: FilesystemBlocks[],
+  inodeText: string,
+  includeContainerMounts = false,
+): FilesystemSnapshot[] {
   const inodes = parseInodeDf(inodeText);
+  const kept = includeContainerMounts
+    ? blocks
+    : blocks.filter((filesystem) => !isContainerRuntimeMount(filesystem.mount));
 
-  return blocks.map((filesystem) => {
+  return kept.map((filesystem) => {
     const inode = inodes.get(filesystem.mount);
     return {
       ...filesystem,
@@ -143,11 +155,18 @@ function mergeFilesystems(blocks: FilesystemBlocks[], inodeText: string): Filesy
   });
 }
 
-export function buildSnapshotFromSources(sources: SnapshotSources): SystemSnapshot {
+export function buildSnapshotFromSources(
+  sources: SnapshotSources,
+  options: SnapshotBuildOptions = {},
+): SystemSnapshot {
   const memory = parseMeminfo(sources.meminfoText);
   const previousCpu = parseProcStat(sources.previousProcStatText);
   const currentCpu = parseProcStat(sources.currentProcStatText);
-  const filesystems = mergeFilesystems(parseDfBlocks(sources.dfBlocksText), sources.dfInodesText);
+  const filesystems = mergeFilesystems(
+    parseDfBlocks(sources.dfBlocksText),
+    sources.dfInodesText,
+    options.includeContainerMounts === true,
+  );
 
   return {
     timestamp: sources.timestamp,
@@ -376,10 +395,11 @@ export async function collectSources(previousProcStatText?: string): Promise<Sna
 
 export async function collectSnapshot(
   previousProcStatText?: string,
+  options: SnapshotBuildOptions = {},
 ): Promise<{ snapshot: SystemSnapshot; currentProcStatText: string }> {
   const sources = await collectSources(previousProcStatText);
   return {
-    snapshot: buildSnapshotFromSources(sources),
+    snapshot: buildSnapshotFromSources(sources, options),
     currentProcStatText: sources.currentProcStatText,
   };
 }

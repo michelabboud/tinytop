@@ -14,8 +14,9 @@ use std::{
 
 use tinytop_collectors::{
     Collector, CollectorConfig, DEFAULT_TOP_PROCESS_COUNT,
+    container_mounts::is_container_runtime_mount,
     linux::{
-        LinuxCollector, SWAP_READ_BUDGET_PER_TICK, SwapScanStats,
+        DiskEntry, LinuxCollector, SWAP_READ_BUDGET_PER_TICK, SwapScanStats,
         build_linux_snapshot_from_sources, calculate_cpu_usage, decode_proc_mount_escape,
         detect_linux_runtime, parse_df_blocks, parse_loadavg, parse_meminfo, parse_pressure,
         parse_proc_stat, parse_vm_swap, scan_process_swap,
@@ -974,4 +975,162 @@ fn live_swap_read_cost_on_this_host() {
         median <= SWAP_READ_BUDGET_PER_TICK,
         "median swap read {median:?} exceeds the {SWAP_READ_BUDGET_PER_TICK:?} per-tick budget"
     );
+}
+
+/// 3,000 aliases of one disk under the bind-mount root observed on 2026-12-01,
+/// plus five ordinary host mounts. The paths need not exist: a mount that
+/// cannot be stat'ed is kept with null inode fields, exactly as on a live host.
+fn docker_desktop_disks() -> Vec<DiskEntry> {
+    let disk = |name: &str, mount: String| DiskEntry {
+        name: name.to_string(),
+        fs_type: "ext4".to_string(),
+        mount: PathBuf::from(mount),
+        total_bytes: 1_081_101_176_832,
+        available_bytes: 36_507_222_016,
+    };
+    let mut disks = vec![
+        disk("/dev/sdd", "/".to_string()),
+        disk("C:\\", "/mnt/c".to_string()),
+        disk("/dev/sdd", "/mnt/wsl".to_string()),
+        disk("/dev/sdd", "/var/lib/docker".to_string()),
+        disk("/dev/sdd", "/var/lib/dockerfoo".to_string()),
+    ];
+    disks.extend((0..3_000).map(|index| {
+        disk(
+            "/dev/sdd",
+            format!("/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/{index:064x}"),
+        )
+    }));
+    disks
+}
+
+fn injected_collector() -> (LinuxCollector, Arc<Mutex<Duration>>, Arc<AtomicU64>) {
+    let base = Instant::now();
+    let offset = Arc::new(Mutex::new(Duration::ZERO));
+    let clock_offset = Arc::clone(&offset);
+    let reads = Arc::new(AtomicU64::new(0));
+    let source_reads = Arc::clone(&reads);
+    let collector =
+        LinuxCollector::with_clock(move || base + *clock_offset.lock().expect("test clock mutex"))
+            .with_disk_source(move || {
+                source_reads.fetch_add(1, Ordering::SeqCst);
+                docker_desktop_disks()
+            });
+    (collector, offset, reads)
+}
+
+#[test]
+fn container_runtime_mounts_are_dropped_by_default() {
+    // Break caught: 3,000 aliased Docker Desktop mounts reach the snapshot and
+    // the history store on a default install (the 2026-12-01 19 GB database).
+    let (mut collector, _offset, _reads) = injected_collector();
+
+    let snapshot = collector.collect().expect("default collection");
+
+    let mounts = snapshot
+        .filesystems
+        .iter()
+        .map(|filesystem| filesystem.mount.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        mounts,
+        [
+            "/",
+            "/mnt/c",
+            "/mnt/wsl",
+            "/var/lib/docker",
+            "/var/lib/dockerfoo"
+        ]
+    );
+}
+
+#[test]
+fn container_runtime_mounts_are_kept_when_the_operator_opts_in() {
+    // Break caught: the opt-in switch has no effect, or drops real mounts with them.
+    let (mut collector, _offset, _reads) = injected_collector();
+    collector.configure(CollectorConfig {
+        include_container_mounts: true,
+        ..CollectorConfig::default()
+    });
+
+    let snapshot = collector.collect().expect("opted-in collection");
+
+    assert_eq!(snapshot.filesystems.len(), 3_005);
+    assert_eq!(
+        snapshot
+            .filesystems
+            .iter()
+            .filter(|filesystem| is_container_runtime_mount(&filesystem.mount))
+            .count(),
+        3_000
+    );
+}
+
+#[test]
+fn the_snapshot_payload_shrinks_with_the_default() {
+    // Break caught: the filter runs after serialisation, or only in the UI, and
+    // the 1 MB filesystems array still crosses /api/snapshot.
+    let (mut default_collector, _offset, _reads) = injected_collector();
+    let default_bytes = serde_json::to_vec(
+        &default_collector
+            .collect()
+            .expect("default collection")
+            .filesystems,
+    )
+    .expect("serialise default filesystems")
+    .len();
+
+    let (mut opted_in, _offset, _reads) = injected_collector();
+    opted_in.configure(CollectorConfig {
+        include_container_mounts: true,
+        ..CollectorConfig::default()
+    });
+    let opted_in_bytes =
+        serde_json::to_vec(&opted_in.collect().expect("opted-in collection").filesystems)
+            .expect("serialise opted-in filesystems")
+            .len();
+
+    eprintln!("filesystems payload: default {default_bytes} B, opted in {opted_in_bytes} B");
+    assert!(default_bytes < 2_048, "{default_bytes} bytes");
+    assert!(
+        opted_in_bytes > 500 * default_bytes,
+        "{opted_in_bytes} bytes"
+    );
+}
+
+#[test]
+fn toggling_container_mounts_re_enumerates_on_the_next_collection() {
+    // Break caught: a saved switch waits up to a whole filesystem interval
+    // before the dashboard changes (ADR 0031: a settings write applies at once).
+    let (mut collector, offset, reads) = injected_collector();
+    assert_eq!(collector.collect().expect("first").filesystems.len(), 5);
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    *offset.lock().expect("test clock mutex") = Duration::from_secs(1);
+    collector.configure(CollectorConfig {
+        include_container_mounts: true,
+        ..CollectorConfig::default()
+    });
+    assert_eq!(
+        collector.collect().expect("opted in").filesystems.len(),
+        3_005
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    // An unchanged configuration keeps serving the cache.
+    collector.configure(CollectorConfig {
+        include_container_mounts: true,
+        ..CollectorConfig::default()
+    });
+    *offset.lock().expect("test clock mutex") = Duration::from_secs(2);
+    assert_eq!(
+        collector.collect().expect("cached").filesystems.len(),
+        3_005
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    collector.configure(CollectorConfig::default());
+    *offset.lock().expect("test clock mutex") = Duration::from_secs(3);
+    assert_eq!(collector.collect().expect("opted out").filesystems.len(), 5);
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
 }

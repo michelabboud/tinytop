@@ -793,6 +793,7 @@ pub(crate) fn collector_config_from(settings: &DashboardSettings) -> CollectorCo
         filesystems_interval,
         thermal_enabled: settings.thermal.enabled,
         thermal_extra_chips: settings.thermal.extra_chips.clone(),
+        include_container_mounts: settings.filesystems.include_container_mounts,
     }
 }
 
@@ -2965,6 +2966,99 @@ pub(crate) mod tests {
             .await
             .expect("unchanged thermal tick");
         assert_eq!(state.collector.lock().await.configure_calls(), 4);
+
+        changed.filesystems.include_container_mounts = true;
+        state
+            .store
+            .put_settings(&changed)
+            .await
+            .expect("enabled container mounts settings should persist");
+        collect_and_store(&state)
+            .await
+            .expect("container-mounts-enabled tick");
+        assert_eq!(state.collector.lock().await.configure_calls(), 5);
+        let applied = state
+            .collector_config
+            .lock()
+            .await
+            .clone()
+            .expect("collector config should be recorded");
+        assert!(applied.include_container_mounts);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn api_snapshot_excludes_container_mounts_by_default_and_shrinks_payload() {
+        // Break caught: /api/snapshot serves 3,000 aliased Docker mounts or does not
+        // respond when filesystems.includeContainerMounts is toggled via PUT /api/settings.
+        let (_fixture, state) = test_state("snapshot-container-mounts").await;
+        {
+            let mut collector = state.collector.lock().await;
+            let mut disks = vec![
+                tinytop_collectors::linux::DiskEntry {
+                    name: "/dev/sdd".to_string(),
+                    fs_type: "ext4".to_string(),
+                    mount: std::path::PathBuf::from("/"),
+                    total_bytes: 1_081_101_176_832,
+                    available_bytes: 36_507_222_016,
+                },
+                tinytop_collectors::linux::DiskEntry {
+                    name: "C:\\".to_string(),
+                    fs_type: "9p".to_string(),
+                    mount: std::path::PathBuf::from("/mnt/c"),
+                    total_bytes: 1_999_017_865_216,
+                    available_bytes: 183_106_330_624,
+                },
+            ];
+            disks.extend(
+                (0..3_000).map(|index| tinytop_collectors::linux::DiskEntry {
+                    name: "/dev/sdd".to_string(),
+                    fs_type: "ext4".to_string(),
+                    mount: std::path::PathBuf::from(format!(
+                        "/mnt/wsl/docker-desktop-bind-mounts/Ubuntu/{index:064x}"
+                    )),
+                    total_bytes: 1_081_101_176_832,
+                    available_bytes: 36_507_222_016,
+                }),
+            );
+            *collector = tinytop_collectors::linux::LinuxCollector::default()
+                .with_disk_source(move || disks.clone());
+        }
+
+        collect_and_store(&state).await.expect("default collect");
+        let (status, default_json) = request_json(router(state.clone()), "/api/snapshot").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            default_json["filesystems"].as_array().map(Vec::len),
+            Some(2),
+            "default /api/snapshot must exclude container mounts"
+        );
+        let default_bytes = serde_json::to_vec(&default_json)
+            .expect("serialize default snapshot")
+            .len();
+
+        let mut settings =
+            serde_json::to_value(state.store.get_settings().await.expect("settings"))
+                .expect("settings json");
+        settings["filesystems"]["includeContainerMounts"] = json!(true);
+        let (put_status, put_body) =
+            put_json(router(state.clone()), "/api/settings", settings).await;
+        assert_eq!(put_status, StatusCode::OK, "{put_body}");
+
+        collect_and_store(&state).await.expect("opted-in collect");
+        let (status, opted_in_json) = request_json(router(state.clone()), "/api/snapshot").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            opted_in_json["filesystems"].as_array().map(Vec::len),
+            Some(3_002)
+        );
+        let opted_in_bytes = serde_json::to_vec(&opted_in_json)
+            .expect("serialize opted-in snapshot")
+            .len();
+        assert!(
+            opted_in_bytes > default_bytes * 20,
+            "default={default_bytes}B opted_in={opted_in_bytes}B"
+        );
     }
 
     #[tokio::test]

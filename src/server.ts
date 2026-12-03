@@ -1,4 +1,4 @@
-import { collectSnapshot, type SystemSnapshot } from "./collector";
+import { collectSnapshot, type SnapshotBuildOptions, type SystemSnapshot } from "./collector";
 import { defaultHistoryDbPath, type HistoryQuery, type HistorySample } from "./history-store";
 import { cloneDashboardSettings, normalizeDashboardSettings } from "./settings";
 import { TINYTOP_DASHBOARD_CAPABILITIES, versionMetadata } from "./version";
@@ -17,7 +17,7 @@ type SnapshotResult = {
 
 type FetchHandlerOptions = {
   publicDir: string;
-  collect?: (previousProcStatText?: string) => Promise<SnapshotResult>;
+  collect?: (previousProcStatText?: string, options?: SnapshotBuildOptions) => Promise<SnapshotResult>;
   readHistory?: (query: HistoryQuery) => Promise<HistorySample[]> | HistorySample[];
   writerFetch?: (pathnameWithSearch: string) => Promise<Response>;
 };
@@ -262,7 +262,9 @@ export function createFetchHandler(options: FetchHandlerOptions): (request: Requ
         }
 
         if (!options.collect) return jsonError("Snapshot provider is not configured", 503);
-        const result = await options.collect(previousProcStatText);
+        const result = await options.collect(previousProcStatText, {
+          includeContainerMounts: dashboardSettings.filesystems.includeContainerMounts,
+        });
         previousProcStatText = result.currentProcStatText;
         return Response.json(result.snapshot, {
           headers: {

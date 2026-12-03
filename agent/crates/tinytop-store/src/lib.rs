@@ -1,5 +1,6 @@
 pub mod archive;
 pub mod disk;
+pub mod filesystem_settings;
 pub mod ladder;
 pub mod maintenance;
 pub mod migration;
@@ -37,6 +38,7 @@ pub use crate::disk::{
     DiskCheckReport, DiskTransition, FreeBytesProvider, SysinfoFreeBytes, apply_disk_measurement,
     check_disk,
 };
+use crate::filesystem_settings::FilesystemSettings;
 use crate::ladder::{RawSampleRow, Stat, Tier, TierBucket, fold, raw_is_partial, raw_to_bucket};
 pub use crate::migration::pre_image_path;
 use crate::otel_settings::OtelSettings;
@@ -99,6 +101,8 @@ pub struct DashboardSettings {
     pub otel: OtelSettings,
     #[serde(default = "ThermalSettings::default_for_serde")]
     pub thermal: ThermalSettings,
+    #[serde(default = "FilesystemSettings::default_for_serde")]
+    pub filesystems: FilesystemSettings,
     #[serde(default = "default_target_database_bytes")]
     pub target_database_bytes: i64,
     pub top_process_count: i64,
@@ -151,6 +155,7 @@ impl Default for DashboardSettings {
             retention_ladder: RetentionLadder::default(),
             otel: OtelSettings::default(),
             thermal: ThermalSettings::default(),
+            filesystems: FilesystemSettings::default(),
             target_database_bytes: default_target_database_bytes(),
             top_process_count: DEFAULT_TOP_PROCESS_COUNT,
             redaction_default: false,
@@ -197,6 +202,15 @@ impl DashboardSettings {
         let has_retention_ladder = document.get("retentionLadder").is_some();
         let has_otel = document.get("otel").is_some();
         let has_thermal = document.get("thermal").is_some();
+        let has_filesystems = match document.get("filesystems") {
+            None => false,
+            Some(value) if value.is_object() => true,
+            Some(_) => {
+                return Err(StoreError::Validation(
+                    "filesystems must be an object".to_string(),
+                ));
+            }
+        };
         let mut settings: Self = serde_json::from_value(document).map_err(|error| {
             StoreError::Validation(format!("settings document could not be decoded: {error}"))
         })?;
@@ -224,6 +238,11 @@ impl DashboardSettings {
         if !has_thermal {
             settings.thermal = persisted
                 .map(|value| value.thermal.clone())
+                .unwrap_or_default();
+        }
+        if !has_filesystems {
+            settings.filesystems = persisted
+                .map(|value| value.filesystems.clone())
                 .unwrap_or_default();
         }
         Ok(settings)
@@ -256,6 +275,9 @@ impl DashboardSettings {
         }
         if previous.thermal != next.thermal {
             changed.push("thermal");
+        }
+        if previous.filesystems != next.filesystems {
+            changed.push("filesystems");
         }
         if previous.target_database_bytes != next.target_database_bytes {
             changed.push("targetDatabaseBytes");

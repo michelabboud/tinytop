@@ -17,7 +17,10 @@ use tinytop_types::{
     SwapSnapshot, SystemSnapshot,
 };
 
-use crate::{CollectorConfig, CollectorError, CollectorResult, process_rank::rank_processes};
+use crate::{
+    CollectorConfig, CollectorError, CollectorResult, container_mounts::is_container_runtime_mount,
+    process_rank::rank_processes,
+};
 
 struct SysinfoSlowCache {
     taken_at: Instant,
@@ -48,6 +51,11 @@ impl Default for SysinfoCollector {
 
 impl SysinfoCollector {
     pub fn configure(&mut self, config: CollectorConfig) {
+        // A change in which mounts the sample keeps applies on the next
+        // collection, not when the filesystem interval next runs out (ADR 0031).
+        if self.config.include_container_mounts != config.include_container_mounts {
+            self.slow_cache = None;
+        }
         if self.config != config {
             self.config = config;
         }
@@ -72,7 +80,7 @@ impl SysinfoCollector {
             self.slow_cache = Some(SysinfoSlowCache {
                 taken_at: now,
                 captured_at_ms: now_unix_ms()?,
-                filesystems: native_filesystems(&disks),
+                filesystems: native_filesystems(&disks, self.config.include_container_mounts),
                 hostname: System::host_name().unwrap_or_else(|| "unknown".to_string()),
                 distro: System::long_os_version()
                     .or_else(System::name)
@@ -168,10 +176,16 @@ impl SysinfoCollector {
     }
 }
 
-fn native_filesystems(disks: &Disks) -> Vec<FilesystemSnapshot> {
+/// Mounts under a container-runtime root are left out unless
+/// `include_container_mounts` is set (ADR 0038).
+fn native_filesystems(disks: &Disks, include_container_mounts: bool) -> Vec<FilesystemSnapshot> {
     disks
         .list()
         .iter()
+        .filter(|disk| {
+            include_container_mounts
+                || !is_container_runtime_mount(&path_to_string(disk.mount_point()))
+        })
         .map(|disk| {
             let size = disk.total_space();
             let available = disk.available_space();

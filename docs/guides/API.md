@@ -281,6 +281,7 @@ Response:
   "targetDatabaseBytes": 134217728,
   "topProcessCount": 12,
   "redactionDefault": false,
+  "filesystems": { "includeContainerMounts": false },
   "thermal": { "enabled": false, "extraChips": [] },
   "otel": {
     "enabled": false,

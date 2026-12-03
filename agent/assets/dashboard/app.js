@@ -210,6 +210,9 @@ const DEFAULT_DAEMON_SETTINGS = {
     enabled: false,
     extraChips: [],
   },
+  filesystems: {
+    includeContainerMounts: false,
+  },
   targetDatabaseBytes: 128 * 1024 * 1024,
   topProcessCount: DEFAULT_TOP_PROCESS_COUNT,
   redactionDefault: false,
@@ -515,6 +518,7 @@ const elements = {
   applyAdvancedSettingsButton: document.querySelector("#apply-advanced-settings-button"),
   daemonDbBudgetMib: document.querySelector("#daemon-db-budget-mib"),
   daemonTopProcessCount: document.querySelector("#daemon-top-process-count"),
+  daemonIncludeContainerMounts: document.querySelector("#daemon-include-container-mounts"),
   daemonCpuWarn: document.querySelector("#daemon-cpu-warn"),
   daemonCpuCritical: document.querySelector("#daemon-cpu-critical"),
   daemonMemoryWarn: document.querySelector("#daemon-memory-warn"),
@@ -647,6 +651,10 @@ function cloneSettings(settings = DEFAULT_DAEMON_SETTINGS) {
       ...settings.thermal,
       extraChips: [...(settings.thermal?.extraChips ?? [])],
     },
+    filesystems: {
+      ...DEFAULT_DAEMON_SETTINGS.filesystems,
+      ...(settings.filesystems ?? {}),
+    },
   };
 }
 
@@ -702,6 +710,11 @@ function normalizeSettings(settings) {
       ? [...settings.thermal.extraChips]
       : [...fallback.thermal.extraChips],
   };
+  const filesystems = {
+    ...fallback.filesystems,
+    ...(settings.filesystems && typeof settings.filesystems === "object" ? settings.filesystems : {}),
+    includeContainerMounts: Boolean(settings.filesystems?.includeContainerMounts),
+  };
 
   return {
     ...fallback,
@@ -716,6 +729,7 @@ function normalizeSettings(settings) {
     retentionLadder,
     otel,
     thermal,
+    filesystems,
     thresholds: normalizeThresholds(settings.thresholds),
     enabledSections: {
       ...fallback.enabledSections,
@@ -758,6 +772,7 @@ function settingsFormControls() {
     elements.daemonThermalExtraChips,
     elements.daemonDbBudgetMib,
     elements.daemonTopProcessCount,
+    elements.daemonIncludeContainerMounts,
     elements.daemonCpuWarn,
     elements.daemonCpuCritical,
     elements.daemonMemoryWarn,
@@ -3133,6 +3148,7 @@ function populateDaemonSettings(settings, { resetBaseline = true } = {}) {
   }
   setControlValue(elements.daemonDbBudgetMib, Math.round(nextSettings.targetDatabaseBytes / 1024 / 1024));
   setControlValue(elements.daemonTopProcessCount, nextSettings.topProcessCount);
+  setCheckboxValue(elements.daemonIncludeContainerMounts, nextSettings.filesystems.includeContainerMounts);
   setControlValue(elements.daemonCpuWarn, nextSettings.thresholds.cpuWarn);
   setControlValue(elements.daemonCpuCritical, nextSettings.thresholds.cpuCritical);
   setControlValue(elements.daemonMemoryWarn, nextSettings.thresholds.memoryWarn);
@@ -3172,6 +3188,7 @@ function daemonSettingsControlManifest() {
     ["Refresh ms", elements.daemonPollInterval],
     ["DB budget MiB", elements.daemonDbBudgetMib],
     ["Processes", elements.daemonTopProcessCount],
+    ["Include container mounts", elements.daemonIncludeContainerMounts],
     ["Default theme", elements.daemonDefaultTheme],
     ["Default graph", elements.daemonDefaultGraph],
     ["Default window", elements.daemonDefaultWindow],
@@ -3501,6 +3518,9 @@ function collectDaemonSettingsFromForm() {
     thermal,
     targetDatabaseBytes: numberControlValue(elements.daemonDbBudgetMib, 128) * 1024 * 1024,
     topProcessCount: numberControlValue(elements.daemonTopProcessCount, DEFAULT_TOP_PROCESS_COUNT),
+    filesystems: {
+      includeContainerMounts: Boolean(elements.daemonIncludeContainerMounts?.checked),
+    },
     redactionDefault: Boolean(elements.daemonRedactionDefault?.checked),
     thresholds: {
       cpuWarn: numberControlValue(elements.daemonCpuWarn, 80),

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.16.0 - 2026-12-04
+
+Task 1 of the history store stall and 19 GB growth plan (`docs/plans/2026-12-01-history-store-stall-plan.md`, ADR 0038): container-runtime mounts are excluded by default in both runtimes and opt-in through Settings.
+
+- **New setting `filesystems.includeContainerMounts` (default `false`).** Persisted in `app_settings` (`tinytop-store/src/filesystem_settings.rs`) and mirrored in the legacy Bun runtime (`src/settings.ts`). Carried through settings read, validation, `PUT /api/settings`, config export, and config import; absent `filesystems` blocks in older documents preserve persisted settings, while non-object `filesystems` blocks and non-boolean `includeContainerMounts` values are rejected.
+- **Container-runtime mount filter in both collectors.** Mounts strictly beneath a named container-runtime root (`CONTAINER_RUNTIME_MOUNT_PREFIXES` in Rust `agent/crates/tinytop-collectors/src/container_mounts.rs` and Bun `src/container-mounts.ts`) are dropped unless `includeContainerMounts` is enabled. Observed prefix on the development host: `/mnt/wsl/docker-desktop-bind-mounts` (3,203 aliases of `/dev/sdd`). Conventional prefixes (not observed on this host): `/mnt/wsl/docker-desktop`, `/var/lib/docker`, `/var/lib/containerd`, `/run/docker`. Matching is component-bounded after stripping trailing slashes: a dedicated mount at `/var/lib/docker` itself or a sibling like `/var/lib/dockerfoo` is kept. On Linux, excluded mounts are dropped before `statvfs(2)` inode reads.
+- **Immediate effect on toggle (ADR 0031).** Changing `filesystems.includeContainerMounts` invalidates the collector's slow filesystem cache so the next sample re-enumerates immediately without waiting for `detailIntervalSec`.
+- **Dashboard Settings switch.** Added **Include container mounts** (`#daemon-include-container-mounts`, `role="switch"`) to Settings → General → Daemon, registered in the ADR 0034 settings integrity manifest (`daemonSettingsControlManifest`).
+- **Tests.** Rust unit and integration tests cover the path predicate, a 3,000-alias Docker Desktop fixture dropping to 5 mounts by default and shrinking the serialized `filesystems` payload below 2 KiB (>500× smaller than opted-in), immediate re-enumeration on toggle, `filesystems` settings round-trip and non-boolean/non-object rejection, and `/api/snapshot` payload shrinkage via the agent router. Bun tests (`tests/container-mounts.test.ts`) pin exact prefix parity with Rust, verify the 3,000-alias Bun collector fixture, settings round-trip/rejection, `/api/snapshot` toggle, and dashboard switch markup.
+- **Docs.** Added ADR 0038 (`docs/adr/0038-container-runtime-mounts-excluded-by-default.md`) and updated `docs/guides/API.md`, `PLAN.md`, and `PROGRESS.md`.
+
 ## 0.15.2 - 2026-10-09
 
 The fixes from the deep review of the whole batch (`docs/reviews/2026-10-09-deep-batch-review-0.13.0-0.15.1.md`). No change to the daemon's behaviour, the schema or the routes.
