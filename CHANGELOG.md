@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.3 - 2026-12-04
+
+Track 1, Phase 1D of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): SQLite store atomicity, serialized rollup promotion, and complete dry-run deletion reporting.
+
+- **Atomic raw sample + 1-minute rollup commit (`B4`).** Moved the `metric_rollups_1m` update inside `SqliteHistoryStore::insert_snapshot`'s main SQLite transaction (along with `raw_row_existed` check) so a crash can never leave `metric_samples` committed without its corresponding L2 rollup.
+- **Serialize rollup promotion against active writes (`B3`).** `maintenance::promote` now acquires `SqliteHistoryStore::lock_writer` (`WriterGate`) per promoted bucket and commits the promoted bucket and its `history_state` watermark atomically inside one transaction (`upsert_tier_bucket_and_watermark`), preventing a concurrent late write from falling between reading the source tier and advancing the watermark.
+- **Complete `WouldDelete` dry-run counts (`B5`).** Added `processSampleRows`, `fsVolumeSampleRows`, and `fsMountEventRows` to `WouldDelete` in `settings_transfer.rs` (matching the exact `prune_detail_history_batched` eligibility predicates at the L2 retention cutoff) and surfaced them (along with `sensorSampleRows`) in `agent/assets/dashboard/ladder-rules.js` while keeping backward compatibility with older daemons.
+- **Tests.** Added `would_delete_counts_process_and_filesystem_detail_rows_at_the_l2_horizon` (`settings_transfer.rs`), `insert_snapshot_and_concurrent_promote_preserve_all_rollup_samples` (`sqlite_history_store.rs`), and Bun dry-run summary assertions (`tests/dashboard-ladder.test.ts`).
+
 ## 0.18.2 - 2026-12-04
 
 Track 1, Phase 1C of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): Linux collector accuracy and resilience fixes.

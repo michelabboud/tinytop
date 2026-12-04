@@ -1069,8 +1069,32 @@ describe("settings transfer plan description", () => {
     expect(
       isValidImportPlan({
         ...legacyPlan,
-        wouldDelete: { ...legacyPlan.wouldDelete, gpuSampleRows: 0 },
+        wouldDelete: {
+          ...legacyPlan.wouldDelete,
+          gpuSampleRows: 0,
+          processSampleRows: 42,
+          fsVolumeSampleRows: 10,
+          fsMountEventRows: 3,
+          sensorSampleRows: 5,
+        },
       }),
     ).toBe(true);
+    const lines = describeImportPlan(
+      {
+        valid: true,
+        changedKeys: ["retentionLadder"],
+        wouldDelete: {
+          ...legacyPlan.wouldDelete,
+          processSampleRows: 42,
+          fsVolumeSampleRows: 10,
+          fsMountEventRows: 3,
+        },
+      },
+      ladder(),
+      { retentionLadder: ladder() },
+    );
+    expect(lines).toContain("42 minute process rows deleted");
+    expect(lines).toContain("10 filesystem sample rows deleted");
+    expect(lines).toContain("3 filesystem mount events deleted");
   });
 });

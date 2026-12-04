@@ -2,10 +2,13 @@
 
 ## Current Version
 
-- Version: `0.18.2`
+- Version: `0.18.3`
 - Date: 2026-12-04
 - Status: **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, approved 2026-12-04)
-  **IN PROGRESS — Track 1, Phases 1A–1C (`0.18.0`–`0.18.2`) complete.**
+  **IN PROGRESS — Track 1 (`0.18.0`–`0.18.3`) COMPLETE; deploying `0.18.3` to live daemon before starting Track 2.**
+  **0.18.3** (Track 1D) committed `metric_samples` + `metric_rollups_1m` atomically inside one transaction (`B4`),
+  serialized rollup promotion with `insert_snapshot` via `WriterGate` + atomic bucket/watermark upsert (`B3`), and
+  added `processSampleRows`, `fsVolumeSampleRows`, and `fsMountEventRows` to `WouldDelete` and dashboard import previews (`B5`).
   **0.18.2** (Track 1C) fixed double-counted guest/guest_nice CPU in Rust and Bun (`B6`), fixed spaces in mount paths
   and filesystem names (`B7`/`A-HIGH1`), sanitized newlines in process command lines (`B9`), and added a 3 s
   non-leaking wall-clock timeout around slow `statvfs`/disk enumeration (`A-HIGH3`).
@@ -15,7 +18,7 @@
   **0.18.0** (Track 1A) added `XDG_DATA_HOME` DB path parity in Rust (`B1`), systemd unit environment propagation (`B2`),
   WAL-safe online `db backup` via SQLite `VACUUM INTO` + integrity verification (`F-H3`), and strict `PORT` /
   `HISTORY_WRITER_PORT` / `HISTORY_POLL_MS` validation (`B11`).
-  Next up: Track 1D (`0.18.3` — store atomicity `B4`, writer-gate rollup promotion `B3`, complete `WouldDelete` dry-run counts `B5`, plus live Track 1 deploy).
+  Next up: Track 1 live deploy (`0.18.3`), then Track 2 (`0.19.0`–`0.19.2`).
 - Completed prior plan (`0.17.0`, 2026-12-04): **history store stall and 19 GB growth plan** (`docs/plans/2026-12-01-history-store-stall-plan.md`,
   approved 2026-12-01) **COMPLETE (T1–T5 done, deployed at `0.17.0`)**.
   **0.16.0** (T1, ADR 0038) excluded container-runtime mounts by default via opt-in `filesystems.includeContainerMounts`

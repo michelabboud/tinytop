@@ -945,3 +945,77 @@ fn changed_keys_reports_the_ladder_once_instead_of_derived_aliases() {
         ["retentionLadder"]
     );
 }
+
+#[tokio::test]
+async fn would_delete_counts_process_and_filesystem_detail_rows_at_the_l2_horizon() {
+    // B5: dry-run must report expired minute process rows, filesystem volume samples,
+    // and filesystem mount events that prune_detail_history_batched will remove.
+    let fixture = TempDatabase::new("detail-dry-run-counts");
+    let store = fixture.store().await;
+    let pool = fixture.pool().await;
+    let now_ms = 2_000 * DAY_MS;
+    let old_ms = now_ms - 11 * DAY_MS;
+    let newer_ms = now_ms - DAY_MS;
+
+    // Seed minute process sample older than shrinking L2 (7 days).
+    sqlx::query("INSERT INTO process_commands (command) VALUES ('worker')")
+        .execute(&pool)
+        .await
+        .expect("insert process command");
+    let command_id: i64 =
+        sqlx::query_scalar("SELECT command_id FROM process_commands WHERE command = 'worker'")
+            .fetch_one(&pool)
+            .await
+            .expect("command_id");
+    sqlx::query(
+        "INSERT INTO process_samples (captured_at_ms, rank, pid, command_id, cpu_percent, memory_percent, rss_bytes) VALUES (?, 1, 100, ?, 1.0, 2.0, 1024)",
+    )
+    .bind(old_ms)
+    .bind(command_id)
+    .execute(&pool)
+    .await
+    .expect("insert old process_samples row");
+
+    // Seed fs_volumes + two fs_volume_samples (old one eligible for prune; newer one is floor).
+    sqlx::query(
+        "INSERT INTO fs_volumes (filesystem, fs_type, size_bytes, mount_scope) VALUES ('/dev/sda1', 'ext4', 1000, '')",
+    )
+    .execute(&pool)
+    .await
+    .expect("insert fs_volumes");
+    let volume_id: i64 = sqlx::query_scalar("SELECT volume_id FROM fs_volumes LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .expect("volume_id");
+    for ts in [old_ms, newer_ms] {
+        sqlx::query(
+            "INSERT INTO fs_volume_samples (volume_id, captured_at_ms, used_bytes, available_bytes, used_percent) VALUES (?, ?, 500, 500, 50.0)",
+        )
+        .bind(volume_id)
+        .bind(ts)
+        .execute(&pool)
+        .await
+        .expect("insert fs_volume_samples");
+    }
+
+    // Seed fs_mount_events: one older event superseded by a newer event, plus a gone mount.
+    sqlx::query(
+        "INSERT INTO fs_mount_events (mount, captured_at_ms, present, volume_id) VALUES ('/', ?, 1, ?), ('/', ?, 1, ?), ('/mnt/gone', ?, 0, NULL)",
+    )
+    .bind(old_ms)
+    .bind(volume_id)
+    .bind(newer_ms)
+    .bind(volume_id)
+    .bind(old_ms)
+    .execute(&pool)
+    .await
+    .expect("insert fs_mount_events");
+
+    let plan = plan_import(&store, &document(&shrinking_candidate()), now_ms)
+        .await
+        .expect("dry-run should plan");
+    assert!(plan.valid);
+    assert_eq!(plan.would_delete.process_sample_rows, 1);
+    assert_eq!(plan.would_delete.fs_volume_sample_rows, 1);
+    assert_eq!(plan.would_delete.fs_mount_event_rows, 2);
+}

@@ -810,3 +810,55 @@ async fn read_routes_do_not_block_while_writer_connection_is_held() {
     store.close().await.expect("close store");
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[tokio::test]
+async fn insert_snapshot_and_concurrent_promote_preserve_all_rollup_samples() {
+    // B3 & B4: raw sample + 1-min rollup commit atomically and concurrent L2->L3
+    // promotion serializes against late writes through writer_gate.
+    let store = SqliteHistoryStore::connect("sqlite::memory:")
+        .await
+        .expect("store");
+    let base_ms: i64 = 1_750_000_200_000; // aligned to 5-minute boundary (300_000)
+    assert_eq!(base_ms % 300_000, 0);
+
+    // Seed two samples in minute 0 and minute 1 of the 5-minute bucket.
+    store
+        .insert_snapshot(base_ms + 1_000, &snapshot("2026-06-24T12:00:01Z", 20.0))
+        .await
+        .expect("insert 1");
+    store
+        .insert_snapshot(base_ms + 61_000, &snapshot("2026-06-24T12:01:01Z", 40.0))
+        .await
+        .expect("insert 2");
+
+    // Verify metric_rollups_1m was committed atomically with both raw inserts.
+    let l2_before = store
+        .read_tier_buckets(tinytop_store::ladder::Tier::L2, base_ms, base_ms + 300_000)
+        .await
+        .expect("read L2");
+    assert_eq!(l2_before.len(), 2);
+    assert_eq!(l2_before.iter().map(|b| b.sample_count).sum::<i64>(), 2);
+
+    // Concurrently run maintenance promotion and a late sample write inside the same 5-minute bucket.
+    let settings = store.get_settings().await.expect("settings");
+    let now_after_bucket = base_ms + 360_000;
+    let store_a = store.clone();
+    let store_b = store.clone();
+    let late_snap = snapshot("2026-06-24T12:02:01Z", 60.0);
+    let (promote_res, write_res) = tokio::join!(
+        tinytop_store::maintenance::maintain(&store_a, &settings, now_after_bucket),
+        store_b.insert_snapshot(base_ms + 121_000, &late_snap)
+    );
+    promote_res.expect("maintenance promote should succeed");
+    write_res.expect("late write should succeed");
+
+    // Regardless of which task acquired writer_gate first, L3 must reflect all 3 samples
+    // (either promoted after the write or refolded by the late write).
+    let l3 = store
+        .read_tier_buckets(tinytop_store::ladder::Tier::L3, base_ms, base_ms + 300_000)
+        .await
+        .expect("read L3");
+    assert_eq!(l3.len(), 1);
+    assert_eq!(l3[0].sample_count, 3);
+    assert!((l3[0].cpu.avg - 40.0).abs() < 0.01);
+}

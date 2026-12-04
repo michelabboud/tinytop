@@ -9,13 +9,24 @@ const TIER_ORDER = new Map([
   ["l3", 3],
   ["l4", 4],
 ]);
+const OPTIONAL_WOULD_DELETE_FIELDS = new Set([
+  "gpuSampleRows",
+  "sensorSampleRows",
+  "processSampleRows",
+  "fsVolumeSampleRows",
+  "fsMountEventRows",
+]);
 const WOULD_DELETE_FIELDS = [
   "l1Rows",
   "l2Buckets",
   "l3Buckets",
   "l4Buckets",
   "processFastRows",
+  "processSampleRows",
+  "fsVolumeSampleRows",
+  "fsMountEventRows",
   "gpuSampleRows",
+  "sensorSampleRows",
 ];
 
 function formatCoverageBytes(bytes) {
@@ -804,7 +815,8 @@ export function isValidImportPlan(plan) {
   const wouldDelete = plan.wouldDelete;
   if (!wouldDelete || typeof wouldDelete !== "object" || Array.isArray(wouldDelete)) return false;
   return WOULD_DELETE_FIELDS.every((field) => {
-    const value = field === "gpuSampleRows" && !Object.hasOwn(wouldDelete, field) ? 0 : wouldDelete[field];
+    const value =
+      OPTIONAL_WOULD_DELETE_FIELDS.has(field) && !Object.hasOwn(wouldDelete, field) ? 0 : wouldDelete[field];
     return typeof value === "number" && Number.isFinite(value) && Number.isInteger(value) && value >= 0;
   });
 }
@@ -837,7 +849,11 @@ export function describeImportPlan(
     candidateLadder?.archive?.queryable ? " (moved to the queryable archive)" : " deleted",
   );
   addCount("processFastRows", "fast process rows", " deleted");
+  addCount("processSampleRows", "minute process rows", " deleted");
+  addCount("fsVolumeSampleRows", "filesystem sample rows", " deleted");
+  addCount("fsMountEventRows", "filesystem mount events", " deleted");
   addCount("gpuSampleRows", "GPU rows", " deleted");
+  addCount("sensorSampleRows", "sensor rows", " deleted");
 
   const previousLadder = previousSettings?.retentionLadder;
   for (const tier of ["l3", "l4"]) {

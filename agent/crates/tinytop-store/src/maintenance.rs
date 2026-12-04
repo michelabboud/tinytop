@@ -465,6 +465,13 @@ async fn promote(
     let mut promoted = 0;
 
     while promoted < MAX_PROMOTIONS_PER_TICK {
+        // Serialize each bucket promotion against active snapshot writes via
+        // `writer_gate` so a late write can never land between reading the
+        // source tier and advancing the watermark (B3).
+        let _writer_guard = store.lock_writer().await;
+        if let Some(current_watermark) = store.history_state_get::<i64>(watermark_key).await? {
+            search_from_ms = search_from_ms.max(current_watermark);
+        }
         let Some(source_start_ms) = store
             .oldest_tier_bucket_start_at_or_after(source_tier, search_from_ms)
             .await?
@@ -487,9 +494,14 @@ async fn promote(
             search_from_ms = target_end_ms;
             continue;
         };
-        store.upsert_tier_bucket(target_tier, &bucket).await?;
         store
-            .history_state_set(watermark_key, &target_end_ms, now_ms)
+            .upsert_tier_bucket_and_watermark(
+                target_tier,
+                &bucket,
+                watermark_key,
+                target_end_ms,
+                now_ms,
+            )
             .await?;
         search_from_ms = target_end_ms;
         promoted += 1;

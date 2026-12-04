@@ -56,6 +56,9 @@ pub struct WouldDelete {
     pub l3_buckets: i64,
     pub l4_buckets: i64,
     pub process_fast_rows: i64,
+    pub process_sample_rows: i64,
+    pub fs_volume_sample_rows: i64,
+    pub fs_mount_event_rows: i64,
     pub gpu_sample_rows: i64,
     pub sensor_sample_rows: i64,
 }
@@ -282,10 +285,28 @@ async fn would_delete(
         }
         None => 0,
     };
+    let l2_cutoff_ms = now_ms.saturating_sub(config.l2_keep_ms);
     let process_fast_rows = store
         .count_process_fast_rows_older_than(now_ms.saturating_sub(config.process_fast_keep_ms))
         .await?;
     let tables = store.optional_history_tables().await?;
+    let process_sample_rows = if tables.process_samples {
+        store.count_process_rows_older_than(l2_cutoff_ms).await?
+    } else {
+        0
+    };
+    let fs_volume_sample_rows = if tables.fs_volume_samples {
+        store
+            .count_fs_volume_samples_older_than(l2_cutoff_ms)
+            .await?
+    } else {
+        0
+    };
+    let fs_mount_event_rows = if tables.fs_mount_events {
+        store.count_fs_mount_events_older_than(l2_cutoff_ms).await?
+    } else {
+        0
+    };
     let gpu_sample_rows = if tables.gpu_samples {
         store
             .count_gpu_rows_older_than(now_ms.saturating_sub(config.l1_keep_ms))
@@ -306,6 +327,9 @@ async fn would_delete(
         l3_buckets,
         l4_buckets,
         process_fast_rows,
+        process_sample_rows,
+        fs_volume_sample_rows,
+        fs_mount_event_rows,
         gpu_sample_rows,
         sensor_sample_rows,
     })

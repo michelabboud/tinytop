@@ -122,6 +122,9 @@ struct OptionalHistoryTables {
     gpu_samples: bool,
     sensor_dim: bool,
     sensor_samples: bool,
+    process_samples: bool,
+    fs_volume_samples: bool,
+    fs_mount_events: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -925,7 +928,7 @@ impl Drop for WriterGateLock<'_> {
     }
 }
 
-struct WriterGateGuard<'a> {
+pub(crate) struct WriterGateGuard<'a> {
     gate: &'a WriterGate,
 }
 
@@ -1799,6 +1802,10 @@ impl SqliteHistoryStore {
         Ok(write)
     }
 
+    pub(crate) async fn lock_writer(&self) -> WriterGateGuard<'_> {
+        self.writer_gate.lock().await
+    }
+
     pub async fn insert_snapshot(
         &self,
         captured_at_ms: i64,
@@ -1829,12 +1836,6 @@ impl SqliteHistoryStore {
             load_percent: load_percent(snapshot),
             root_used_percent,
         });
-        let raw_row_existed: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM metric_samples WHERE captured_at_ms = ?)",
-        )
-        .bind(captured_at_ms)
-        .fetch_one(&self.pool)
-        .await?;
         let settings = self.get_settings().await?;
         let detail_interval_ms = settings
             .retention_ladder
@@ -1881,6 +1882,12 @@ impl SqliteHistoryStore {
             .filesystems_captured_at_ms
             .unwrap_or(captured_at_ms);
         let mut transaction = self.pool.begin().await?;
+        let raw_row_existed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM metric_samples WHERE captured_at_ms = ?)",
+        )
+        .bind(captured_at_ms)
+        .fetch_one(&mut *transaction)
+        .await?;
         let identity_id = if cached_identity
             .as_ref()
             .is_some_and(|cached| cached.strings == identity_strings)
@@ -2279,6 +2286,48 @@ impl SqliteHistoryStore {
                 .await?;
             }
         }
+        // Commit the 1-minute rollup in the same transaction as metric_samples
+        // so a crash can never leave raw history and L2 out of sync (B4).
+        let minute_start_ms = bucket_start_ms(captured_at_ms);
+        let minute_end_ms = minute_start_ms.saturating_add(Tier::L2.resolution_ms());
+        let existing_bucket =
+            read_tier_bucket_on(&mut transaction, Tier::L2, minute_start_ms).await?;
+        let raw_count_now = sqlx::query_scalar::<_, i64>(
+            r#"
+            SELECT COUNT(*)
+            FROM metric_samples
+            WHERE captured_at_ms >= ? AND captured_at_ms < ?
+            "#,
+        )
+        .bind(minute_start_ms)
+        .bind(minute_end_ms)
+        .fetch_one(&mut *transaction)
+        .await?;
+
+        let l2_changed = if let Some(existing_bucket) =
+            existing_bucket.filter(|bucket| raw_is_partial(bucket.sample_count, raw_count_now))
+        {
+            if raw_row_existed {
+                // Replay limit: after pruning, the first replay of a represented timestamp is
+                // indistinguishable from a late write and adds one count; later replays must not
+                // merge that already-counted raw row into the frozen/partial bucket again.
+                false
+            } else {
+                let Some(bucket) = fold(minute_start_ms, &[existing_bucket, new_sample.clone()])
+                else {
+                    return Err(StoreError::Validation(
+                        "an existing minute bucket and raw sample must have a positive sample count"
+                            .to_string(),
+                    ));
+                };
+                upsert_tier_bucket_on(&mut transaction, Tier::L2, &bucket).await?;
+                true
+            }
+        } else {
+            rebuild_rollup_bucket_on(&mut transaction, minute_start_ms).await?;
+            true
+        };
+
         transaction.commit().await?;
         *self.current_identity.lock().map_err(|_| {
             StoreError::Validation("identity cache mutex is poisoned".to_string())
@@ -2346,48 +2395,6 @@ impl SqliteHistoryStore {
         {
             eprintln!("history writer warning: detail row accounting failed: {error}");
         }
-        let minute_start_ms = bucket_start_ms(captured_at_ms);
-        let minute_end_ms = minute_start_ms.saturating_add(Tier::L2.resolution_ms());
-        let existing_bucket = self
-            .read_tier_buckets(Tier::L2, minute_start_ms, minute_end_ms)
-            .await?
-            .into_iter()
-            .next();
-        let raw_count_now = sqlx::query_scalar::<_, i64>(
-            r#"
-            SELECT COUNT(*)
-            FROM metric_samples
-            WHERE captured_at_ms >= ? AND captured_at_ms < ?
-            "#,
-        )
-        .bind(minute_start_ms)
-        .bind(minute_end_ms)
-        .fetch_one(&self.pool)
-        .await?;
-
-        let l2_changed = if let Some(existing_bucket) =
-            existing_bucket.filter(|bucket| raw_is_partial(bucket.sample_count, raw_count_now))
-        {
-            if raw_row_existed {
-                // Replay limit: after pruning, the first replay of a represented timestamp is
-                // indistinguishable from a late write and adds one count; later replays must not
-                // merge that already-counted raw row into the frozen/partial bucket again.
-                false
-            } else {
-                let Some(bucket) = fold(minute_start_ms, &[existing_bucket, new_sample.clone()])
-                else {
-                    return Err(StoreError::Validation(
-                        "an existing minute bucket and raw sample must have a positive sample count"
-                            .to_string(),
-                    ));
-                };
-                self.upsert_tier_bucket(Tier::L2, &bucket).await?;
-                true
-            }
-        } else {
-            self.rebuild_rollup_bucket(minute_start_ms).await?;
-            true
-        };
         if l2_changed {
             maintenance::refold_ancestors_for_late_write(
                 self,
@@ -2490,65 +2497,30 @@ impl SqliteHistoryStore {
         tier: Tier,
         bucket: &TierBucket,
     ) -> Result<(), StoreError> {
-        if tier == Tier::L1 {
-            return Err(StoreError::Validation(
-                "Tier::L1 is written through insert_snapshot, not upsert_tier_bucket".to_string(),
-            ));
-        }
-        let sql = format!(
-            r#"
-            INSERT INTO {} (
-              bucket_start_ms, first_captured_at_ms, newest_captured_at_ms, sample_count,
-              avg_cpu_usage_percent, min_cpu_usage_percent, max_cpu_usage_percent,
-              avg_memory_used_percent, min_memory_used_percent, max_memory_used_percent,
-              avg_swap_used_percent, min_swap_used_percent, max_swap_used_percent,
-              avg_load_percent, min_load_percent, max_load_percent,
-              avg_root_used_percent, min_root_used_percent, max_root_used_percent
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(bucket_start_ms) DO UPDATE SET
-              first_captured_at_ms = excluded.first_captured_at_ms,
-              newest_captured_at_ms = excluded.newest_captured_at_ms,
-              sample_count = excluded.sample_count,
-              avg_cpu_usage_percent = excluded.avg_cpu_usage_percent,
-              min_cpu_usage_percent = excluded.min_cpu_usage_percent,
-              max_cpu_usage_percent = excluded.max_cpu_usage_percent,
-              avg_memory_used_percent = excluded.avg_memory_used_percent,
-              min_memory_used_percent = excluded.min_memory_used_percent,
-              max_memory_used_percent = excluded.max_memory_used_percent,
-              avg_swap_used_percent = excluded.avg_swap_used_percent,
-              min_swap_used_percent = excluded.min_swap_used_percent,
-              max_swap_used_percent = excluded.max_swap_used_percent,
-              avg_load_percent = excluded.avg_load_percent,
-              min_load_percent = excluded.min_load_percent,
-              max_load_percent = excluded.max_load_percent,
-              avg_root_used_percent = excluded.avg_root_used_percent,
-              min_root_used_percent = excluded.min_root_used_percent,
-              max_root_used_percent = excluded.max_root_used_percent
-            "#,
-            tier.table()
-        );
-        sqlx::query(AssertSqlSafe(sql))
-            .bind(bucket.bucket_start_ms)
-            .bind(bucket.first_captured_at_ms)
-            .bind(bucket.newest_captured_at_ms)
-            .bind(bucket.sample_count)
-            .bind(bucket.cpu.avg)
-            .bind(bucket.cpu.min)
-            .bind(bucket.cpu.max)
-            .bind(bucket.memory.avg)
-            .bind(bucket.memory.min)
-            .bind(bucket.memory.max)
-            .bind(bucket.swap.avg)
-            .bind(bucket.swap.min)
-            .bind(bucket.swap.max)
-            .bind(bucket.load.avg)
-            .bind(bucket.load.min)
-            .bind(bucket.load.max)
-            .bind(bucket.root_used.map(|stat| stat.avg))
-            .bind(bucket.root_used.map(|stat| stat.min))
-            .bind(bucket.root_used.map(|stat| stat.max))
-            .execute(&self.pool)
-            .await?;
+        let mut transaction = self.pool.begin().await?;
+        upsert_tier_bucket_on(&mut transaction, tier, bucket).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn upsert_tier_bucket_and_watermark(
+        &self,
+        tier: Tier,
+        bucket: &TierBucket,
+        watermark_key: &str,
+        watermark_value: i64,
+        updated_at_ms: i64,
+    ) -> Result<(), StoreError> {
+        let mut transaction = self.pool.begin().await?;
+        upsert_tier_bucket_on(&mut transaction, tier, bucket).await?;
+        history_state_set_on(
+            &mut transaction,
+            watermark_key,
+            &watermark_value,
+            updated_at_ms,
+        )
+        .await?;
+        transaction.commit().await?;
         Ok(())
     }
 
@@ -3571,10 +3543,16 @@ impl SqliteHistoryStore {
               COALESCE(SUM(name = 'gpu_adapters'), 0) AS gpu_adapters,
               COALESCE(SUM(name = 'gpu_samples'), 0) AS gpu_samples,
               COALESCE(SUM(name = 'sensor_dim'), 0) AS sensor_dim,
-              COALESCE(SUM(name = 'sensor_samples'), 0) AS sensor_samples
+              COALESCE(SUM(name = 'sensor_samples'), 0) AS sensor_samples,
+              COALESCE(SUM(name = 'process_samples'), 0) AS process_samples,
+              COALESCE(SUM(name = 'fs_volume_samples'), 0) AS fs_volume_samples,
+              COALESCE(SUM(name = 'fs_mount_events'), 0) AS fs_mount_events
             FROM sqlite_master
             WHERE type = 'table'
-              AND name IN ('gpu_adapters', 'gpu_samples', 'sensor_dim', 'sensor_samples')
+              AND name IN (
+                'gpu_adapters', 'gpu_samples', 'sensor_dim', 'sensor_samples',
+                'process_samples', 'fs_volume_samples', 'fs_mount_events'
+              )
             "#,
         )
         .fetch_one(&self.read_pool)
@@ -3584,6 +3562,9 @@ impl SqliteHistoryStore {
             gpu_samples: row.try_get::<i64, _>("gpu_samples")? != 0,
             sensor_dim: row.try_get::<i64, _>("sensor_dim")? != 0,
             sensor_samples: row.try_get::<i64, _>("sensor_samples")? != 0,
+            process_samples: row.try_get::<i64, _>("process_samples")? != 0,
+            fs_volume_samples: row.try_get::<i64, _>("fs_volume_samples")? != 0,
+            fs_mount_events: row.try_get::<i64, _>("fs_mount_events")? != 0,
         })
     }
 
@@ -3833,6 +3814,65 @@ impl SqliteHistoryStore {
                 .fetch_one(&self.read_pool)
                 .await?,
         )
+    }
+
+    pub async fn count_process_rows_older_than(&self, cutoff_ms: i64) -> Result<i64, StoreError> {
+        Ok(
+            sqlx::query_scalar("SELECT COUNT(*) FROM process_samples WHERE captured_at_ms < ?")
+                .bind(cutoff_ms)
+                .fetch_one(&self.read_pool)
+                .await?,
+        )
+    }
+
+    pub async fn count_fs_volume_samples_older_than(
+        &self,
+        cutoff_ms: i64,
+    ) -> Result<i64, StoreError> {
+        Ok(sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*) FROM fs_volume_samples
+            WHERE captured_at_ms < ?1
+              AND captured_at_ms < (
+                SELECT MAX(newest.captured_at_ms)
+                FROM fs_volume_samples newest
+                WHERE newest.volume_id = fs_volume_samples.volume_id
+              )
+            "#,
+        )
+        .bind(cutoff_ms)
+        .fetch_one(&self.read_pool)
+        .await?)
+    }
+
+    pub async fn count_fs_mount_events_older_than(
+        &self,
+        cutoff_ms: i64,
+    ) -> Result<i64, StoreError> {
+        Ok(sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*) FROM fs_mount_events
+            WHERE captured_at_ms < ?1
+              AND (
+                captured_at_ms < (
+                  SELECT MAX(newest.captured_at_ms)
+                  FROM fs_mount_events newest
+                  WHERE newest.mount = fs_mount_events.mount
+                )
+                OR (
+                  present = 0
+                  AND captured_at_ms = (
+                    SELECT MAX(newest.captured_at_ms)
+                    FROM fs_mount_events newest
+                    WHERE newest.mount = fs_mount_events.mount
+                  )
+                )
+              )
+            "#,
+        )
+        .bind(cutoff_ms)
+        .fetch_one(&self.read_pool)
+        .await?)
     }
 
     pub async fn prune_rollups(&self, tier: Tier, cutoff_end_ms: i64) -> Result<u64, StoreError> {
@@ -4436,121 +4476,6 @@ impl SqliteHistoryStore {
         Ok(markers)
     }
 
-    async fn rebuild_rollup_bucket(&self, bucket_start_ms: i64) -> Result<(), StoreError> {
-        let bucket_end_ms = bucket_start_ms.saturating_add(60_000);
-        let row = sqlx::query(
-            r#"
-            SELECT
-              COUNT(*) AS sample_count,
-              MIN(captured_at_ms) AS first_captured_at_ms,
-              MAX(captured_at_ms) AS newest_captured_at_ms,
-              AVG(cpu_usage_percent) AS avg_cpu_usage_percent,
-              MIN(cpu_usage_percent) AS min_cpu_usage_percent,
-              MAX(cpu_usage_percent) AS max_cpu_usage_percent,
-              AVG(memory_used_percent) AS avg_memory_used_percent,
-              MIN(memory_used_percent) AS min_memory_used_percent,
-              MAX(memory_used_percent) AS max_memory_used_percent,
-              AVG(swap_used_percent) AS avg_swap_used_percent,
-              MIN(swap_used_percent) AS min_swap_used_percent,
-              MAX(swap_used_percent) AS max_swap_used_percent,
-              AVG(load_percent) AS avg_load_percent,
-              MIN(load_percent) AS min_load_percent,
-              MAX(load_percent) AS max_load_percent,
-              AVG(root_used_percent) AS avg_root_used_percent,
-              MIN(root_used_percent) AS min_root_used_percent,
-              MAX(root_used_percent) AS max_root_used_percent
-            FROM metric_samples
-            WHERE captured_at_ms >= ? AND captured_at_ms < ?
-            "#,
-        )
-        .bind(bucket_start_ms)
-        .bind(bucket_end_ms)
-        .fetch_one(&self.pool)
-        .await?;
-
-        let sample_count = row.try_get::<i64, _>("sample_count")?;
-        if sample_count == 0 {
-            sqlx::query(
-                r#"
-                DELETE FROM metric_rollups_1m
-                WHERE bucket_start_ms = ?
-                "#,
-            )
-            .bind(bucket_start_ms)
-            .execute(&self.pool)
-            .await?;
-            return Ok(());
-        }
-
-        sqlx::query(
-            r#"
-            INSERT INTO metric_rollups_1m (
-              bucket_start_ms,
-              first_captured_at_ms,
-              newest_captured_at_ms,
-              sample_count,
-              avg_cpu_usage_percent,
-              min_cpu_usage_percent,
-              max_cpu_usage_percent,
-              avg_memory_used_percent,
-              min_memory_used_percent,
-              max_memory_used_percent,
-              avg_swap_used_percent,
-              min_swap_used_percent,
-              max_swap_used_percent,
-              avg_load_percent,
-              min_load_percent,
-              max_load_percent,
-              avg_root_used_percent,
-              min_root_used_percent,
-              max_root_used_percent
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(bucket_start_ms) DO UPDATE SET
-              first_captured_at_ms = excluded.first_captured_at_ms,
-              newest_captured_at_ms = excluded.newest_captured_at_ms,
-              sample_count = excluded.sample_count,
-              avg_cpu_usage_percent = excluded.avg_cpu_usage_percent,
-              min_cpu_usage_percent = excluded.min_cpu_usage_percent,
-              max_cpu_usage_percent = excluded.max_cpu_usage_percent,
-              avg_memory_used_percent = excluded.avg_memory_used_percent,
-              min_memory_used_percent = excluded.min_memory_used_percent,
-              max_memory_used_percent = excluded.max_memory_used_percent,
-              avg_swap_used_percent = excluded.avg_swap_used_percent,
-              min_swap_used_percent = excluded.min_swap_used_percent,
-              max_swap_used_percent = excluded.max_swap_used_percent,
-              avg_load_percent = excluded.avg_load_percent,
-              min_load_percent = excluded.min_load_percent,
-              max_load_percent = excluded.max_load_percent,
-              avg_root_used_percent = excluded.avg_root_used_percent,
-              min_root_used_percent = excluded.min_root_used_percent,
-              max_root_used_percent = excluded.max_root_used_percent
-            "#,
-        )
-        .bind(bucket_start_ms)
-        .bind(row.try_get::<i64, _>("first_captured_at_ms")?)
-        .bind(row.try_get::<i64, _>("newest_captured_at_ms")?)
-        .bind(sample_count)
-        .bind(row.try_get::<f64, _>("avg_cpu_usage_percent")?)
-        .bind(row.try_get::<f64, _>("min_cpu_usage_percent")?)
-        .bind(row.try_get::<f64, _>("max_cpu_usage_percent")?)
-        .bind(row.try_get::<f64, _>("avg_memory_used_percent")?)
-        .bind(row.try_get::<f64, _>("min_memory_used_percent")?)
-        .bind(row.try_get::<f64, _>("max_memory_used_percent")?)
-        .bind(row.try_get::<f64, _>("avg_swap_used_percent")?)
-        .bind(row.try_get::<f64, _>("min_swap_used_percent")?)
-        .bind(row.try_get::<f64, _>("max_swap_used_percent")?)
-        .bind(row.try_get::<f64, _>("avg_load_percent")?)
-        .bind(row.try_get::<f64, _>("min_load_percent")?)
-        .bind(row.try_get::<f64, _>("max_load_percent")?)
-        .bind(row.try_get::<Option<f64>, _>("avg_root_used_percent")?)
-        .bind(row.try_get::<Option<f64>, _>("min_root_used_percent")?)
-        .bind(row.try_get::<Option<f64>, _>("max_root_used_percent")?)
-        .execute(&self.pool)
-        .await?;
-
-        Ok(())
-    }
-
     /// Canonicalize any legacy `runtime_kind` values written before the store
     /// switched from `format!("{:?}", kind)` to `RuntimeKind::as_str()` (M4).
     ///
@@ -4997,6 +4922,226 @@ fn volume_snapshot_from_row(
                 .transpose()?,
         },
     ))
+}
+
+async fn read_tier_bucket_on(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tier: Tier,
+    bucket_start_ms: i64,
+) -> Result<Option<TierBucket>, StoreError> {
+    if tier == Tier::L1 {
+        return Err(StoreError::Validation(
+            "Tier::L1 cannot be queried by rollup bucket_start_ms".to_string(),
+        ));
+    }
+    let sql = format!(
+        r#"
+        SELECT bucket_start_ms, first_captured_at_ms, newest_captured_at_ms, sample_count,
+               avg_cpu_usage_percent,
+               COALESCE(min_cpu_usage_percent, avg_cpu_usage_percent) AS min_cpu_usage_percent,
+               max_cpu_usage_percent,
+               avg_memory_used_percent,
+               COALESCE(min_memory_used_percent, avg_memory_used_percent) AS min_memory_used_percent,
+               max_memory_used_percent,
+               avg_swap_used_percent,
+               COALESCE(min_swap_used_percent, avg_swap_used_percent) AS min_swap_used_percent,
+               max_swap_used_percent,
+               avg_load_percent,
+               COALESCE(min_load_percent, avg_load_percent) AS min_load_percent,
+               max_load_percent,
+               avg_root_used_percent,
+               COALESCE(min_root_used_percent, avg_root_used_percent) AS min_root_used_percent,
+               COALESCE(max_root_used_percent, avg_root_used_percent) AS max_root_used_percent
+        FROM {}
+        WHERE bucket_start_ms = ?
+        "#,
+        tier.table()
+    );
+    let row = sqlx::query(AssertSqlSafe(sql))
+        .bind(bucket_start_ms)
+        .fetch_optional(&mut **transaction)
+        .await?;
+    row.map(tier_bucket_from_row).transpose()
+}
+
+async fn upsert_tier_bucket_on(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tier: Tier,
+    bucket: &TierBucket,
+) -> Result<(), StoreError> {
+    if tier == Tier::L1 {
+        return Err(StoreError::Validation(
+            "Tier::L1 is written through insert_snapshot, not upsert_tier_bucket".to_string(),
+        ));
+    }
+    let sql = format!(
+        r#"
+        INSERT INTO {} (
+          bucket_start_ms, first_captured_at_ms, newest_captured_at_ms, sample_count,
+          avg_cpu_usage_percent, min_cpu_usage_percent, max_cpu_usage_percent,
+          avg_memory_used_percent, min_memory_used_percent, max_memory_used_percent,
+          avg_swap_used_percent, min_swap_used_percent, max_swap_used_percent,
+          avg_load_percent, min_load_percent, max_load_percent,
+          avg_root_used_percent, min_root_used_percent, max_root_used_percent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(bucket_start_ms) DO UPDATE SET
+          first_captured_at_ms = excluded.first_captured_at_ms,
+          newest_captured_at_ms = excluded.newest_captured_at_ms,
+          sample_count = excluded.sample_count,
+          avg_cpu_usage_percent = excluded.avg_cpu_usage_percent,
+          min_cpu_usage_percent = excluded.min_cpu_usage_percent,
+          max_cpu_usage_percent = excluded.max_cpu_usage_percent,
+          avg_memory_used_percent = excluded.avg_memory_used_percent,
+          min_memory_used_percent = excluded.min_memory_used_percent,
+          max_memory_used_percent = excluded.max_memory_used_percent,
+          avg_swap_used_percent = excluded.avg_swap_used_percent,
+          min_swap_used_percent = excluded.min_swap_used_percent,
+          max_swap_used_percent = excluded.max_swap_used_percent,
+          avg_load_percent = excluded.avg_load_percent,
+          min_load_percent = excluded.min_load_percent,
+          max_load_percent = excluded.max_load_percent,
+          avg_root_used_percent = excluded.avg_root_used_percent,
+          min_root_used_percent = excluded.min_root_used_percent,
+          max_root_used_percent = excluded.max_root_used_percent
+        "#,
+        tier.table()
+    );
+    sqlx::query(AssertSqlSafe(sql))
+        .bind(bucket.bucket_start_ms)
+        .bind(bucket.first_captured_at_ms)
+        .bind(bucket.newest_captured_at_ms)
+        .bind(bucket.sample_count)
+        .bind(bucket.cpu.avg)
+        .bind(bucket.cpu.min)
+        .bind(bucket.cpu.max)
+        .bind(bucket.memory.avg)
+        .bind(bucket.memory.min)
+        .bind(bucket.memory.max)
+        .bind(bucket.swap.avg)
+        .bind(bucket.swap.min)
+        .bind(bucket.swap.max)
+        .bind(bucket.load.avg)
+        .bind(bucket.load.min)
+        .bind(bucket.load.max)
+        .bind(bucket.root_used.map(|stat| stat.avg))
+        .bind(bucket.root_used.map(|stat| stat.min))
+        .bind(bucket.root_used.map(|stat| stat.max))
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
+}
+
+async fn rebuild_rollup_bucket_on(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    bucket_start_ms: i64,
+) -> Result<(), StoreError> {
+    let bucket_end_ms = bucket_start_ms.saturating_add(60_000);
+    let row = sqlx::query(
+        r#"
+        SELECT
+          COUNT(*) AS sample_count,
+          MIN(captured_at_ms) AS first_captured_at_ms,
+          MAX(captured_at_ms) AS newest_captured_at_ms,
+          AVG(cpu_usage_percent) AS avg_cpu_usage_percent,
+          MIN(cpu_usage_percent) AS min_cpu_usage_percent,
+          MAX(cpu_usage_percent) AS max_cpu_usage_percent,
+          AVG(memory_used_percent) AS avg_memory_used_percent,
+          MIN(memory_used_percent) AS min_memory_used_percent,
+          MAX(memory_used_percent) AS max_memory_used_percent,
+          AVG(swap_used_percent) AS avg_swap_used_percent,
+          MIN(swap_used_percent) AS min_swap_used_percent,
+          MAX(swap_used_percent) AS max_swap_used_percent,
+          AVG(load_percent) AS avg_load_percent,
+          MIN(load_percent) AS min_load_percent,
+          MAX(load_percent) AS max_load_percent,
+          AVG(root_used_percent) AS avg_root_used_percent,
+          MIN(root_used_percent) AS min_root_used_percent,
+          MAX(root_used_percent) AS max_root_used_percent
+        FROM metric_samples
+        WHERE captured_at_ms >= ? AND captured_at_ms < ?
+        "#,
+    )
+    .bind(bucket_start_ms)
+    .bind(bucket_end_ms)
+    .fetch_one(&mut **transaction)
+    .await?;
+
+    let sample_count = row.try_get::<i64, _>("sample_count")?;
+    if sample_count == 0 {
+        sqlx::query("DELETE FROM metric_rollups_1m WHERE bucket_start_ms = ?")
+            .bind(bucket_start_ms)
+            .execute(&mut **transaction)
+            .await?;
+        return Ok(());
+    }
+
+    sqlx::query(
+        r#"
+        INSERT INTO metric_rollups_1m (
+          bucket_start_ms,
+          first_captured_at_ms,
+          newest_captured_at_ms,
+          sample_count,
+          avg_cpu_usage_percent,
+          min_cpu_usage_percent,
+          max_cpu_usage_percent,
+          avg_memory_used_percent,
+          min_memory_used_percent,
+          max_memory_used_percent,
+          avg_swap_used_percent,
+          min_swap_used_percent,
+          max_swap_used_percent,
+          avg_load_percent,
+          min_load_percent,
+          max_load_percent,
+          avg_root_used_percent,
+          min_root_used_percent,
+          max_root_used_percent
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(bucket_start_ms) DO UPDATE SET
+          first_captured_at_ms = excluded.first_captured_at_ms,
+          newest_captured_at_ms = excluded.newest_captured_at_ms,
+          sample_count = excluded.sample_count,
+          avg_cpu_usage_percent = excluded.avg_cpu_usage_percent,
+          min_cpu_usage_percent = excluded.min_cpu_usage_percent,
+          max_cpu_usage_percent = excluded.max_cpu_usage_percent,
+          avg_memory_used_percent = excluded.avg_memory_used_percent,
+          min_memory_used_percent = excluded.min_memory_used_percent,
+          max_memory_used_percent = excluded.max_memory_used_percent,
+          avg_swap_used_percent = excluded.avg_swap_used_percent,
+          min_swap_used_percent = excluded.min_swap_used_percent,
+          max_swap_used_percent = excluded.max_swap_used_percent,
+          avg_load_percent = excluded.avg_load_percent,
+          min_load_percent = excluded.min_load_percent,
+          max_load_percent = excluded.max_load_percent,
+          avg_root_used_percent = excluded.avg_root_used_percent,
+          min_root_used_percent = excluded.min_root_used_percent,
+          max_root_used_percent = excluded.max_root_used_percent
+        "#,
+    )
+    .bind(bucket_start_ms)
+    .bind(row.try_get::<i64, _>("first_captured_at_ms")?)
+    .bind(row.try_get::<i64, _>("newest_captured_at_ms")?)
+    .bind(sample_count)
+    .bind(row.try_get::<f64, _>("avg_cpu_usage_percent")?)
+    .bind(row.try_get::<f64, _>("min_cpu_usage_percent")?)
+    .bind(row.try_get::<f64, _>("max_cpu_usage_percent")?)
+    .bind(row.try_get::<f64, _>("avg_memory_used_percent")?)
+    .bind(row.try_get::<f64, _>("min_memory_used_percent")?)
+    .bind(row.try_get::<f64, _>("max_memory_used_percent")?)
+    .bind(row.try_get::<f64, _>("avg_swap_used_percent")?)
+    .bind(row.try_get::<f64, _>("min_swap_used_percent")?)
+    .bind(row.try_get::<f64, _>("max_swap_used_percent")?)
+    .bind(row.try_get::<f64, _>("avg_load_percent")?)
+    .bind(row.try_get::<f64, _>("min_load_percent")?)
+    .bind(row.try_get::<f64, _>("max_load_percent")?)
+    .bind(row.try_get::<Option<f64>, _>("avg_root_used_percent")?)
+    .bind(row.try_get::<Option<f64>, _>("min_root_used_percent")?)
+    .bind(row.try_get::<Option<f64>, _>("max_root_used_percent")?)
+    .execute(&mut **transaction)
+    .await?;
+
+    Ok(())
 }
 
 fn tier_bucket_from_row(row: sqlx::sqlite::SqliteRow) -> Result<TierBucket, StoreError> {
