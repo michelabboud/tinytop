@@ -1,25 +1,24 @@
-use std::{
-    env,
-    ffi::OsStr,
-    path::Path,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{env, ffi::OsStr, path::Path, thread, time::Instant};
 
 use sysinfo::{
-    CpuRefreshKind, DiskRefreshKind, Disks, ProcessRefreshKind, ProcessesToUpdate, System,
-    UpdateKind,
+    Components, CpuRefreshKind, DiskRefreshKind, Disks, MINIMUM_CPU_UPDATE_INTERVAL, Networks,
+    ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tinytop_types::{
-    CpuSnapshot, FilesystemSnapshot, IdentitySnapshot, LoadSnapshot, MemorySnapshot, PressureGroup,
-    PressureSnapshot, ProcessSnapshot, RuntimeConfidence, RuntimeDetection, RuntimeKind,
-    SwapSnapshot, SystemSnapshot,
+    CpuSnapshot, DiskIoSnapshot, FilesystemSnapshot, IdentitySnapshot, LoadSnapshot,
+    MemorySnapshot, NetworkIoSnapshot, PressureGroup, PressureSnapshot, ProcessSnapshot,
+    RuntimeConfidence, RuntimeDetection, RuntimeKind, SensorReading, SwapSnapshot, SystemSnapshot,
 };
 
 use crate::{
-    CollectorConfig, CollectorError, CollectorResult, container_mounts::is_container_runtime_mount,
+    CollectorConfig, CollectorError, CollectorResult,
+    container_mounts::is_container_runtime_mount,
     process_rank::rank_processes,
+    sysinfo_helpers::{
+        compute_rate_per_sec, is_loopback_interface, normalize_component_sensor,
+        sanitize_command_line,
+    },
 };
 
 struct SysinfoSlowCache {
@@ -33,7 +32,11 @@ struct SysinfoSlowCache {
 
 pub struct SysinfoCollector {
     system: System,
-    initialized_cpu_usage: bool,
+    io_disks: Disks,
+    networks: Networks,
+    components: Option<Components>,
+    initialized: bool,
+    last_io_at: Option<Instant>,
     config: CollectorConfig,
     slow_cache: Option<SysinfoSlowCache>,
 }
@@ -42,7 +45,11 @@ impl Default for SysinfoCollector {
     fn default() -> Self {
         Self {
             system: System::new(),
-            initialized_cpu_usage: false,
+            io_disks: Disks::new(),
+            networks: Networks::new(),
+            components: None,
+            initialized: false,
+            last_io_at: None,
             config: CollectorConfig::default(),
             slow_cache: None,
         }
@@ -56,6 +63,9 @@ impl SysinfoCollector {
         if self.config.include_container_mounts != config.include_container_mounts {
             self.slow_cache = None;
         }
+        if !config.thermal_enabled {
+            self.components = None;
+        }
         if self.config != config {
             self.config = config;
         }
@@ -68,7 +78,7 @@ impl SysinfoCollector {
         default_name: &'static str,
         reason: &'static str,
     ) -> CollectorResult<SystemSnapshot> {
-        self.refresh();
+        let (disk_io, network_io) = self.refresh();
         let now = Instant::now();
         let slow_due = self.slow_cache.as_ref().is_none_or(|cache| {
             now.duration_since(cache.taken_at) >= self.config.filesystems_interval
@@ -88,6 +98,7 @@ impl SysinfoCollector {
                 kernel: System::kernel_version().unwrap_or_else(|| platform.to_string()),
             });
         }
+        let sensors = self.collect_thermals(platform);
         let slow = self
             .slow_cache
             .as_ref()
@@ -149,33 +160,137 @@ impl SysinfoCollector {
             filesystems: slow.filesystems.clone(),
             processes,
             gpus: Vec::new(),
-            // Native macOS and Windows thermals are outside the T17 Linux slice.
-            sensors: Vec::new(),
-            disk_io: None,
-            network_io: None,
+            sensors,
+            disk_io,
+            network_io,
         })
     }
 
-    fn refresh(&mut self) {
-        self.system
-            .refresh_cpu_list(CpuRefreshKind::nothing().with_cpu_usage());
-        self.system.refresh_memory();
-        self.system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing()
-                .with_cpu()
-                .with_memory()
-                .with_cmd(UpdateKind::OnlyIfNotSet)
-                .without_tasks(),
-        );
-        self.system.refresh_cpu_usage();
-        if !self.initialized_cpu_usage {
-            thread::sleep(Duration::from_millis(120));
-            self.system.refresh_cpu_usage();
-            self.initialized_cpu_usage = true;
+    fn refresh(&mut self) -> (Option<DiskIoSnapshot>, Option<NetworkIoSnapshot>) {
+        let process_kind = ProcessRefreshKind::nothing()
+            .with_cpu()
+            .with_memory()
+            .with_cmd(UpdateKind::OnlyIfNotSet)
+            .without_tasks();
+        let disk_io_kind = DiskRefreshKind::nothing().with_io_usage();
+
+        if !self.initialized {
+            // Seed CPU list once (never rebuild every tick: B8 / A-HIGH2), plus
+            // initial process, disk I/O, and network baselines before waiting
+            // `MINIMUM_CPU_UPDATE_INTERVAL` (200 ms) so tick 1 already has real deltas.
+            self.system
+                .refresh_cpu_list(CpuRefreshKind::nothing().with_cpu_usage());
+            self.system
+                .refresh_processes_specifics(ProcessesToUpdate::All, true, process_kind);
+            self.io_disks.refresh_specifics(true, disk_io_kind);
+            self.networks.refresh(true);
+            self.last_io_at = Some(Instant::now());
+            thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
+            self.initialized = true;
         }
+
+        self.system.refresh_cpu_usage();
+        self.system.refresh_memory();
+        self.system
+            .refresh_processes_specifics(ProcessesToUpdate::All, true, process_kind);
+
+        let now = Instant::now();
+        let elapsed_secs = self
+            .last_io_at
+            .map(|previous| now.saturating_duration_since(previous).as_secs_f64())
+            .unwrap_or(0.0);
+        self.io_disks.refresh_specifics(true, disk_io_kind);
+        self.networks.refresh(true);
+        self.last_io_at = Some(now);
+
+        let disk_io = compute_disk_io(&self.io_disks, elapsed_secs);
+        let network_io = compute_network_io(&self.networks, elapsed_secs);
+        (disk_io, network_io)
     }
+
+    fn collect_thermals(&mut self, platform: &'static str) -> Vec<SensorReading> {
+        if !self.config.thermal_enabled {
+            return Vec::new();
+        }
+        let chip = match platform {
+            "macos" => "macos_sensors",
+            "windows" => "windows_sensors",
+            other => other,
+        };
+        let components = self
+            .components
+            .get_or_insert_with(Components::new_with_refreshed_list);
+        components.refresh(true);
+
+        let mut readings = components
+            .list()
+            .iter()
+            .filter_map(|component| {
+                normalize_component_sensor(
+                    chip,
+                    component.id(),
+                    component.label(),
+                    component.temperature(),
+                    component.max(),
+                    component.critical(),
+                )
+            })
+            .collect::<Vec<_>>();
+        readings.sort_by(|left, right| left.stable_id.cmp(&right.stable_id));
+        readings.dedup_by(|left, right| left.stable_id == right.stable_id);
+        readings
+    }
+}
+
+fn compute_disk_io(disks: &Disks, elapsed_secs: f64) -> Option<DiskIoSnapshot> {
+    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 || disks.list().is_empty() {
+        return None;
+    }
+    let mut read_bytes: u64 = 0;
+    let mut written_bytes: u64 = 0;
+    for disk in disks.list() {
+        let usage = disk.usage();
+        read_bytes = read_bytes.saturating_add(usage.read_bytes);
+        written_bytes = written_bytes.saturating_add(usage.written_bytes);
+    }
+    Some(DiskIoSnapshot {
+        read_bytes_per_sec: compute_rate_per_sec(read_bytes, elapsed_secs),
+        write_bytes_per_sec: compute_rate_per_sec(written_bytes, elapsed_secs),
+        read_iops: 0.0,
+        write_iops: 0.0,
+    })
+}
+
+fn compute_network_io(networks: &Networks, elapsed_secs: f64) -> Option<NetworkIoSnapshot> {
+    if !elapsed_secs.is_finite() || elapsed_secs <= 0.0 {
+        return None;
+    }
+    let mut rx_bytes: u64 = 0;
+    let mut tx_bytes: u64 = 0;
+    let mut rx_packets: u64 = 0;
+    let mut tx_packets: u64 = 0;
+    let mut any_non_loopback = false;
+
+    for (name, data) in networks.list() {
+        if is_loopback_interface(name) {
+            continue;
+        }
+        any_non_loopback = true;
+        rx_bytes = rx_bytes.saturating_add(data.received());
+        tx_bytes = tx_bytes.saturating_add(data.transmitted());
+        rx_packets = rx_packets.saturating_add(data.packets_received());
+        tx_packets = tx_packets.saturating_add(data.packets_transmitted());
+    }
+
+    if !any_non_loopback {
+        return None;
+    }
+    Some(NetworkIoSnapshot {
+        rx_bytes_per_sec: compute_rate_per_sec(rx_bytes, elapsed_secs),
+        tx_bytes_per_sec: compute_rate_per_sec(tx_bytes, elapsed_secs),
+        rx_packets_per_sec: compute_rate_per_sec(rx_packets, elapsed_secs),
+        tx_packets_per_sec: compute_rate_per_sec(tx_packets, elapsed_secs),
+    })
 }
 
 /// Mounts under a container-runtime root are left out unless
@@ -244,15 +359,19 @@ fn native_processes(system: &System, top_process_count: usize) -> Vec<ProcessSna
 
 fn process_command(process: &sysinfo::Process) -> String {
     if !process.cmd().is_empty() {
-        return process
+        let joined = process
             .cmd()
             .iter()
             .map(|part| part.to_string_lossy())
             .collect::<Vec<_>>()
             .join(" ");
+        let sanitized = sanitize_command_line(&joined);
+        if !sanitized.is_empty() {
+            return sanitized;
+        }
     }
 
-    os_str_to_string(process.name())
+    sanitize_command_line(&os_str_to_string(process.name()))
 }
 
 fn process_started_at(process: &sysinfo::Process) -> Option<String> {

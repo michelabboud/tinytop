@@ -2,10 +2,15 @@
 
 ## Current Version
 
-- Version: `0.22.0`
+- Version: `0.23.0`
 - Date: 2026-12-04
-- Status: **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, approved 2026-12-04)
-  **TRACKS 1–3 COMPLETE & DEPLOYED LIVE AT `0.22.0`; PAUSED AT TRACK 4 (WINDOWS/MACOS) TALK-FIRST GATE.**
+- Status: **Track 4 plan (Option C — Windows & macOS full parity)** (`docs/plans/2026-12-04-track-4-windows-macos-plan.md`,
+  authorized 2026-12-04) **IN PROGRESS — Phase 4A (`0.23.0`) complete, Phase 4B (`0.24.0` GPU backends) next.**
+  **0.23.0** (Track 4A) fixed Windows/macOS `common.rs` CPU list rebuild & `200 ms` first-tick window (`B8`/`A-HIGH2`),
+  sanitized process command newlines (`B9`), and added Disk I/O, Network I/O, and opt-in Thermals via `sysinfo`
+  (zero new crates) with cross-platform unit tests and Windows/macOS cross-target verification.
+- Completed prior plan (`0.22.0`, 2026-12-04): **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`)
+  **TRACKS 1–3 COMPLETE & DEPLOYED LIVE AT `0.22.0`.**
   **0.22.0 live deploy (2026-12-04):** built release binary in staging dir, backed up `0.19.2` to
   `~/.local/share/tinytop/deploy-2026-12-04/tinytop-agent-0.19.2`, stopped `tinytop.service` cleanly
   (`TinyTop Rust daemon stopped cleanly.`), installed `0.22.0`, started `tinytop.service`, verified in-place

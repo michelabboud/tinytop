@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.23.0 - 2026-12-04
+
+Track 4, Phase 4A (`docs/plans/2026-12-04-track-4-windows-macos-plan.md`): cross-platform collector parity for native Windows and macOS (`common.rs`).
+
+- **Fixed Windows/macOS CPU & first-tick sampling (`B8` / `A-HIGH2`).** `SysinfoCollector::refresh` now initializes the CPU list once instead of rebuilding it on every tick, seeds CPU, process, disk I/O, and network baselines before waiting `sysinfo::MINIMUM_CPU_UPDATE_INTERVAL` (`200 ms`) on tick 1, and refreshes usage deltas cleanly on every subsequent tick.
+- **Process command sanitization (`B9`).** Stripped `\r`, `\n`, and `\0` characters from process commands on Windows and macOS (matching Linux).
+- **Disk I/O & Network I/O on Windows & macOS.** Enabled `sysinfo` `network` and `component` features (zero new crates in `Cargo.lock`) and added delta-rate calculation for `diskIo` (`Disk::usage()` read/write bytes/s) and `networkIo` (`Networks`, skipping `lo`/`lo0`/Windows loopback interfaces, computing RX/TX bytes/s and packets/s).
+- **Opt-in Thermals on Windows & macOS.** Added `sysinfo::Components` thermal collection when `thermal.enabled = true`, normalizing valid temperatures and thresholds into `SensorReading` while remaining completely silent when disabled.
+- **Tests.** Added cross-platform unit tests in `tinytop-collectors/src/sysinfo_helpers.rs` and verified zero-warning cross-target compilation on both `x86_64-pc-windows-msvc` and `aarch64-apple-darwin`.
+
 ## 0.22.0 - 2026-12-04
 
 Track 3, Phase 3C of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, ADR 0041): optional local threshold webhook alerts. **Off by default; no schema change (stays v8).**

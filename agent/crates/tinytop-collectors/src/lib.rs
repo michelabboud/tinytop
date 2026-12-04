@@ -11,6 +11,14 @@ pub mod linux;
 pub mod macos;
 pub mod process_rank;
 #[cfg_attr(
+    not(any(
+        all(feature = "macos-collector", target_os = "macos"),
+        all(feature = "windows-collector", target_os = "windows"),
+    )),
+    allow(dead_code)
+)]
+pub(crate) mod sysinfo_helpers;
+#[cfg_attr(
     not(all(feature = "linux-collector", target_os = "linux")),
     allow(dead_code)
 )]
