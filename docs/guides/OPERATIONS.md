@@ -165,13 +165,17 @@ when a release binary is unavailable, and uses Bun only as the final fallback.
 
 ## Backup History
 
-Best option: stop the daemon, dashboard, or collector, then use:
+Create a consistent, standalone SQLite backup (safe even while the daemon is running in WAL mode) using:
 
 ```bash
 ./tinytop db backup
+# or specify an output path:
+./tinytop db backup /path/to/history-backup.sqlite
+# or invoke the Rust agent directly:
+tinytop-agent db backup /path/to/history-backup.sqlite --json
 ```
 
-When the collector is running, include `history.sqlite-wal` and `history.sqlite-shm` in the backup.
+`tinytop-agent db backup` uses SQLite's online `VACUUM INTO`, verifies the written copy with `PRAGMA integrity_check`, and refuses to overwrite an existing file. If neither `tinytop-agent` nor `sqlite3` is installed, `./tinytop db backup` warns and falls back to copying the database and WAL sidecars.
 
 ## Reset History
 

@@ -982,3 +982,81 @@ fn pre_image_remove_deletes_after_checks() {
     assert_eq!(check_json["status"], "ok");
     assert_eq!(check_json["value"]["result"], "ok");
 }
+
+#[tokio::test]
+async fn db_backup_writes_verified_standalone_copy_under_wal() {
+    let fixture = TempDatabase::new("backup-wal");
+    fixture.initialize_v2();
+
+    // Hold a live WAL store open while taking an online backup so the test
+    // exercises VACUUM INTO under active WAL mode rather than an idle file.
+    let live_store = SqliteHistoryStore::connect(&fixture.database_url)
+        .await
+        .expect("live store should open in WAL mode");
+    let before_stats = live_store.stats().await.expect("live stats should load");
+    assert!(before_stats.sample_count >= 1);
+
+    let destination = fixture.dir.join("backups").join("history-online.sqlite");
+    let destination_arg = destination.display().to_string();
+    let output = fixture.run(&["db", "backup", &destination_arg, "--json"]);
+
+    assert_success(&output);
+    let json = stdout_json(&output);
+    assert_eq!(json["status"], "ok");
+    assert_eq!(json["value"]["action"], "backup");
+    assert_eq!(json["value"]["integrityCheck"], "ok");
+    assert!(json["value"]["bytes"].as_u64().unwrap_or(0) > 0);
+    assert!(destination.exists());
+    assert!(
+        !PathBuf::from(format!("{}-wal", destination.display())).exists(),
+        "VACUUM INTO backup should be standalone without WAL sidecars"
+    );
+
+    let backup_url = format!("sqlite://{}", destination.display());
+    let backup_store = SqliteHistoryStore::connect_for_inspection(&backup_url)
+        .await
+        .expect("backup copy should open cleanly for inspection");
+    assert_eq!(
+        backup_store
+            .integrity_check()
+            .await
+            .expect("backup integrity_check should succeed"),
+        "ok"
+    );
+    let backup_stats = backup_store
+        .stats()
+        .await
+        .expect("backup stats should load");
+    assert_eq!(backup_stats.sample_count, before_stats.sample_count);
+
+    backup_store
+        .close()
+        .await
+        .expect("backup store should close");
+    live_store.close().await.expect("live store should close");
+}
+
+#[test]
+fn db_backup_refuses_to_overwrite_existing_file() {
+    let fixture = TempDatabase::new("backup-refuse");
+    fixture.initialize_v2();
+    let destination = fixture.dir.join("existing.sqlite");
+    fs::write(&destination, b"keep-me").expect("existing file should be written");
+    let destination_arg = destination.display().to_string();
+
+    let output = fixture.run(&["db", "backup", &destination_arg]);
+
+    assert_eq!(output.status.code(), Some(1));
+    let json = stdout_json(&output);
+    assert_eq!(json["status"], "refused");
+    assert!(
+        json["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("never overwrites")
+    );
+    assert_eq!(
+        fs::read(&destination).expect("existing file should remain untouched"),
+        b"keep-me"
+    );
+}

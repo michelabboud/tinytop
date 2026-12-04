@@ -110,6 +110,15 @@ struct VacuumResult {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct BackupResult {
+    action: &'static str,
+    path: String,
+    bytes: u64,
+    integrity_check: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PreImageStatus {
     path: String,
     exists: bool,
@@ -261,25 +270,31 @@ async fn collect_to<W: Write>(
 
 async fn db(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let Some(subcommand) = args.first().map(String::as_str) else {
-        return Err("db requires a subcommand: stats, check, vacuum, pre-image, or archive".into());
+        return Err(
+            "db requires a subcommand: stats, check, vacuum, backup, pre-image, or archive".into(),
+        );
     };
 
-    let (pre_image_action, archive_action, mut index) = match subcommand {
+    let (pre_image_action, archive_action, mut backup_output, mut index) = match subcommand {
         "pre-image" => {
             let action = args
                 .get(1)
                 .map(String::as_str)
                 .ok_or("db pre-image requires an action: status or remove")?;
-            (Some(action), None, 2)
+            (Some(action), None, None, 2)
         }
         "archive" => {
             let action = args
                 .get(1)
                 .map(String::as_str)
                 .ok_or("db archive requires an action: status or export-now")?;
-            (None, Some(action), 2)
+            (None, Some(action), None, 2)
         }
-        _ => (None, None, 1),
+        "backup" => match args.get(1) {
+            Some(value) if !value.starts_with('-') => (None, None, Some(PathBuf::from(value)), 2),
+            _ => (None, None, None, 1),
+        },
+        _ => (None, None, None, 1),
     };
 
     let mut sqlite_url: Option<String> = None;
@@ -292,7 +307,11 @@ async fn db(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 )?)?);
                 index += 2;
             }
-            "--json" if subcommand == "stats" => {
+            "--out" if subcommand == "backup" => {
+                backup_output = Some(PathBuf::from(require_value(args, index, "--out")?));
+                index += 2;
+            }
+            "--json" if matches!(subcommand, "stats" | "backup") => {
                 index += 1;
             }
             "--yes" if subcommand == "pre-image" && pre_image_action == Some("remove") => {
@@ -373,6 +392,41 @@ async fn db(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(serde_json::to_string_pretty(&DbStatus {
                     status: "ok",
                     value: VacuumResult { action: "vacuum" },
+                })?)
+            }
+            .await;
+            let close_result = store.close().await;
+            let output = operation?;
+            close_result?;
+            println!("{output}");
+        }
+        "backup" => {
+            let destination = backup_output
+                .ok_or("db backup requires an output file path (<file> or --out <file>)")?;
+            if std::fs::symlink_metadata(&destination).is_ok() {
+                return Err(Refused {
+                    reason: format!(
+                        "{} exists; remove it or choose another name — db backup never overwrites",
+                        destination.display()
+                    ),
+                    details: None,
+                }
+                .into());
+            }
+            let store = connect_for_db_diagnostic(&sqlite_url).await?;
+            let operation: Result<String, Box<dyn std::error::Error>> = async {
+                let bytes = store.backup_to(&destination).await?;
+                let display_path = destination
+                    .canonicalize()
+                    .unwrap_or_else(|_| destination.clone());
+                Ok(serde_json::to_string_pretty(&DbStatus {
+                    status: "ok",
+                    value: BackupResult {
+                        action: "backup",
+                        path: display_path.display().to_string(),
+                        bytes,
+                        integrity_check: "ok",
+                    },
                 })?)
             }
             .await;
@@ -1054,18 +1108,37 @@ fn parse_serve_options(
     args: &[String],
     defaults: ServeDefaults,
 ) -> Result<writer::ServeOptions, Box<dyn std::error::Error>> {
-    let mut host = std::env::var(defaults.host_env).unwrap_or_else(|_| DEFAULT_HOST.to_string());
-    let mut port = std::env::var(defaults.port_env)
-        .ok()
-        .and_then(|value| value.parse::<u16>().ok())
-        .unwrap_or(defaults.default_port);
+    parse_serve_options_from_env(
+        args,
+        defaults,
+        |key| std::env::var(key).ok(),
+        std::env::consts::OS,
+    )
+}
+
+fn parse_serve_options_from_env<F>(
+    args: &[String],
+    defaults: ServeDefaults,
+    lookup: F,
+    os: &str,
+) -> Result<writer::ServeOptions, Box<dyn std::error::Error>>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let mut host = lookup(defaults.host_env)
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_HOST.to_string());
+    let mut port = match lookup(defaults.port_env) {
+        Some(raw) => parse_nonzero_port(defaults.port_env, &raw)?,
+        None => defaults.default_port,
+    };
     let mut sqlite_url: Option<String> = None;
-    let mut poll_ms = std::env::var("HISTORY_POLL_MS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(DEFAULT_POLL_MS);
+    let mut poll_ms = match lookup("HISTORY_POLL_MS") {
+        Some(raw) => parse_nonzero_poll_ms("HISTORY_POLL_MS", &raw)?,
+        None => DEFAULT_POLL_MS,
+    };
     let mut dashboard_assets = if defaults.include_dashboard {
-        dashboard_assets_from_env()
+        dashboard_assets_from_lookup(&lookup)
     } else {
         writer::DashboardAssets::Disabled
     };
@@ -1078,7 +1151,8 @@ fn parse_serve_options(
                 index += 2;
             }
             "--port" => {
-                port = require_value(args, index, "--port")?.parse()?;
+                let raw = require_value(args, index, "--port")?;
+                port = parse_nonzero_port("--port", &raw)?;
                 index += 2;
             }
             "--sqlite" => {
@@ -1088,7 +1162,8 @@ fn parse_serve_options(
                 index += 2;
             }
             "--poll-ms" => {
-                poll_ms = require_value(args, index, "--poll-ms")?.parse()?;
+                let raw = require_value(args, index, "--poll-ms")?;
+                poll_ms = parse_nonzero_poll_ms("--poll-ms", &raw)?;
                 index += 2;
             }
             "--public-dir" => {
@@ -1106,7 +1181,7 @@ fn parse_serve_options(
     }
     let sqlite_url = match sqlite_url {
         Some(url) => url,
-        None => default_sqlite_url()?,
+        None => default_sqlite_url_from_env(&lookup, os)?,
     };
 
     Ok(writer::ServeOptions {
@@ -1115,8 +1190,35 @@ fn parse_serve_options(
         sqlite_url,
         poll_ms,
         dashboard_assets,
-        embed_frame_ancestors: embed_frame_ancestors_from_env(),
+        embed_frame_ancestors: lookup("TINYTOP_EMBED_FRAME_ANCESTORS")
+            .unwrap_or_else(|| "'self'".to_string()),
     })
+}
+
+fn parse_nonzero_port(source: &str, raw: &str) -> Result<u16, Box<dyn std::error::Error>> {
+    let trimmed = raw.trim();
+    let parsed = trimmed
+        .parse::<u16>()
+        .map_err(|_| format!("{source} must be an integer between 1 and 65535 (got {raw:?})"))?;
+    if parsed == 0 {
+        return Err(
+            format!("{source} must be an integer between 1 and 65535 (got {raw:?})").into(),
+        );
+    }
+    Ok(parsed)
+}
+
+fn parse_nonzero_poll_ms(source: &str, raw: &str) -> Result<u64, Box<dyn std::error::Error>> {
+    let trimmed = raw.trim();
+    let parsed = trimmed.parse::<u64>().map_err(|_| {
+        format!("{source} must be a positive integer in milliseconds (got {raw:?})")
+    })?;
+    if parsed == 0 {
+        return Err(
+            format!("{source} must be a positive integer in milliseconds (got {raw:?})").into(),
+        );
+    }
+    Ok(parsed)
 }
 
 fn require_value(
@@ -1149,17 +1251,21 @@ fn default_sqlite_url_from_env<F>(lookup: F, os: &str) -> Result<String, Box<dyn
 where
     F: Fn(&str) -> Option<String>,
 {
-    if let Some(value) = lookup("TINYTOP_HISTORY_DB") {
+    if let Some(value) = lookup("TINYTOP_HISTORY_DB").filter(|value| !value.trim().is_empty()) {
         return normalize_sqlite_url(&value);
     }
 
     let path = if os == "windows" {
-        if let Some(local_app_data) = lookup("LOCALAPPDATA") {
+        if let Some(local_app_data) =
+            lookup("LOCALAPPDATA").filter(|value| !value.trim().is_empty())
+        {
             PathBuf::from(local_app_data)
                 .join("TinyTop")
                 .join("state")
                 .join("history.sqlite")
-        } else if let Some(user_profile) = lookup("USERPROFILE") {
+        } else if let Some(user_profile) =
+            lookup("USERPROFILE").filter(|value| !value.trim().is_empty())
+        {
             PathBuf::from(user_profile)
                 .join("AppData")
                 .join("Local")
@@ -1172,8 +1278,16 @@ where
                     .into(),
             );
         }
+    } else if let Some(xdg_data_home) =
+        lookup("XDG_DATA_HOME").filter(|value| !value.trim().is_empty())
+    {
+        PathBuf::from(xdg_data_home)
+            .join("tinytop")
+            .join("history.sqlite")
     } else {
-        let home = lookup("HOME").ok_or("TINYTOP_HISTORY_DB is unset and HOME is unavailable")?;
+        let home = lookup("HOME")
+            .filter(|value| !value.trim().is_empty())
+            .ok_or("TINYTOP_HISTORY_DB is unset and neither XDG_DATA_HOME nor HOME is available")?;
         PathBuf::from(home)
             .join(".local")
             .join("share")
@@ -1232,14 +1346,14 @@ fn expand_home(value: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     Ok(PathBuf::from(value))
 }
 
-fn dashboard_assets_from_env() -> writer::DashboardAssets {
-    std::env::var("TINYTOP_PUBLIC_DIR")
+fn dashboard_assets_from_lookup<F>(lookup: &F) -> writer::DashboardAssets
+where
+    F: Fn(&str) -> Option<String>,
+{
+    lookup("TINYTOP_PUBLIC_DIR")
+        .filter(|value| !value.trim().is_empty())
         .map(|path| writer::DashboardAssets::Directory(PathBuf::from(path)))
         .unwrap_or(writer::DashboardAssets::Embedded)
-}
-
-fn embed_frame_ancestors_from_env() -> String {
-    std::env::var("TINYTOP_EMBED_FRAME_ANCESTORS").unwrap_or_else(|_| "'self'".to_string())
 }
 
 fn now_ms() -> Result<i64, Box<dyn std::error::Error>> {
@@ -1255,6 +1369,7 @@ Usage:
   tinytop-agent collect [--json] [--sqlite <database-url>]
   tinytop-agent db stats [--json] [--sqlite <database-url>]
   tinytop-agent db check|vacuum [--sqlite <database-url>]
+  tinytop-agent db backup <output-file> [--sqlite <database-url>] [--json]
   tinytop-agent db pre-image status [--sqlite <database-url>]
   tinytop-agent db pre-image remove [--yes] [--sqlite <database-url>]
   tinytop-agent db archive status [--sqlite <database-url>]
@@ -1876,6 +1991,88 @@ mod tests {
 
         assert!(reason.contains("integrity_check"));
         assert!(reason.contains("database disk image is malformed"));
+    }
+
+    #[test]
+    fn unix_default_sqlite_url_prefers_tinytop_history_db_then_xdg_data_home_then_home() {
+        let mut values = HashMap::new();
+        values.insert("HOME", "/home/michel");
+        values.insert("XDG_DATA_HOME", "/srv/xdg-data");
+        values.insert("TINYTOP_HISTORY_DB", "/srv/custom/history.sqlite");
+        assert_eq!(
+            default_sqlite_url_from_env(env_lookup(values), "linux").unwrap(),
+            "sqlite:///srv/custom/history.sqlite"
+        );
+
+        let mut xdg_only = HashMap::new();
+        xdg_only.insert("HOME", "/home/michel");
+        xdg_only.insert("XDG_DATA_HOME", "/srv/xdg-data");
+        xdg_only.insert("TINYTOP_HISTORY_DB", "");
+        assert_eq!(
+            default_sqlite_url_from_env(env_lookup(xdg_only), "linux").unwrap(),
+            "sqlite:///srv/xdg-data/tinytop/history.sqlite"
+        );
+
+        let mut home_only = HashMap::new();
+        home_only.insert("HOME", "/home/michel");
+        home_only.insert("XDG_DATA_HOME", "");
+        assert_eq!(
+            default_sqlite_url_from_env(env_lookup(home_only), "linux").unwrap(),
+            "sqlite:///home/michel/.local/share/tinytop/history.sqlite"
+        );
+    }
+
+    #[test]
+    fn parse_serve_options_rejects_invalid_port_and_poll_env_values() {
+        let mut bad_port = HashMap::new();
+        bad_port.insert("HOME", "/home/michel");
+        bad_port.insert("PORT", "not-a-port");
+        let err = parse_serve_options_from_env(
+            &[],
+            ServeDefaults::dashboard(),
+            env_lookup(bad_port),
+            "linux",
+        )
+        .expect_err("invalid PORT env must fail loudly");
+        assert!(err.to_string().contains("PORT"));
+
+        let mut zero_port = HashMap::new();
+        zero_port.insert("HOME", "/home/michel");
+        zero_port.insert("HISTORY_WRITER_PORT", "0");
+        let err = parse_serve_options_from_env(
+            &[],
+            ServeDefaults::writer(),
+            env_lookup(zero_port),
+            "linux",
+        )
+        .expect_err("zero HISTORY_WRITER_PORT must fail loudly");
+        assert!(err.to_string().contains("HISTORY_WRITER_PORT"));
+
+        let mut bad_poll = HashMap::new();
+        bad_poll.insert("HOME", "/home/michel");
+        bad_poll.insert("HISTORY_POLL_MS", "0");
+        let err = parse_serve_options_from_env(
+            &[],
+            ServeDefaults::dashboard(),
+            env_lookup(bad_poll),
+            "linux",
+        )
+        .expect_err("zero HISTORY_POLL_MS must fail loudly");
+        assert!(err.to_string().contains("HISTORY_POLL_MS"));
+
+        let mut valid_env = HashMap::new();
+        valid_env.insert("HOME", "/home/michel");
+        valid_env.insert("PORT", "4310");
+        valid_env.insert("HISTORY_POLL_MS", "2000");
+        let opts = parse_serve_options_from_env(
+            &[],
+            ServeDefaults::dashboard(),
+            env_lookup(valid_env),
+            "linux",
+        )
+        .expect("valid PORT and HISTORY_POLL_MS should parse");
+        assert_eq!(opts.port, 4310);
+        assert_eq!(opts.poll_ms, 2000);
     }
 
     #[test]

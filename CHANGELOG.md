@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.18.0 - 2026-12-04
+
+Track 1, Phase 1A of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): DB path parity, systemd environment propagation, WAL-safe online backups, and strict port/poll environment validation.
+
+- **XDG_DATA_HOME DB path parity in Rust (`B1`).** `tinytop-agent` now honors non-empty `XDG_DATA_HOME` (`$XDG_DATA_HOME/tinytop/history.sqlite`) on Unix before falling back to `$HOME/.local/share/tinytop/history.sqlite`, matching `./tinytop` and the Bun store, and treats empty `TINYTOP_HISTORY_DB` as unset.
+- **Systemd unit environment propagation (`B2`).** `./tinytop systemd render` and `./tinytop systemd install` now propagate resolved `TINYTOP_HISTORY_DB` (honoring `TINYTOP_HISTORY_DB` or `XDG_DATA_HOME`) into generated Rust and Bun units, plus `HOST`, `PORT`, `HISTORY_WRITER_HOST`, and `HISTORY_WRITER_PORT` into Bun units, safely escaping values and rejecting embedded newlines.
+- **WAL-safe online `db backup` via SQLite `VACUUM INTO` (`F-H3`).** Added `SqliteHistoryStore::backup_to` and `tinytop-agent db backup <output-file> [--out <file>] [--sqlite <url>] [--json]` which creates a standalone, verified (`PRAGMA integrity_check = ok`) SQLite copy safely while the daemon is writing in WAL mode and refuses to overwrite existing files. Updated `./tinytop db backup` to delegate to `tinytop-agent db backup` (with `sqlite3 ... VACUUM INTO` fallback and warning-guarded raw copy only if neither is present).
+- **Strict `PORT`, `HISTORY_WRITER_PORT`, and `HISTORY_POLL_MS` validation (`B11`).** `tinytop-agent serve` and `serve-writer` now fail loudly on non-numeric or zero `PORT`, `HISTORY_WRITER_PORT`, `--port`, `HISTORY_POLL_MS`, and `--poll-ms` values instead of silently falling back to defaults.
+- **Tests and docs.** Added Rust unit tests for `XDG_DATA_HOME` precedence and strict port/poll validation, integration tests in `cli_db.rs` for active-WAL online backup and no-overwrite refusal, Bun CLI tests in `tests/tinytop-script.test.ts` for systemd env propagation, newline rejection, and `db backup` delegation, and updated `docs/guides/OPERATIONS.md` and `PROGRESS.md`.
+
 ## 0.17.0 - 2026-12-04
 
 Task 4 of the history store stall and 19 GB growth plan (`docs/plans/2026-12-01-history-store-stall-plan.md`, ADR 0039): SQLite schema v7 replaces per-mount `fs_samples` with volume-deduplicated filesystem history, configurable change threshold and heartbeat settings, and an atomic v6→v7 migration with a verified backup.

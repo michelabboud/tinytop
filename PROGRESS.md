@@ -2,9 +2,15 @@
 
 ## Current Version
 
-- Version: `0.17.0`
+- Version: `0.18.0`
 - Date: 2026-12-04
-- Status: **history store stall and 19 GB growth plan** (`docs/plans/2026-12-01-history-store-stall-plan.md`,
+- Status: **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, approved 2026-12-04)
+  **IN PROGRESS — Track 1, Phase 1A (`0.18.0`) complete.**
+  **0.18.0** (Track 1A) added `XDG_DATA_HOME` DB path parity in Rust (`B1`), systemd unit environment propagation (`B2`),
+  WAL-safe online `db backup` via SQLite `VACUUM INTO` + integrity verification (`F-H3`), and strict `PORT` /
+  `HISTORY_WRITER_PORT` / `HISTORY_POLL_MS` validation (`B11`).
+  Next up: Track 1B (`0.18.1` — graceful `SIGTERM` shutdown, JSON 404/405 + body limits, Bun `/favicon.svg`).
+- Completed prior plan (`0.17.0`, 2026-12-04): **history store stall and 19 GB growth plan** (`docs/plans/2026-12-01-history-store-stall-plan.md`,
   approved 2026-12-01) **COMPLETE (T1–T5 done, deployed at `0.17.0`)**.
   **0.16.0** (T1, ADR 0038) excluded container-runtime mounts by default via opt-in `filesystems.includeContainerMounts`
   in both runtimes. **0.16.1** (T2) moved history maintenance off the sampler onto a dedicated budgeted background

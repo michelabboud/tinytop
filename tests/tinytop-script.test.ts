@@ -359,4 +359,72 @@ describe("tinytop command center", () => {
     expect(readFileSync(callsPath, "utf8").trim()).toBe("--user stop tinytop.service");
     expect(result.stdout).not.toContain("foreground");
   });
+
+  test("systemd render propagates TINYTOP_HISTORY_DB and XDG_DATA_HOME into Rust and Bun units", async () => {
+    const customDb = "/srv/tinytop-data/custom.sqlite";
+    const rustCustom = await runTinytop(["systemd", "render"], {
+      TINYTOP_HISTORY_DB: customDb,
+    });
+    expect(rustCustom.exitCode).toBe(0);
+    expect(rustCustom.stdout).toContain(`Environment="TINYTOP_HISTORY_DB=${customDb}"`);
+
+    const xdgDir = "/srv/xdg-custom";
+    const rustXdg = await runTinytop(["systemd", "render"], {
+      TINYTOP_HISTORY_DB: "",
+      XDG_DATA_HOME: xdgDir,
+    });
+    expect(rustXdg.exitCode).toBe(0);
+    expect(rustXdg.stdout).toContain(`Environment="TINYTOP_HISTORY_DB=${xdgDir}/tinytop/history.sqlite"`);
+
+    const bunCustom = await runTinytop(["systemd", "render", "--bun"], {
+      TINYTOP_HISTORY_DB: customDb,
+      HOST: "127.0.0.1",
+      PORT: "4311",
+      HISTORY_WRITER_HOST: "127.0.0.1",
+      HISTORY_WRITER_PORT: "4312",
+    });
+    expect(bunCustom.exitCode).toBe(0);
+    expect(bunCustom.stdout).toContain(`Environment="TINYTOP_HISTORY_DB=${customDb}"`);
+    expect(bunCustom.stdout).toContain('Environment="HOST=127.0.0.1"');
+    expect(bunCustom.stdout).toContain('Environment="PORT=4311"');
+    expect(bunCustom.stdout).toContain('Environment="HISTORY_WRITER_HOST=127.0.0.1"');
+    expect(bunCustom.stdout).toContain('Environment="HISTORY_WRITER_PORT=4312"');
+  });
+
+  test("systemd render rejects newline characters in propagated environment values", async () => {
+    const result = await runTinytop(["systemd", "render"], {
+      TINYTOP_HISTORY_DB: "/tmp/evil.sqlite\nExecStartPre=/bin/true",
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("newline");
+  });
+
+  test("db backup delegates to tinytop-agent db backup when an agent binary is available", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tinytop-backup-"));
+    const dbPath = join(dir, "history.sqlite");
+    const backupTarget = join(dir, "snapshot.sqlite");
+    const argsLog = join(dir, "agent-args.txt");
+    writeFileSync(dbPath, "placeholder");
+    const agentPath = join(dir, "tinytop-agent");
+    writeFileSync(
+      agentPath,
+      [
+        "#!/usr/bin/env bash",
+        `printf '%s\\n' "$*" > "${argsLog}"`,
+        `printf 'backed-up' > "${backupTarget}"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(agentPath, 0o755);
+
+    const result = await runTinytop(["db", "backup", backupTarget], {
+      TINYTOP_AGENT_BIN: agentPath,
+      TINYTOP_HISTORY_DB: dbPath,
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain(`Backed up verified SQLite database to ${backupTarget}`);
+    expect(readFileSync(argsLog, "utf8").trim()).toBe(`db backup ${backupTarget} --sqlite ${dbPath}`);
+  });
 });

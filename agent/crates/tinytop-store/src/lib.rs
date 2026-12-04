@@ -4204,6 +4204,78 @@ impl SqliteHistoryStore {
         Ok(())
     }
 
+    /// Write a standalone, WAL-consistent SQLite backup to `destination` via
+    /// `VACUUM INTO`, refuse to overwrite an existing file, and verify the
+    /// created backup with `PRAGMA integrity_check`.
+    pub async fn backup_to(&self, destination: &Path) -> Result<u64, StoreError> {
+        match std::fs::symlink_metadata(destination) {
+            Ok(_) => {
+                return Err(StoreError::Validation(format!(
+                    "backup destination already exists: {}",
+                    destination.display()
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(StoreError::Validation(format!(
+                    "cannot inspect backup destination {}: {error}",
+                    destination.display()
+                )));
+            }
+        }
+        let Some(destination_sql) = destination.to_str() else {
+            return Err(StoreError::Validation(format!(
+                "backup destination is not valid UTF-8: {}",
+                destination.display()
+            )));
+        };
+        if let Some(parent) = destination.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                StoreError::Validation(format!(
+                    "cannot create backup parent directory {}: {error}",
+                    parent.display()
+                ))
+            })?;
+        }
+        sqlx::query("VACUUM INTO ?")
+            .bind(destination_sql)
+            .execute(&self.pool)
+            .await?;
+
+        let verify_options = SqliteConnectOptions::new()
+            .filename(destination)
+            .read_only(true);
+        let verify_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(READER_ACQUIRE_TIMEOUT)
+            .connect_with(verify_options)
+            .await?;
+        let integrity = sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
+            .fetch_all(&verify_pool)
+            .await;
+        verify_pool.close().await;
+        let integrity = integrity?;
+        if integrity != ["ok"] {
+            return Err(StoreError::Validation(format!(
+                "backup {} failed SQLite integrity_check: {}",
+                destination.display(),
+                integrity.join("; ")
+            )));
+        }
+
+        let bytes = std::fs::metadata(destination)
+            .map_err(|error| {
+                StoreError::Validation(format!(
+                    "cannot stat created backup {}: {error}",
+                    destination.display()
+                ))
+            })?
+            .len();
+        Ok(bytes)
+    }
+
     async fn database_bytes(&self) -> Result<i64, StoreError> {
         let page_count = sqlx::query("PRAGMA page_count")
             .fetch_one(&self.read_pool)
