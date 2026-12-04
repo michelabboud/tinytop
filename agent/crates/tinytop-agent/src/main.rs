@@ -19,6 +19,7 @@ use tinytop_store::{
 };
 
 mod alerts;
+mod mcp;
 mod otel;
 mod writer;
 
@@ -57,6 +58,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "collect" => collect(args.get(1..).unwrap_or(&[])).await,
         "db" => db(args.get(1..).unwrap_or(&[])).await,
         "config" => config(args.get(1..).unwrap_or(&[])).await,
+        "mcp" => run_mcp(args.get(1..).unwrap_or(&[])).await,
+        "port" => run_port(args.get(1..).unwrap_or(&[])).await,
         "serve" => serve(args.get(1..).unwrap_or(&[]), ServeDefaults::dashboard()).await,
         "serve-writer" => serve(args.get(1..).unwrap_or(&[]), ServeDefaults::writer()).await,
         "help" | "--help" | "-h" => {
@@ -1150,6 +1153,13 @@ where
             .as_deref(),
         Some("1" | "true" | "yes")
     );
+    let mut auto_port = matches!(
+        lookup("TINYTOP_AUTO_PORT")
+            .as_deref()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("1" | "true" | "yes")
+    );
 
     let mut index = 0;
     while index < args.len() {
@@ -1188,6 +1198,10 @@ where
                 allow_remote = true;
                 index += 1;
             }
+            "--auto-port" => {
+                auto_port = true;
+                index += 1;
+            }
             other => return Err(format!("unknown serve option: {other}").into()),
         }
     }
@@ -1209,6 +1223,7 @@ where
         embed_frame_ancestors: lookup("TINYTOP_EMBED_FRAME_ANCESTORS")
             .unwrap_or_else(|| "'self'".to_string()),
         allow_remote,
+        auto_port,
     })
 }
 
@@ -1378,12 +1393,202 @@ fn now_ms() -> Result<i64, Box<dyn std::error::Error>> {
     Ok(i64::try_from(duration.as_millis())?)
 }
 
+async fn run_mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let default_port = default_dashboard_port();
+    let mut daemon_url = std::env::var("TINYTOP_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| Some(format!("http://{DEFAULT_HOST}:{default_port}")));
+    let mut sqlite_url: Option<String> = None;
+    let mut standalone = false;
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--url" => {
+                daemon_url = Some(require_value(args, index, "--url")?);
+                index += 2;
+            }
+            "--sqlite" => {
+                sqlite_url = Some(normalize_sqlite_url(&require_value(
+                    args, index, "--sqlite",
+                )?)?);
+                index += 2;
+            }
+            "--standalone" => {
+                standalone = true;
+                index += 1;
+            }
+            other => return Err(format!("unknown mcp option: {other}").into()),
+        }
+    }
+
+    if sqlite_url.is_none() {
+        sqlite_url = default_sqlite_url().ok();
+    }
+
+    mcp::run_stdio(mcp::StdioOptions {
+        daemon_url,
+        sqlite_url,
+        standalone,
+    })
+    .await
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PortCheckOutput {
+    host: String,
+    requested_port: u16,
+    status: &'static str,
+    selected_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tinytop_version: Option<String>,
+}
+
+async fn run_port(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let sub = args.first().map(String::as_str).unwrap_or("check");
+    if sub != "check" {
+        return Err(format!("unknown port subcommand: {sub} (expected 'check')").into());
+    }
+
+    let mut host = std::env::var("HOST")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_HOST.to_string());
+    let mut port = std::env::var("PORT")
+        .ok()
+        .and_then(|raw| parse_nonzero_port("PORT", &raw).ok())
+        .unwrap_or_else(default_dashboard_port);
+    let mut pick_free = false;
+    let mut print_port = false;
+    let mut json_output = false;
+
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--host" => {
+                host = require_value(args, index, "--host")?;
+                index += 2;
+            }
+            "--port" => {
+                let raw = require_value(args, index, "--port")?;
+                port = parse_nonzero_port("--port", &raw)?;
+                index += 2;
+            }
+            "--pick-free" => {
+                pick_free = true;
+                index += 1;
+            }
+            "--print-port" => {
+                print_port = true;
+                index += 1;
+            }
+            "--json" => {
+                json_output = true;
+                index += 1;
+            }
+            other => return Err(format!("unknown port check option: {other}").into()),
+        }
+    }
+
+    let addr = writer::resolve_bind_addr(&host, port, true)?;
+    let (status, selected_port, tinytop_version) = match std::net::TcpListener::bind(addr) {
+        Ok(_listener) => ("available", Some(port), None),
+        Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+            if let Some(version) = probe_tinytop_version(&host, port).await {
+                ("tinytop", Some(port), Some(version))
+            } else if pick_free {
+                ("in_use", writer::find_free_port(addr.ip()), None)
+            } else {
+                ("in_use", None, None)
+            }
+        }
+        Err(error) => {
+            return Err(format!("failed to probe {host}:{port}: {error}").into());
+        }
+    };
+
+    if print_port {
+        if let Some(p) = selected_port {
+            println!("{p}");
+            return Ok(());
+        }
+        return Err(format!("port {port} on {host} is already in use and no free port was found").into());
+    }
+
+    let output = PortCheckOutput {
+        host: host.clone(),
+        requested_port: port,
+        status,
+        selected_port,
+        tinytop_version,
+    };
+
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&output)?);
+    } else {
+        match status {
+            "available" => println!("Port {port} on {host} is available."),
+            "tinytop" => println!(
+                "Port {port} on {host} is already serving TinyTop v{}.",
+                output.tinytop_version.as_deref().unwrap_or("unknown")
+            ),
+            _ => {
+                if let Some(alt) = selected_port {
+                    println!(
+                        "Port {port} on {host} is in use by another process; suggested free port: {alt}."
+                    );
+                } else {
+                    println!("Port {port} on {host} is in use by another process.");
+                }
+            }
+        }
+    }
+
+    if status == "in_use" && selected_port.is_none() {
+        return Err(OutputAlreadyReported.into());
+    }
+    Ok(())
+}
+
+async fn probe_tinytop_version(host: &str, port: u16) -> Option<String> {
+    let connect_host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let url = format!("http://{connect_host}:{port}/api/version");
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(800))
+        .build()
+        .ok()?;
+    let resp = client.get(&url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = resp.bytes().await.ok()?;
+    let body = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    if body.get("app").and_then(serde_json::Value::as_str) == Some("tinytop") {
+        Some(
+            body.get("version")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown")
+                .to_string(),
+        )
+    } else {
+        None
+    }
+}
+
 fn print_help() {
     println!(
         r#"TinyTop Rust collector
 
 Usage:
   tinytop-agent collect [--json] [--sqlite <database-url>]
+  tinytop-agent mcp [--url <daemon-url>] [--sqlite <database-url>] [--standalone]
+  tinytop-agent port check [--host <host>] [--port <port>] [--pick-free] [--print-port] [--json]
   tinytop-agent db stats [--json] [--sqlite <database-url>]
   tinytop-agent db check|vacuum [--sqlite <database-url>]
   tinytop-agent db backup <output-file> [--sqlite <database-url>] [--json]
@@ -1393,17 +1598,16 @@ Usage:
   tinytop-agent db archive export-now [--sqlite <database-url>]
   tinytop-agent config export [--out <file>] [--sqlite <database-url>]
   tinytop-agent config import <file> [--dry-run] [--sqlite <database-url>]
-  tinytop-agent serve [--host <host>] [--port <port>] [--sqlite <database-url>] [--poll-ms <ms>] [--public-dir <path>] [--allow-remote]
-  tinytop-agent serve-writer [--host <host>] [--port <port>] [--sqlite <database-url>] [--poll-ms <ms>] [--allow-remote]
+  tinytop-agent serve [--host <host>] [--port <port>] [--auto-port] [--sqlite <database-url>] [--poll-ms <ms>] [--public-dir <path>] [--allow-remote]
+  tinytop-agent serve-writer [--host <host>] [--port <port>] [--auto-port] [--sqlite <database-url>] [--poll-ms <ms>] [--allow-remote]
   tinytop-agent help
 
 Examples:
   tinytop-agent collect --json
-  tinytop-agent collect --sqlite sqlite::memory:
+  tinytop-agent mcp
+  tinytop-agent port check --port 4274 --pick-free --json
   tinytop-agent db stats
-  tinytop-agent db pre-image remove --yes
-  tinytop-agent db archive status
-  tinytop-agent serve --host 127.0.0.1 --port 4274
+  tinytop-agent serve --host 127.0.0.1 --port 4274 --auto-port
   tinytop-agent serve-writer --host 127.0.0.1 --port 4276
 "#
     );

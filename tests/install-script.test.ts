@@ -191,4 +191,54 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
     expect(res.exitCode).not.toBe(0);
     expect(res.stderr).toContain("tinytop.cmd");
   });
+
+  test("auto-selects a free port during install when 4274 is occupied by another process, and fails when explicit --port is busy", async () => {
+    const mockAgent = `#!/bin/sh
+if [ "$1" = "port" ] && [ "$2" = "check" ]; then
+  printf '{"host":"127.0.0.1","requestedPort":4274,"status":"in_use","selectedPort":4277}\\n'
+  exit 0
+fi
+exit 0
+`;
+    const digest = sha256Hex(mockAgent);
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/tinytop-agent-linux-x86_64") return new Response(mockAgent);
+        if (path === "/tinytop-agent-linux-x86_64.sha256") return new Response(`${digest}  tinytop-agent-linux-x86_64\n`);
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    try {
+      // Default port busy -> auto-selects 4277 and writes it to systemd unit
+      const homeAuto = makeTempDir("tinytop-install-autoport-");
+      const autoRes = await runSh(["./install.sh", "--service", "--no-start"], {
+        HOME: homeAuto,
+        TINYTOP_OS: "Linux",
+        TINYTOP_ARCH: "x86_64",
+        TINYTOP_DOWNLOAD_BASE_URL: `http://127.0.0.1:${server.port}`,
+      });
+      expect(autoRes.exitCode).toBe(0);
+      expect(autoRes.stderr).toContain("using free port 4277");
+      expect(autoRes.stdout).toContain("http://127.0.0.1:4277");
+      const unit = readFileSync(join(homeAuto, ".config/systemd/user/tinytop.service"), "utf8");
+      expect(unit).toContain("--port 4277");
+
+      // Explicit --port busy -> fails clearly with suggestion instead of silently overriding
+      const homeExplicit = makeTempDir("tinytop-install-explicitport-");
+      const explicitRes = await runSh(["./install.sh", "--port", "4274"], {
+        HOME: homeExplicit,
+        TINYTOP_OS: "Linux",
+        TINYTOP_ARCH: "x86_64",
+        TINYTOP_DOWNLOAD_BASE_URL: `http://127.0.0.1:${server.port}`,
+      });
+      expect(explicitRes.exitCode).not.toBe(0);
+      expect(explicitRes.stderr).toContain("already in use");
+      expect(explicitRes.stderr).toContain("4277");
+    } finally {
+      server.stop(true);
+    }
+  });
 });

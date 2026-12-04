@@ -10,7 +10,7 @@
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20WSL%20%7C%20macOS%20%7C%20Windows-0f172a)](#install-tinytop)
 [![License](https://img.shields.io/badge/license-Apache--2.0-ff8a3d)](LICENSE)
 
-[Install](#install-tinytop) · [What You Get](#what-you-get) · [Live Screenshots](#live-screenshots) · [Everyday Commands](#everyday-commands) · [Configuration](#configuration) · [Docs](#documentation)
+[Install](#install-tinytop) · [What You Get](#what-you-get) · [AI & MCP](#ai--mcp-integration) · [Live Screenshots](#live-screenshots) · [Everyday Commands](#everyday-commands) · [Configuration](#configuration) · [Docs](#documentation)
 
 </div>
 
@@ -29,6 +29,8 @@ TinyTop ships prebuilt, SHA-256 verified Rust binaries for every major desktop p
 | **Linux & WSL2** (`x86_64`) | `http://127.0.0.1:4274` | `systemd --user` | `tinytop-agent-linux-x86_64` |
 | **macOS** (`Apple Silicon` & `Intel`) | `http://127.0.0.1:4274` | `launchd` LaunchAgent / Homebrew | `tinytop-agent-macos-aarch64` · `tinytop-agent-macos-x86_64` |
 | **Windows** (`x86_64`) | `http://127.0.0.1:4275` | Per-user Scheduled Task (no admin) / Scoop | `tinytop-agent-windows-x86_64.exe` |
+
+> **Port already in use?** `install.sh` checks whether port `4274` is already occupied: if an existing TinyTop daemon is there it upgrades in place, and if another app owns `4274` it automatically selects the next free port (`4277+`) and prints the exact URL. You can also start the daemon with `tinytop-agent serve --auto-port` or inspect conflicts with `tinytop-agent port check --pick-free`.
 
 > **Using Windows + WSL2 together?** Native Windows defaults to port `4275` and WSL/Linux defaults to `4274`, so you can run both side by side without port collisions.
 
@@ -166,7 +168,29 @@ See [INSTALL.md](INSTALL.md) for full build prerequisites and legacy Bun develop
 - **Private & secure by default:**
   - Binds to loopback (`127.0.0.1` / `::1`) only; refuses non-loopback binds (`0.0.0.0`, LAN IPs) unless you explicitly pass `--allow-remote` or `TINYTOP_ALLOW_REMOTE=1`.
   - Release binary downloads verify `.sha256` sidecar checksums before installing.
+  - Built-in read-only **MCP (`2026-07-28`)** server over Streamable HTTP (`/mcp`) and stdio (`tinytop-agent mcp`).
   - Optional **local threshold webhook alerts** and **OpenTelemetry (OTLP/HTTP) export** are both **off by default**, with secret headers kept strictly in environment variables (never saved in SQLite or config exports).
+
+---
+
+## AI & MCP Integration
+
+TinyTop ships a built-in, read-only **Model Context Protocol (MCP)** server implementing the **stateless `2026-07-28` specification** (with backwards compatibility for `2025-11-25` / `2025-06-18` / `2025-03-26`) so AI assistants (Claude Code, Codex, Cursor, Antigravity, etc.) can inspect your live workstation metrics and SQLite history:
+
+- **Streamable HTTP (zero setup when TinyTop is running):** `http://127.0.0.1:4274/mcp` (Windows: `4275`)
+- **Stdio CLI:** `tinytop-agent mcp` (automatically proxies to your running daemon, or runs standalone with a local collector)
+
+```json
+{
+  "mcpServers": {
+    "tinytop": {
+      "url": "http://127.0.0.1:4274/mcp"
+    }
+  }
+}
+```
+
+Exposes 7 read-only tools (`get_system_snapshot`, `get_top_processes`, `get_filesystems`, `get_gpu_status`, `get_history_points`, `get_history_markers`, `get_health`), 3 JSON resources (`tinytop://snapshot`, `tinytop://health`, `tinytop://settings`), and 2 diagnostic prompts. See [docs/guides/MCP.md](docs/guides/MCP.md).
 
 ---
 
@@ -236,6 +260,7 @@ Most settings can be changed live in the dashboard under **Settings** (*General 
 | `HOST` | `127.0.0.1` | Bind address (`localhost`, IPv4, `::1`, or `[::1]`) |
 | `PORT` | `4274` (Linux/WSL/macOS), `4275` (Windows) | Dashboard HTTP port |
 | `TINYTOP_ALLOW_REMOTE` | unset | Set to `1` (or pass `--allow-remote`) to allow non-loopback binds |
+| `TINYTOP_AUTO_PORT` | unset | Set to `1` (or pass `--auto-port`) to automatically pick a free port if `PORT` is in use |
 | `TINYTOP_HISTORY_DB` | `~/.local/share/tinytop/history.sqlite` (Unix)<br>`%LOCALAPPDATA%\TinyTop\state\history.sqlite` (Windows) | SQLite database file path |
 | `HISTORY_POLL_MS` | `1500` | Default collection interval in milliseconds |
 | `TINYTOP_EMBED_FRAME_ANCESTORS` | `'self'` | CSP `frame-ancestors` allowlist for `/embed` iframes |
@@ -276,6 +301,7 @@ Disabled by default (`otel.enabled = false`). Pushes `METRIC_REGISTRY` gauges (i
 | [docs/guides/MACOS.md](docs/guides/MACOS.md) | macOS `launchd` lifecycle, Homebrew formula, IOKit GPU, and Gatekeeper notes |
 | [docs/guides/WINDOWS.md](docs/guides/WINDOWS.md) | Windows `tinytop.cmd` / `tinytop.ps1`, per-user Scheduled Tasks, Scoop, and WSL side-by-side |
 | [docs/guides/API.md](docs/guides/API.md) | HTTP endpoints (`/api/version`, `/api/snapshot`, `/api/history/*`, `/api/settings`) |
+| [docs/guides/MCP.md](docs/guides/MCP.md) | Model Context Protocol (`2026-07-28`) Streamable HTTP `/mcp` & stdio server guide |
 | [docs/guides/OPERATIONS.md](docs/guides/OPERATIONS.md) | Diagnostics, SQLite maintenance, backups, and troubleshooting |
 | [docs/INTEGRATION.md](docs/INTEGRATION.md) | Embedding `/embed` in host dashboards and reverse-proxy setups |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Process model, module layout, and safety boundaries |

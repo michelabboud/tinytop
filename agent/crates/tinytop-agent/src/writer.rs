@@ -100,6 +100,68 @@ pub struct ServeOptions {
     pub dashboard_assets: DashboardAssets,
     pub embed_frame_ancestors: String,
     pub allow_remote: bool,
+    pub auto_port: bool,
+}
+
+const AUTO_PORT_RANGE_START: u16 = 4277;
+const AUTO_PORT_RANGE_END: u16 = 4324;
+
+/// Finds the first bindable TCP port on `ip` in `4277..=4324` (skipping TinyTop's
+/// reserved defaults `4274`, `4275`, and `4276`), falling back to an OS-assigned
+/// ephemeral port if the range is exhausted.
+pub fn find_free_port(ip: IpAddr) -> Option<u16> {
+    for candidate in AUTO_PORT_RANGE_START..=AUTO_PORT_RANGE_END {
+        if std::net::TcpListener::bind(SocketAddr::new(ip, candidate)).is_ok() {
+            return Some(candidate);
+        }
+    }
+    std::net::TcpListener::bind(SocketAddr::new(ip, 0))
+        .ok()
+        .and_then(|listener| listener.local_addr().ok())
+        .map(|addr| addr.port())
+}
+
+async fn bind_listener_with_fallback(
+    host: &str,
+    port: u16,
+    allow_remote: bool,
+    auto_port: bool,
+) -> Result<(TcpListener, SocketAddr), ServeError> {
+    let address = resolve_bind_addr(host, port, allow_remote).map_err(ServeError::InvalidBind)?;
+    match TcpListener::bind(address).await {
+        Ok(listener) => {
+            let local_addr = listener.local_addr()?;
+            Ok((listener, local_addr))
+        }
+        Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+            if auto_port {
+                for candidate in AUTO_PORT_RANGE_START..=AUTO_PORT_RANGE_END {
+                    let alt = SocketAddr::new(address.ip(), candidate);
+                    if let Ok(listener) = TcpListener::bind(alt).await {
+                        let local_addr = listener.local_addr()?;
+                        eprintln!(
+                            "Port {port} on {host} is already in use; automatically bound free port {} instead.",
+                            local_addr.port()
+                        );
+                        return Ok((listener, local_addr));
+                    }
+                }
+                if let Ok(listener) = TcpListener::bind(SocketAddr::new(address.ip(), 0)).await {
+                    let local_addr = listener.local_addr()?;
+                    eprintln!(
+                        "Port {port} on {host} is already in use; automatically bound ephemeral port {} instead.",
+                        local_addr.port()
+                    );
+                    return Ok((listener, local_addr));
+                }
+            }
+            Err(ServeError::PortInUse {
+                host: host.to_string(),
+                port,
+            })
+        }
+        Err(error) => Err(ServeError::Io(error)),
+    }
 }
 
 const EMBEDDED_DASHBOARD_ASSETS_SHA256: &str = env!("TINYTOP_DASHBOARD_ASSETS_SHA256");
@@ -144,7 +206,7 @@ pub enum DashboardAssets {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SamplerHealth {
+pub(crate) struct SamplerHealth {
     #[serde(skip_serializing_if = "Option::is_none")]
     last_tick_duration_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -198,20 +260,21 @@ struct SnapshotEnvelope<'a> {
 
 #[derive(Clone)]
 pub(crate) struct AppState {
-    collector: Arc<Mutex<NativeCollector>>,
+    pub(crate) collector: Arc<Mutex<NativeCollector>>,
     collector_config: Arc<Mutex<Option<CollectorConfig>>>,
-    store: SqliteHistoryStore,
+    pub(crate) store: SqliteHistoryStore,
     dashboard_assets: DashboardAssets,
-    daemon: DaemonMetadata,
+    pub(crate) daemon: DaemonMetadata,
     embed_frame_ancestors: String,
-    otel: Arc<Mutex<OtelStatus>>,
-    alerts: Arc<AlertRuntime>,
-    latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
+    pub(crate) allow_remote: bool,
+    pub(crate) otel: Arc<Mutex<OtelStatus>>,
+    pub(crate) alerts: Arc<AlertRuntime>,
+    pub(crate) latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
     sampler_health: Arc<std::sync::Mutex<SamplerHealthState>>,
 }
 
 impl AppState {
-    fn sampler_health_snapshot(&self) -> SamplerHealth {
+    pub(crate) fn sampler_health_snapshot(&self) -> SamplerHealth {
         let now = now_ms().unwrap_or_default();
         self.sampler_health
             .lock()
@@ -397,7 +460,7 @@ struct HealthResponse {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DaemonMetadata {
+pub(crate) struct DaemonMetadata {
     os: String,
     arch: String,
     /// The daemon's own process id, so the dashboard can say WHICH process is
@@ -436,7 +499,19 @@ struct ErrorResponse {
     error: String,
 }
 
-pub async fn serve(options: ServeOptions) -> Result<(), ServeError> {
+pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
+    // Bind the TCP listener before opening SQLite or spawning background tasks
+    // so port conflicts fail immediately (or resolve cleanly with --auto-port)
+    // and `/api/version` reports the exact bound port.
+    let (listener, local_address) = bind_listener_with_fallback(
+        &options.host,
+        options.port,
+        options.allow_remote,
+        options.auto_port,
+    )
+    .await?;
+    options.port = local_address.port();
+
     let store = SqliteHistoryStore::connect(&options.sqlite_url).await?;
     let settings = store.get_settings().await?;
     let (latest_snapshot, _) = watch::channel(None);
@@ -447,6 +522,7 @@ pub async fn serve(options: ServeOptions) -> Result<(), ServeError> {
         dashboard_assets: options.dashboard_assets.clone(),
         daemon: daemon_metadata(&options),
         embed_frame_ancestors: options.embed_frame_ancestors.clone(),
+        allow_remote: options.allow_remote,
         otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
         alerts: Arc::new(AlertRuntime::new()),
         latest_snapshot: Arc::new(latest_snapshot),
@@ -490,12 +566,9 @@ pub async fn serve(options: ServeOptions) -> Result<(), ServeError> {
 
     let store_for_shutdown = state.store.clone();
     let app = router(state);
-    let address = resolve_bind_addr(&options.host, options.port, options.allow_remote)
-        .map_err(ServeError::InvalidBind)?;
-    let listener = TcpListener::bind(address).await?;
-    let local_address = listener.local_addr()?;
 
     println!("TinyTop Rust daemon listening on http://{local_address}");
+    println!("MCP Streamable HTTP endpoint: http://{local_address}/mcp");
     println!("History database: {}", options.sqlite_url);
 
     let serve_result = axum::serve(listener, app)
@@ -536,6 +609,12 @@ fn router(state: AppState) -> Router {
         .route("/api/history/filesystems", get(history_filesystems))
         .route("/api/history/gpus", get(history_gpus))
         .route("/api/history/processes", get(history_processes))
+        .route(
+            "/mcp",
+            post(crate::mcp::handle_post)
+                .get(crate::mcp::handle_get)
+                .delete(crate::mcp::handle_delete),
+        )
         .route("/api/history", get(history))
         .route("/", get(static_file))
         .route("/embed", get(embed_file))
@@ -1876,7 +1955,7 @@ fn content_type(path: &Path) -> &'static str {
     }
 }
 
-fn product_version() -> String {
+pub(crate) fn product_version() -> String {
     include_str!("../../../../VERSION").trim().to_string()
 }
 
@@ -1893,6 +1972,7 @@ fn capabilities_for_dashboard(assets: &DashboardAssets) -> Vec<&'static str> {
     if !matches!(assets, DashboardAssets::Disabled) {
         capabilities.push("embed");
     }
+    capabilities.push("mcp");
     capabilities
 }
 
@@ -2009,6 +2089,7 @@ pub enum ServeError {
     NoSnapshotYet,
     NotFound(String),
     InvalidBind(String),
+    PortInUse { host: String, port: u16 },
 }
 
 impl ServeError {
@@ -2038,6 +2119,10 @@ impl std::fmt::Display for ServeError {
             Self::NoSnapshotYet => write!(formatter, "no snapshot yet"),
             Self::NotFound(message) => write!(formatter, "{message}"),
             Self::InvalidBind(message) => write!(formatter, "{message}"),
+            Self::PortInUse { host, port } => write!(
+                formatter,
+                "port {port} on {host} is already in use; re-run with --port <free-port> or --auto-port"
+            ),
         }
     }
 }
@@ -2050,9 +2135,11 @@ impl std::error::Error for ServeError {
             Self::Io(error) => Some(error),
             Self::AddrParse(error) => Some(error),
             Self::Time(error) => Some(error),
-            Self::TimeOverflow | Self::NoSnapshotYet | Self::NotFound(_) | Self::InvalidBind(_) => {
-                None
-            }
+            Self::TimeOverflow
+            | Self::NoSnapshotYet
+            | Self::NotFound(_)
+            | Self::InvalidBind(_)
+            | Self::PortInUse { .. } => None,
         }
     }
 }
@@ -2293,6 +2380,7 @@ pub(crate) mod tests {
                 },
             },
             embed_frame_ancestors: "'self'".to_string(),
+            allow_remote: false,
             otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
             alerts: Arc::new(AlertRuntime::new()),
             latest_snapshot: Arc::new(latest_snapshot),
@@ -4724,5 +4812,190 @@ pub(crate) mod tests {
         let body_json: JsonValue =
             serde_json::from_slice(&body_bytes).expect("413 body should be JSON");
         assert!(body_json["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn mcp_streamable_http_supports_2026_07_28_stateless_etag_and_security_guards() {
+        let (_fixture, state) = test_state("mcp-streamable-http").await;
+        collect_and_store(&state).await.expect("initial snapshot");
+        let app = router(state);
+
+        // 1. Stateless 2026-07-28 tools/list (no initialize handshake) returns ETag + _meta
+        let list_req = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": { "name": "test-mcp", "version": "1.0" }
+                }
+            }
+        }))
+        .expect("serialize");
+        let list_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("MCP-Protocol-Version", "2026-07-28")
+                    .header("Mcp-Method", "tools/list")
+                    .body(Body::from(list_req.clone()))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(list_resp.status(), StatusCode::OK);
+        assert_eq!(
+            list_resp
+                .headers()
+                .get("mcp-protocol-version")
+                .and_then(|v| v.to_str().ok()),
+            Some("2026-07-28")
+        );
+        let etag = list_resp
+            .headers()
+            .get(header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .expect("ETag header on tools/list")
+            .to_string();
+        let list_bytes = list_resp.into_body().collect().await.expect("body").to_bytes();
+        let list_json: JsonValue = serde_json::from_slice(&list_bytes).expect("json");
+        assert_eq!(list_json["result"]["tools"].as_array().map(Vec::len), Some(7));
+        assert_eq!(
+            list_json["result"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
+            "2026-07-28"
+        );
+
+        // 2. Conditional ETag returns 304 Not Modified
+        let cached_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("MCP-Protocol-Version", "2026-07-28")
+                    .header(header::IF_NONE_MATCH, etag)
+                    .body(Body::from(list_req))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(cached_resp.status(), StatusCode::NOT_MODIFIED);
+
+        // 3. tools/call get_health returns structuredContent against live daemon state
+        let call_req = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "get_health",
+                "arguments": {},
+                "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" }
+            }
+        }))
+        .expect("serialize");
+        let call_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("MCP-Protocol-Version", "2026-07-28")
+                    .header("Mcp-Method", "tools/call")
+                    .header("Mcp-Name", "get_health")
+                    .body(Body::from(call_req))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(call_resp.status(), StatusCode::OK);
+        let call_bytes = call_resp.into_body().collect().await.expect("body").to_bytes();
+        let call_json: JsonValue = serde_json::from_slice(&call_bytes).expect("json");
+        assert_eq!(call_json["result"]["isError"], false);
+        assert_eq!(call_json["result"]["structuredContent"]["mode"], "daemon");
+        assert_eq!(call_json["result"]["structuredContent"]["status"], "ok");
+
+        // 4. Foreign Origin header is rejected with 403 Forbidden (DNS-rebinding guard)
+        let evil_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::ORIGIN, "https://evil.example")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(evil_resp.status(), StatusCode::FORBIDDEN);
+
+        // 5. Mismatched Mcp-Method header is rejected with 400 Bad Request
+        let bad_hdr_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("Mcp-Method", "tools/call")
+                    .body(Body::from(r#"{"jsonrpc":"2.0","id":4,"method":"ping"}"#))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(bad_hdr_resp.status(), StatusCode::BAD_REQUEST);
+
+        // 6. GET /mcp -> 405 Method Not Allowed, DELETE /mcp -> 204 No Content
+        let get_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/mcp")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(get_resp.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+        let del_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/mcp")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(del_resp.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn bind_listener_reports_port_in_use_and_auto_port_picks_free_port() {
+        let occupied = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("occupy ephemeral port");
+        let busy_port = occupied.local_addr().expect("addr").port();
+
+        let err = bind_listener_with_fallback("127.0.0.1", busy_port, false, false)
+            .await
+            .expect_err("busy port without auto_port must fail");
+        assert!(matches!(err, ServeError::PortInUse { port, .. } if port == busy_port));
+        assert!(err.to_string().contains("--auto-port"));
+
+        let (_listener, bound_addr) =
+            bind_listener_with_fallback("127.0.0.1", busy_port, false, true)
+                .await
+                .expect("busy port with auto_port should pick a free port");
+        assert_ne!(bound_addr.port(), busy_port);
     }
 }

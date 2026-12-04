@@ -206,6 +206,107 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
             assert "error" in json.loads(not_found_bytes.decode("utf-8"))
             print("[QA] PASS: JSON 404 fallback")
 
+            # 4b. MCP 2026-07-28 Streamable HTTP endpoint (/mcp)
+            mcp_list_body = json.dumps({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": {
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": {"name": "ci-qa", "version": "1.0"},
+                    }
+                },
+            }).encode("utf-8")
+            status, mcp_list_bytes = http_request(
+                f"{base_url}/mcp",
+                method="POST",
+                body=mcp_list_body,
+                headers={
+                    "Content-Type": "application/json",
+                    "MCP-Protocol-Version": "2026-07-28",
+                    "Mcp-Method": "tools/list",
+                },
+            )
+            assert status == 200, f"POST /mcp tools/list status={status}: {mcp_list_bytes}"
+            mcp_list = json.loads(mcp_list_bytes.decode("utf-8"))
+            assert len(mcp_list["result"]["tools"]) == 7, f"expected 7 MCP tools: {mcp_list}"
+            assert mcp_list["result"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+
+            mcp_call_body = json.dumps({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_system_snapshot",
+                    "arguments": {"includeProcesses": False},
+                    "_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
+                },
+            }).encode("utf-8")
+            status, mcp_call_bytes = http_request(
+                f"{base_url}/mcp",
+                method="POST",
+                body=mcp_call_body,
+                headers={
+                    "Content-Type": "application/json",
+                    "MCP-Protocol-Version": "2026-07-28",
+                    "Mcp-Method": "tools/call",
+                    "Mcp-Name": "get_system_snapshot",
+                },
+            )
+            assert status == 200, f"POST /mcp tools/call status={status}"
+            mcp_call = json.loads(mcp_call_bytes.decode("utf-8"))
+            assert mcp_call["result"]["isError"] is False
+            assert mcp_call["result"]["structuredContent"]["identity"]["platform"] == expected_os
+
+            status, _ = http_request(
+                f"{base_url}/mcp",
+                method="POST",
+                body=b'{"jsonrpc":"2.0","id":3,"method":"ping"}',
+                headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+            )
+            assert status == 403, f"foreign Origin on /mcp expected 403, got {status}"
+
+            status, _ = http_request(f"{base_url}/mcp", method="GET")
+            assert status == 405, f"GET /mcp expected 405, got {status}"
+            print("[QA] PASS: MCP 2026-07-28 Streamable HTTP (/mcp)")
+
+            # 4c. Smart port conflict detection (`port check`)
+            pc_self = subprocess.run(
+                [str(binary_path), "port", "check", "--host", "127.0.0.1", "--port", str(port), "--json"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            assert pc_self.returncode == 0, f"port check on live daemon failed: {pc_self.stderr}"
+            pc_self_json = json.loads(pc_self.stdout)
+            assert pc_self_json["status"] == "tinytop", f"expected tinytop status: {pc_self_json}"
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as occupied:
+                occupied.bind(("127.0.0.1", 0))
+                occupied.listen(1)
+                busy_port = occupied.getsockname()[1]
+                pc_busy = subprocess.run(
+                    [
+                        str(binary_path),
+                        "port",
+                        "check",
+                        "--host",
+                        "127.0.0.1",
+                        "--port",
+                        str(busy_port),
+                        "--pick-free",
+                        "--json",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                assert pc_busy.returncode == 0, f"port check --pick-free failed: {pc_busy.stderr}"
+                pc_busy_json = json.loads(pc_busy.stdout)
+                assert pc_busy_json["status"] == "in_use", f"expected in_use: {pc_busy_json}"
+                assert pc_busy_json["selectedPort"] and pc_busy_json["selectedPort"] != busy_port
+            print("[QA] PASS: port check (tinytop detection & --pick-free)")
+
             # 5. Online db stats (schema v8) & WAL-safe db backup while daemon is running
             stats_res = subprocess.run(
                 [str(binary_path), "db", "stats", "--sqlite", str(db_path), "--json"],

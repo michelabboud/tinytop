@@ -136,7 +136,7 @@ fn serve_exposes_embed_dashboard_with_configurable_frame_ancestors() {
             .and_then(|_| http_get(port, "/api/version"))
             .map(|response| {
                 assert!(response.contains(r#""dashboard":"embedded""#));
-                assert!(response.contains(r#""capabilities":["snapshot","history","embed"]"#));
+                assert!(response.contains(r#""capabilities":["snapshot","history","embed","mcp"]"#));
             });
 
     stop_child(&mut child);

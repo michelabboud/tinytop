@@ -31,6 +31,10 @@ INSTALL_SERVICE="${TINYTOP_INSTALL_SERVICE:-0}"
 START_SERVICE="1"
 BIND_HOST="${HOST:-127.0.0.1}"
 BIND_PORT="${PORT:-4274}"
+PORT_EXPLICIT="0"
+if [ -n "${PORT:-}" ]; then
+  PORT_EXPLICIT="1"
+fi
 TMP_DIR=""
 
 say() {
@@ -112,10 +116,12 @@ parse_args() {
       --port)
         [ "$#" -ge 2 ] || die "--port requires a value"
         BIND_PORT="$2"
+        PORT_EXPLICIT="1"
         shift 2
         ;;
       --port=*)
         BIND_PORT="${1#*=}"
+        PORT_EXPLICIT="1"
         shift
         ;;
       -h|--help)
@@ -241,6 +247,36 @@ history_db_path() {
   else
     printf '%s/tinytop/history.sqlite\n' "${XDG_DATA_HOME:-$HOME/.local/share}"
   fi
+}
+
+resolve_install_port() {
+  dest_bin="$1"
+  port_json="$("$dest_bin" port check --host "$BIND_HOST" --port "$BIND_PORT" --pick-free --json 2>/dev/null || true)"
+  [ -n "$port_json" ] || return 0
+
+  port_status="$(printf '%s\n' "$port_json" | sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  selected_port="$(printf '%s\n' "$port_json" | sed -n 's/.*"selectedPort"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+
+  case "$port_status" in
+    tinytop)
+      say "Existing TinyTop daemon detected on ${BIND_HOST}:${BIND_PORT}; keeping port ${BIND_PORT}."
+      ;;
+    in_use)
+      if [ "$PORT_EXPLICIT" = "1" ]; then
+        if [ -n "$selected_port" ]; then
+          die "Port ${BIND_PORT} on ${BIND_HOST} is already in use by another process. Free port suggestion: ${selected_port} (rerun with --port ${selected_port})."
+        else
+          die "Port ${BIND_PORT} on ${BIND_HOST} is already in use by another process."
+        fi
+      fi
+      if [ -n "$selected_port" ]; then
+        warn "Port ${BIND_PORT} on ${BIND_HOST} is already in use by another process; using free port ${selected_port}."
+        BIND_PORT="$selected_port"
+      else
+        warn "Port ${BIND_PORT} on ${BIND_HOST} appears to be in use; pass --port <port> or start with --auto-port."
+      fi
+      ;;
+  esac
 }
 
 install_linux_systemd() {
@@ -399,6 +435,8 @@ main() {
   say "Verified SHA-256 (${VERIFIED_SHA256})"
   say "Installed TinyTop to: ${dest_bin}"
 
+  resolve_install_port "$dest_bin"
+
   if [ "$INSTALL_SERVICE" = "1" ]; then
     if [ "$TARGET_OS" = "linux" ]; then
       install_linux_systemd "$dest_bin"
@@ -420,9 +458,17 @@ main() {
   if [ "$INSTALL_SERVICE" != "1" ]; then
     say "Start TinyTop now:"
     if [ "$in_path" = "1" ]; then
-      say "  tinytop-agent serve"
+      if [ "$BIND_PORT" = "4274" ]; then
+        say "  tinytop-agent serve"
+      else
+        say "  tinytop-agent serve --port ${BIND_PORT}"
+      fi
     else
-      say "  ${dest_bin} serve"
+      if [ "$BIND_PORT" = "4274" ]; then
+        say "  ${dest_bin} serve"
+      else
+        say "  ${dest_bin} serve --port ${BIND_PORT}"
+      fi
     fi
     say ""
     say "Or install as a login background service:"
