@@ -1,7 +1,7 @@
 # History store stall and 19 GB growth — plan
 
-- **Status:** approved 2026-12-01 (Michel: "follow your plan, go"), running
-- **Written / approved / last updated:** 2026-12-01 / 2026-12-01 / 2026-12-04 (T1 0.16.0, T2 0.16.1, T3 0.16.2, T4 0.17.0 complete; T5 next)
+- **Status:** done 2026-12-04 (T1–T5 complete; deployed as 0.17.0)
+- **Written / approved / last updated:** 2026-12-01 / 2026-12-01 / 2026-12-04 (all tasks complete, deployed at 0.17.0)
 - **Dev mode:** mvp (no `Dev mode:` line in `CLAUDE.md`; the rulebook's default for a project without one)
 - **Coordinator:** the Claude Code session that wrote this plan. **Tasks run back to back:** when a task's close-out chain finishes, the next one starts in the same turn.
 - **Execution and communication mode:** in-process subagents through the Agent tool, **one at a time**. Reasons measured on 2026-12-01: the working filesystem is at 97 % (35 GB free, the 3 % floor), `agent/target` is already 5.8 GB, so a second target directory per lane does not fit; and T1–T4 share `lib.rs`, `writer.rs` and the settings struct. A lane returns its close-out to the coordinator, which reads the diff and runs the close-out chain. A subagent's message is a report, never completion evidence: the coordinator re-runs the verification gates itself.
