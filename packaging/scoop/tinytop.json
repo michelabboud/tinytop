@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/michelabboud/tinytop/releases/download/v0.27.0/tinytop-agent-windows-x86_64.exe#/tinytop-agent.exe",
-      "hash": "b1665b2a034a7c615cadcdbc16a0ded0441695f3c6bca8b06a45a8eacd17e61a"
+      "hash": "ce9c8c7f2bac36018afd5429e82452a611c57e176535b73c9fa669d0ba6e202c"
     }
   },
   "bin": "tinytop-agent.exe",

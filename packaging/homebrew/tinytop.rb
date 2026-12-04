@@ -7,17 +7,17 @@ class Tinytop < Formula
   on_macos do
     if Hardware::CPU.arm?
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-agent-macos-aarch64"
-      sha256 "094814c0852a340eeac862eb14e75556d716570c01090a78d773b27d049768b6"
+      sha256 "f26f74d1e211c31c0c55deb400281c7c57a2da54a52da039a16a85e1d0896a1a"
     else
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-agent-macos-x86_64"
-      sha256 "71f80f9864c73d9411539c036efba7d50936fb510ff073584d926332d377d02e"
+      sha256 "ca4292e2e421219ba6344773bdecbf16b26516bd0443430f8d4980b4f4ad207d"
     end
   end
 
   on_linux do
     if Hardware::CPU.intel?
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-agent-linux-x86_64"
-      sha256 "98ab0ab68ce6210c5147097aaf0babf47a77cbb587d175cd27948d7c7d8b3de6"
+      sha256 "37d5d8689b902439a6e1c8c14953bef6606e668d3876185734ac2fbd35c207c1"
     end
   end
 
