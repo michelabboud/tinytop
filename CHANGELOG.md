@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.25.0 - 2026-12-04
+
+Track 4, Phase 4C (`docs/plans/2026-12-04-track-4-windows-macos-plan.md`, ADR 0043): native background lifecycle on Windows (per-user Scheduled Task) and macOS (`launchd` LaunchAgent).
+
+- **Windows per-user Scheduled Task (`tinytop.ps1`, ADR 0043).** Replaced raw `New-Service` (which failed with SCM Error 1053 on non-SCM console binaries and isolated `LocalSystem` from `%LOCALAPPDATA%` and DXGI/PDH GPU sessions) with `Register-ScheduledTask` (`AtLogOn`, interactive user session, hidden window, `RestartCount 3`, no Administrator elevation required) under both `.\tinytop.ps1 service ...` and `.\tinytop.ps1 task ...`.
+- **macOS `launchd` LaunchAgent (`tinytop`, ADR 0043).** Added `./tinytop launchd render|install|uninstall|start|stop|restart|status|logs` generating `~/Library/LaunchAgents/io.tinytop.agent.plist` with `RunAtLoad`, `KeepAlive`, `HOST`/`PORT`/`TINYTOP_HISTORY_DB` propagation, XML escaping + newline rejection, and `stop`/`restart` delegation on macOS.
+- **Tests.** Updated `tests/tinytop-powershell.test.ts` and added `tests/tinytop-macos-launchd.test.ts`.
+
 ## 0.24.0 - 2026-12-04
 
 Track 4, Phase 4B (`docs/plans/2026-12-04-track-4-windows-macos-plan.md`, ADR 0042): native Windows (DXGI + PDH) and macOS (IOKit `IOAccelerator`) GPU telemetry backends.

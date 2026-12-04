@@ -5,7 +5,7 @@ INSTALL_BUN_COMMAND='curl -fsSL https://bun.com/install | bash'
 INSTALL_RUST_COMMAND='curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh'
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-TINYTOP_FALLBACK_VERSION="0.24.0"
+TINYTOP_FALLBACK_VERSION="0.25.0"
 if [[ -f "$ROOT_DIR/VERSION" ]]; then
   TINYTOP_VERSION="$(<"$ROOT_DIR/VERSION")"
   TINYTOP_VERSION="${TINYTOP_VERSION#"${TINYTOP_VERSION%%[![:space:]]*}"}"
@@ -298,6 +298,9 @@ Usage:
   ./tinytop systemd render [--rust|--bun]
   ./tinytop systemd install [--rust|--bun] [--now]
   ./tinytop systemd uninstall|start|stop|restart|status|logs
+  ./tinytop launchd render
+  ./tinytop launchd install [--now]
+  ./tinytop launchd uninstall|start|stop|restart|status|logs
 
 Common operations:
   ./tinytop rust install-binary
@@ -322,6 +325,8 @@ Default URLs:
 Environment:
   TINYTOP_HISTORY_DB          SQLite path (default: ~/.local/share/tinytop/history.sqlite)
   TINYTOP_SYSTEMD_UNIT_DIR    systemd user-unit directory (default: ~/.config/systemd/user)
+  TINYTOP_LAUNCHD_DIR         macOS LaunchAgents directory (default: ~/Library/LaunchAgents)
+  TINYTOP_LOG_DIR             macOS launchd log directory (default: ~/Library/Logs/TinyTop)
 EOF
 }
 
@@ -1072,8 +1077,198 @@ foreground_tinytop_pids() {
   '
 }
 
+launchd_label() {
+  printf '%s\n' "io.tinytop.agent"
+}
+
+launchd_dir() {
+  printf '%s\n' "${TINYTOP_LAUNCHD_DIR:-$HOME/Library/LaunchAgents}"
+}
+
+launchd_plist_path() {
+  printf '%s/%s.plist\n' "$(launchd_dir)" "$(launchd_label)"
+}
+
+launchd_log_dir() {
+  printf '%s\n' "${TINYTOP_LOG_DIR:-$HOME/Library/Logs/TinyTop}"
+}
+
+launchd_domain() {
+  printf 'gui/%s\n' "$(id -u)"
+}
+
+launchd_installed() {
+  [[ -f "$(launchd_plist_path)" ]]
+}
+
+xml_escape_value() {
+  local value="$1"
+  if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
+    die "LaunchAgent plist value must not contain newline characters."
+  fi
+  value="${value//&/\&amp;}"
+  value="${value//</\&lt;}"
+  value="${value//>/\&gt;}"
+  value="${value//\"/\&quot;}"
+  value="${value//\'/\&apos;}"
+  printf '%s' "$value"
+}
+
+render_launchd_plist() {
+  local agent_bin db_path host_val port_val work_dir out_log err_log label
+  agent_bin="$(rust_agent_exec)"
+  if [[ -z "$agent_bin" ]]; then
+    agent_bin="$(rust_agent_local_bin)"
+  fi
+  label="$(xml_escape_value "$(launchd_label)")"
+  agent_bin="$(xml_escape_value "$agent_bin")"
+  db_path="$(xml_escape_value "$(history_db_path)")"
+  host_val="$(xml_escape_value "${HOST:-127.0.0.1}")"
+  port_val="$(xml_escape_value "${PORT:-4274}")"
+  work_dir="$(xml_escape_value "$ROOT_DIR")"
+  out_log="$(xml_escape_value "$(launchd_log_dir)/tinytop.out.log")"
+  err_log="$(xml_escape_value "$(launchd_log_dir)/tinytop.err.log")"
+
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${label}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${agent_bin}</string>
+    <string>serve</string>
+    <string>--host</string>
+    <string>${host_val}</string>
+    <string>--port</string>
+    <string>${port_val}</string>
+    <string>--sqlite</string>
+    <string>${db_path}</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>${work_dir}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOST</key>
+    <string>${host_val}</string>
+    <key>PORT</key>
+    <string>${port_val}</string>
+    <key>TINYTOP_HISTORY_DB</key>
+    <string>${db_path}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${out_log}</string>
+  <key>StandardErrorPath</key>
+  <string>${err_log}</string>
+</dict>
+</plist>
+EOF
+}
+
+require_macos_launchctl() {
+  if [[ "$(os_family)" != "macos" ]] || ! command -v launchctl >/dev/null 2>&1; then
+    die "macOS launchctl is required for this command. On Linux/WSL use: ./tinytop systemd"
+  fi
+}
+
+cmd_launchd() {
+  local sub="${1:-status}"
+  shift || true
+
+  case "$sub" in
+    render)
+      render_launchd_plist
+      ;;
+    install)
+      local start_now=0
+      if [[ "${1:-}" == "--now" ]]; then start_now=1; fi
+      local plist_dir plist_path log_dir
+      plist_dir="$(launchd_dir)"
+      plist_path="$(launchd_plist_path)"
+      log_dir="$(launchd_log_dir)"
+      mkdir -p "$plist_dir" "$log_dir"
+      render_launchd_plist > "$plist_path"
+      ok "Wrote macOS LaunchAgent plist: $plist_path"
+      if [[ "$start_now" -eq 1 ]]; then
+        require_macos_launchctl
+        launchctl bootout "$(launchd_domain)/$(launchd_label)" 2>/dev/null || true
+        launchctl bootstrap "$(launchd_domain)" "$plist_path"
+        ok "Loaded and started $(launchd_label)."
+      else
+        say "Load with: ./tinytop launchd start"
+      fi
+      ;;
+    uninstall)
+      local plist_path
+      plist_path="$(launchd_plist_path)"
+      if [[ "$(os_family)" == "macos" ]] && command -v launchctl >/dev/null 2>&1; then
+        launchctl bootout "$(launchd_domain)/$(launchd_label)" 2>/dev/null || true
+      fi
+      rm -f "$plist_path"
+      ok "Removed macOS LaunchAgent plist: $plist_path"
+      ;;
+    start)
+      require_macos_launchctl
+      local plist_path
+      plist_path="$(launchd_plist_path)"
+      [[ -f "$plist_path" ]] || die "LaunchAgent plist not found at $plist_path. Run: ./tinytop launchd install"
+      launchctl bootstrap "$(launchd_domain)" "$plist_path" 2>/dev/null || launchctl kickstart -k "$(launchd_domain)/$(launchd_label)"
+      ok "Started $(launchd_label)."
+      ;;
+    stop)
+      require_macos_launchctl
+      launchctl bootout "$(launchd_domain)/$(launchd_label)" 2>/dev/null || true
+      ok "Stopped $(launchd_label)."
+      ;;
+    restart)
+      require_macos_launchctl
+      local plist_path
+      plist_path="$(launchd_plist_path)"
+      [[ -f "$plist_path" ]] || die "LaunchAgent plist not found at $plist_path. Run: ./tinytop launchd install"
+      launchctl kickstart -k "$(launchd_domain)/$(launchd_label)" 2>/dev/null || {
+        launchctl bootout "$(launchd_domain)/$(launchd_label)" 2>/dev/null || true
+        launchctl bootstrap "$(launchd_domain)" "$plist_path"
+      }
+      ok "Restarted $(launchd_label)."
+      ;;
+    status)
+      local plist_path
+      plist_path="$(launchd_plist_path)"
+      if [[ -f "$plist_path" ]]; then
+        say "Plist: $plist_path (installed)"
+      else
+        say "Plist: $plist_path (not installed)"
+      fi
+      if [[ "$(os_family)" == "macos" ]] && command -v launchctl >/dev/null 2>&1; then
+        launchctl print "$(launchd_domain)/$(launchd_label)" 2>/dev/null | head -n 30 || say "Service $(launchd_label) is not loaded."
+      fi
+      ;;
+    logs)
+      local out_log err_log
+      out_log="$(launchd_log_dir)/tinytop.out.log"
+      err_log="$(launchd_log_dir)/tinytop.err.log"
+      if [[ ! -f "$out_log" && ! -f "$err_log" ]]; then
+        say "No TinyTop launchd logs found in $(launchd_log_dir)"
+        return 0
+      fi
+      tail -n 80 -f "$out_log" "$err_log"
+      ;;
+    *)
+      die "Unknown launchd subcommand: $sub (expected render|install|uninstall|start|stop|restart|status|logs)"
+      ;;
+  esac
+}
+
 cmd_restart() {
-  if unit_installed "tinytop.service" || unit_installed "tinytop-collector.service" || unit_installed "tinytop-writer.service" || unit_installed "tinytop-dashboard.service"; then
+  if [[ "$(os_family)" == "macos" ]] && launchd_installed; then
+    cmd_launchd restart
+  elif unit_installed "tinytop.service" || unit_installed "tinytop-collector.service" || unit_installed "tinytop-writer.service" || unit_installed "tinytop-dashboard.service"; then
     cmd_systemd_action restart
   else
     cmd_stop
@@ -1082,7 +1277,9 @@ cmd_restart() {
 }
 
 cmd_stop() {
-  if unit_installed "tinytop.service" || unit_installed "tinytop-collector.service" || unit_installed "tinytop-writer.service" || unit_installed "tinytop-dashboard.service"; then
+  if [[ "$(os_family)" == "macos" ]] && launchd_installed; then
+    cmd_launchd stop
+  elif unit_installed "tinytop.service" || unit_installed "tinytop-collector.service" || unit_installed "tinytop-writer.service" || unit_installed "tinytop-dashboard.service"; then
     cmd_systemd_action stop
   else
     local -a pids
@@ -1130,6 +1327,7 @@ case "$command_name" in
   rust) cmd_rust "$@" ;;
   db) cmd_db "$@" ;;
   systemd) cmd_systemd "$@" ;;
+  launchd) cmd_launchd "$@" ;;
   *)
     fail "Unknown command: $command_name"
     say

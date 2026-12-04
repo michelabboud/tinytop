@@ -1,14 +1,15 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$TinyTopFallbackVersion = "0.24.0"
+$TinyTopFallbackVersion = "0.25.0"
 $TinyTopVersionPath = Join-Path $PSScriptRoot "VERSION"
 $TinyTopVersion = if (Test-Path -LiteralPath $TinyTopVersionPath) {
   (Get-Content -LiteralPath $TinyTopVersionPath -Raw).Trim()
 } else {
   $TinyTopFallbackVersion
 }
-$ServiceName = "TinyTop"
+$TaskName = "TinyTop"
+$ServiceName = $TaskName
 $DefaultHost = if ($env:HOST) { $env:HOST } else { "127.0.0.1" }
 $DefaultPort = if ($env:PORT) { [int]$env:PORT } else { 4275 }
 $WslDashboardPort = 4274
@@ -94,9 +95,10 @@ Usage:
   .\tinytop.ps1 restart
   .\tinytop.ps1 status
   .\tinytop.ps1 logs
-  .\tinytop.ps1 service install
+  .\tinytop.ps1 service install        # Register per-user Windows Scheduled Task (no admin needed)
   .\tinytop.ps1 service uninstall
   .\tinytop.ps1 service start|stop|restart|status
+  .\tinytop.ps1 task install|uninstall|start|stop|restart|status
   .\tinytop.cmd help
 
 Dashboard:
@@ -274,11 +276,11 @@ function Get-TinyTopStatus {
     Write-Host "Rust collector binary: missing (run .\tinytop.ps1 rust install-binary or .\tinytop.ps1 rust build)"
   }
 
-  $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-  if ($service) {
-    Write-Host "Windows service: $($service.Status)"
+  $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+  if ($task) {
+    Write-Host "Windows startup task: $($task.State)"
   } else {
-    Write-Host "Windows service: not installed"
+    Write-Host "Windows startup task: not installed"
   }
 }
 
@@ -309,36 +311,53 @@ function Show-TinyTopLogs {
 }
 
 function Install-TinyTopService {
-  Confirm-TinyTopServiceElevation -Action "install"
   New-TinyTopDirectories
   $agent = Get-TinyTopRunnableAgent
   if (-not (Test-Path $agent)) {
     throw "Rust collector binary is missing. Run .\tinytop.ps1 rust install-binary or .\tinytop.ps1 rust build first."
   }
 
-  $sqlitePath = Get-TinyTopSqlitePath
-  $binaryPath = "`"$agent`" serve --host $DefaultHost --port $DefaultPort --sqlite `"$sqlitePath`""
-  $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+  $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   if ($existing) {
-    throw "TinyTop service already exists. Run .\tinytop.ps1 service uninstall first."
+    throw "TinyTop Windows startup task already exists. Run .\tinytop.ps1 service uninstall first."
   }
 
-  New-Service -Name $ServiceName -BinaryPathName $binaryPath -DisplayName "TinyTop" -Description "TinyTop Rust collector and dashboard daemon" -StartupType Automatic
-  Write-Host "Installed TinyTop Windows service."
-  Write-Host "Start with: .\tinytop.ps1 service start"
+  $sqlitePath = Get-TinyTopSqlitePath
+  $arguments = "serve --host $DefaultHost --port $DefaultPort --sqlite `"$sqlitePath`""
+  $action = New-ScheduledTaskAction -Execute $agent -Argument $arguments -WorkingDirectory $RootDir
+  $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+  $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
+  $settings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -Hidden `
+    -MultipleInstances IgnoreNew `
+    -RestartCount 3 `
+    -RestartInterval (New-TimeSpan -Minutes 1)
+
+  Register-ScheduledTask `
+    -TaskName $TaskName `
+    -Action $action `
+    -Trigger $trigger `
+    -Principal $principal `
+    -Settings $settings `
+    -Description "TinyTop Rust collector and dashboard daemon (per-user startup task, ADR 0043)" | Out-Null
+
+  Write-Host "Installed TinyTop per-user Windows startup task '$TaskName' (no Administrator elevation required)."
+  Write-Host "Start now with: .\tinytop.ps1 service start"
 }
 
 function Uninstall-TinyTopService {
-  Confirm-TinyTopServiceElevation -Action "uninstall"
-  $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-  if ($service) {
-    if ($service.Status -ne "Stopped") {
-      Stop-Service -Name $ServiceName
+  $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+  if ($task) {
+    if ($task.State -eq "Running") {
+      Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     }
-    & sc.exe delete $ServiceName | Out-Null
-    Write-Host "Removed TinyTop Windows service."
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
+    Write-Host "Removed TinyTop Windows startup task '$TaskName'."
   } else {
-    Write-Host "TinyTop Windows service is not installed."
+    Write-Host "TinyTop Windows startup task is not installed."
   }
 }
 
@@ -349,24 +368,31 @@ function Invoke-TinyTopService {
     "install" { Install-TinyTopService }
     "uninstall" { Uninstall-TinyTopService }
     "start" {
-      Confirm-TinyTopServiceElevation -Action "start"
-      Start-Service -Name $ServiceName
+      Start-ScheduledTask -TaskName $TaskName
+      Write-Host "Started TinyTop Windows startup task '$TaskName'."
     }
     "stop" {
-      Confirm-TinyTopServiceElevation -Action "stop"
-      Stop-Service -Name $ServiceName
+      Stop-ScheduledTask -TaskName $TaskName
+      Write-Host "Stopped TinyTop Windows startup task '$TaskName'."
     }
     "restart" {
-      Confirm-TinyTopServiceElevation -Action "restart"
-      Stop-Service -Name $ServiceName
-      Start-Service -Name $ServiceName
+      Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+      Start-Sleep -Seconds 1
+      Start-ScheduledTask -TaskName $TaskName
+      Write-Host "Restarted TinyTop Windows startup task '$TaskName'."
     }
     "status" {
-      $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
-      if ($service) {
-        $service | Format-List Name, DisplayName, Status, StartType
+      $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+      if ($task) {
+        $info = Get-ScheduledTaskInfo -TaskName $TaskName -ErrorAction SilentlyContinue
+        [PSCustomObject]@{
+          TaskName       = $task.TaskName
+          State          = $task.State
+          LastRunTime    = if ($info) { $info.LastRunTime } else { $null }
+          LastTaskResult = if ($info) { $info.LastTaskResult } else { $null }
+        } | Format-List
       } else {
-        Write-Host "TinyTop Windows service is not installed."
+        Write-Host "TinyTop Windows startup task is not installed."
       }
     }
     default { throw "Unknown service command: $Action" }
@@ -405,6 +431,10 @@ switch ($Command) {
   "restart" { Restart-TinyTop }
   "logs" { Show-TinyTopLogs }
   "service" {
+    $serviceAction = if ($Rest.Count -gt 0) { $Rest[0] } else { "status" }
+    Invoke-TinyTopService -Action $serviceAction
+  }
+  "task" {
     $serviceAction = if ($Rest.Count -gt 0) { $Rest[0] } else { "status" }
     Invoke-TinyTopService -Action $serviceAction
   }

@@ -50,23 +50,22 @@ describe("Windows PowerShell command center", () => {
     expect(script).toContain("windows-collector");
   });
 
-  test("has explicit Windows service commands with elevation guidance", () => {
+  test("manages a per-user Windows Scheduled Task without requiring SCM or elevation (ADR 0043)", () => {
     const script = readPowerShellScript();
 
     expect(script).toContain("function Install-TinyTopService");
-    expect(script).toContain("function Test-TinyTopAdmin");
-    expect(script).toContain("function Confirm-TinyTopServiceElevation");
-    expect(script).toContain("[Environment]::UserInteractive");
-    expect(script).toContain("Read-Host");
-    expect(script).toContain("Confirm-TinyTopServiceElevation -Action \"install\"");
-    expect(script).toContain("Confirm-TinyTopServiceElevation -Action \"uninstall\"");
-    expect(script).toContain("Confirm-TinyTopServiceElevation -Action \"start\"");
-    expect(script).toContain("Confirm-TinyTopServiceElevation -Action \"stop\"");
-    expect(script).toContain("Confirm-TinyTopServiceElevation -Action \"restart\"");
-    expect(script).toContain("New-Service");
-    expect(script).toContain("Start-Service");
-    expect(script).toContain("Stop-Service");
-    expect(script).toContain("Run PowerShell as Administrator");
+    expect(script).toContain("function Uninstall-TinyTopService");
+    expect(script).toContain("Register-ScheduledTask");
+    expect(script).toContain("Unregister-ScheduledTask");
+    expect(script).toContain("Start-ScheduledTask");
+    expect(script).toContain("Stop-ScheduledTask");
+    expect(script).toContain("Get-ScheduledTask");
+    expect(script).toContain("-LogonType Interactive -RunLevel Limited");
+    expect(script).toContain("-AtLogOn");
+    expect(script).toContain("-ExecutionTimeLimit ([TimeSpan]::Zero)");
+    expect(script).toContain("-RestartCount 3");
+    expect(script).not.toContain("New-Service");
+    expect(script).toContain('"task" {');
   });
 
   test("keeps service subcommands as an array under strict mode", () => {
