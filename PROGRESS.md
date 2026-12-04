@@ -2,10 +2,13 @@
 
 ## Current Version
 
-- Version: `0.20.0`
+- Version: `0.21.0`
 - Date: 2026-12-04
 - Status: **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, approved 2026-12-04)
-  **IN PROGRESS — Tracks 1–2 (`0.18.0`–`0.19.2`) deployed live; Track 3A (`0.20.0`) complete, Track 3B (`0.21.0`) next.**
+  **IN PROGRESS — Tracks 1–2 (`0.18.0`–`0.19.2`) deployed live; Track 3A (`0.20.0`) & 3B (`0.21.0`) complete, Track 3C (`0.22.0`) next.**
+  **0.21.0** (Track 3B) added an **Individual / Grouped** process view (`processGroupKey`, `groupProcessesByApp`)
+  rolling up CPU %, RAM %, RSS, swap, and GPU % by application with expandable per-PID child rows and preserved
+  compatibility with **By CPU** and **By memory** sorting.
   **0.20.0** (Track 3A, ADR 0040) added Disk I/O (`/proc/diskstats`: read/write bytes/s & IOPS) and Network I/O
   (`/proc/net/dev`: RX/TX bytes/s & packets/s) collection on Linux, additive SQLite schema v8 (`io_samples`,
   `net_samples` `WITHOUT ROWID`, pruned with L1, reported in `WouldDelete`), 4 OTLP gauges (17 total metrics),

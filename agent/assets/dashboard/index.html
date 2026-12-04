@@ -375,6 +375,13 @@
                 <button type="button" data-process-view="memory" aria-pressed="false" aria-describedby="process-view-notice">By memory</button>
               </div>
             </div>
+            <div class="process-view-field">
+              <span class="label" id="process-group-label">Rows</span>
+              <div class="process-group-nav" id="process-group-mode" role="group" aria-labelledby="process-group-label">
+                <button type="button" data-process-group="flat" aria-pressed="true">Individual</button>
+                <button type="button" data-process-group="grouped" aria-pressed="false">Grouped</button>
+              </div>
+            </div>
             <label>
               <span class="label">Search</span>
               <input id="process-search" type="search" autocomplete="off" placeholder="PID or command" />

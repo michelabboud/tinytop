@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.21.0 - 2026-12-04
+
+Track 3, Phase 3B of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): grouped process view rolling up CPU and memory (RSS + swap) by application with expandable per-PID child rows.
+
+- **Grouped process view (`processGroupKey`, `groupProcessesByApp`).** Added an **Individual / Grouped** mode selector (`#process-group-mode`) alongside the **By CPU / By memory** list switcher in the Processes panel, persisted via `tinytop.processGroupMode`. Grouped mode rolls up CPU %, RAM %, RSS, swap, and GPU % by normalized executable name, displays PID count badges, sorts cleanly by any column (including `RSS + swap` footprint in By memory view), and expands on demand to show individual child PID rows with their `Open` detail dialogs.
+- **Tests.** Added `tests/dashboard-process-grouping.test.ts` verifying path/shell/kernel-thread normalization, CPU/RSS+swap/GPU aggregation, By memory footprint sorting, and HTML control hooks while preserving all ADR 0032/0033/0036 invariants.
+
 ## 0.20.0 - 2026-12-04
 
 Track 3, Phase 3A of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, ADR 0040): Disk I/O and Network I/O monitoring across the Linux collector, SQLite schema v8, OTLP exporter, and dashboard overview.

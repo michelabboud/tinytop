@@ -305,6 +305,75 @@ export function processCounterText(visibleCount, listCount) {
   return `${visibleCount} / ${listCount} rows`;
 }
 
+export function processGroupKey(command) {
+  const raw = typeof command === "string" ? command.trim() : "";
+  if (raw.length === 0) return "(unknown)";
+  const windowsExeMatch = /^"?([A-Za-z]:\\[^"]*?\.exe)\b/iu.exec(raw);
+  const firstToken = windowsExeMatch ? windowsExeMatch[1] : (raw.split(/\s+/u)[0] ?? "");
+  if (firstToken.startsWith("[") && firstToken.endsWith("]")) {
+    const inner = firstToken.slice(1, -1);
+    const slash = inner.indexOf("/");
+    return slash > 0 ? `[${inner.slice(0, slash)}]` : firstToken;
+  }
+  const stripped = firstToken.startsWith("-") && firstToken.length > 1 ? firstToken.slice(1) : firstToken;
+  const parts = stripped.split(/[\\/]/u).filter((part) => part.length > 0);
+  return parts.length > 0 ? parts.at(-1) : "(unknown)";
+}
+
+export function groupProcessesByApp(rows, sort = { key: "cpu", direction: "desc" }) {
+  const list = Array.isArray(rows) ? rows.filter((process) => process && typeof process === "object") : [];
+  if (list.length === 0) return [];
+
+  const byKey = new Map();
+  for (const process of list) {
+    const key = processGroupKey(process.command);
+    let group = byKey.get(key);
+    if (!group) {
+      group = {
+        key,
+        count: 0,
+        cpuPercent: 0,
+        memoryPercent: 0,
+        rssBytes: 0,
+        swapBytes: null,
+        gpuPercent: null,
+        footprintBytes: 0,
+        processes: [],
+      };
+      byKey.set(key, group);
+    }
+    group.count += 1;
+    group.cpuPercent += Number.isFinite(Number(process.cpuPercent)) ? Number(process.cpuPercent) : 0;
+    group.memoryPercent += Number.isFinite(Number(process.memoryPercent)) ? Number(process.memoryPercent) : 0;
+    group.rssBytes += Number.isFinite(Number(process.rssBytes)) ? Number(process.rssBytes) : 0;
+    if (Number.isFinite(process.swapBytes) && process.swapBytes >= 0) {
+      group.swapBytes = (group.swapBytes ?? 0) + process.swapBytes;
+    }
+    if (Number.isFinite(process.gpuPercent)) {
+      group.gpuPercent = (group.gpuPercent ?? 0) + process.gpuPercent;
+    }
+    group.footprintBytes = group.rssBytes + (group.swapBytes ?? 0);
+    group.processes.push(process);
+  }
+
+  const groups = Array.from(byKey.values());
+  const valueOf = {
+    rank: (group) => group.footprintBytes,
+    pid: (group) => group.count,
+    cpu: (group) => group.cpuPercent,
+    memory: (group) => group.memoryPercent,
+    rss: (group) => group.rssBytes,
+    swap: (group) => (group.swapBytes === null ? -1 : group.swapBytes),
+    gpu: (group) => (group.gpuPercent === null ? -1 : group.gpuPercent),
+  }[sort?.key ?? "cpu"] ?? ((group) => group.cpuPercent);
+  const direction = sort?.direction === "asc" ? 1 : -1;
+
+  return groups.sort(
+    (left, right) =>
+      (Number(valueOf(left)) - Number(valueOf(right))) * direction || left.key.localeCompare(right.key),
+  );
+}
+
 function finiteTimestamp(value) {
   const timestamp = Number(value);
   return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null;

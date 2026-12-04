@@ -27,6 +27,7 @@ import {
   gpuColumnVisible,
   gpuPercentSortValue,
   groupMetricRegistry,
+  groupProcessesByApp,
   groupSensorsByChip,
   formatPressureValue,
   formatResourceAttributes,
@@ -86,6 +87,7 @@ const STORAGE_KEYS = {
   processFilter: "tinytop.processFilter",
   processSort: "tinytop.processSort",
   processView: "tinytop.processView",
+  processGroupMode: "tinytop.processGroupMode",
   processDensity: "tinytop.processDensity",
   filesystemShowSystem: "tinytop.filesystemShowSystem",
   lastSection: "tinytop.lastSection",
@@ -120,6 +122,7 @@ const HISTORY_SERIES_KEYS = new Set(HISTORY_METRICS.map((metric) => metric.key))
 // it has no column header, so no header button can select it.
 const PROCESS_SORT_KEYS = new Set(["rank", "pid", "cpu", "memory", "rss", "swap", "gpu"]);
 const PROCESS_VIEW_KEYS = new Set(PROCESS_VIEWS);
+const PROCESS_GROUP_MODES = new Set(["flat", "grouped"]);
 const PROCESS_DENSITIES = new Set(["comfortable", "compact"]);
 
 function normalizeThemeRequest(value) {
@@ -301,6 +304,8 @@ const state = {
   // Which of a sample's two lists the table shows. This is the user's choice;
   // a capture with no by-memory list is shown by CPU without changing it.
   processView: DEFAULT_PROCESS_VIEW,
+  processGroupMode: "flat",
+  expandedProcessGroups: new Set(),
   processDensity: "comfortable",
   filesystemShowSystem: false,
   filesystemHistory: [],
@@ -435,6 +440,7 @@ const elements = {
   processRows: document.querySelector("#process-rows"),
   processTable: document.querySelector("#processes table"),
   processViewButtons: Array.from(document.querySelectorAll("#process-view [data-process-view]")),
+  processGroupButtons: Array.from(document.querySelectorAll("#process-group-mode [data-process-group]")),
   processViewDescription: document.querySelector("#process-view-description"),
   processViewNotice: document.querySelector("#process-view-notice"),
   processPanel: document.querySelector("#processes"),
@@ -2511,7 +2517,13 @@ function syncProcessView(shown) {
     button.setAttribute("aria-pressed", String(view === shown.view));
     if (view === "memory") button.setAttribute("aria-disabled", String(!shown.memoryAvailable));
   }
-  if (elements.processTable) elements.processTable.dataset.processView = shown.view;
+  for (const button of elements.processGroupButtons) {
+    button.setAttribute("aria-pressed", String(button.dataset.processGroup === state.processGroupMode));
+  }
+  if (elements.processTable) {
+    elements.processTable.dataset.processView = shown.view;
+    elements.processTable.dataset.processGroup = state.processGroupMode;
+  }
   setText(elements.processViewDescription, PROCESS_VIEW_DESCRIPTIONS[shown.view]);
   setText(elements.processViewNotice, shown.notice ?? "");
   setHidden(elements.processViewNotice, shown.notice === null);
@@ -2538,39 +2550,120 @@ function renderProcesses(processes) {
     return;
   }
 
-  elements.processRows.replaceChildren(
-    ...visible.map((process) => {
-      const row = document.createElement("tr");
-      const pid = document.createElement("td");
-      const command = document.createElement("td");
-      const cpu = document.createElement("td");
-      const memory = document.createElement("td");
-      const rss = document.createElement("td");
-      const swap = document.createElement("td");
-      const gpu = document.createElement("td");
-      const details = document.createElement("td");
-      const detailButton = document.createElement("button");
+  const createProcessRow = (process, { child = false } = {}) => {
+    const row = document.createElement("tr");
+    if (child) row.className = "process-group-child-row";
+    const pid = document.createElement("td");
+    const command = document.createElement("td");
+    const cpu = document.createElement("td");
+    const memory = document.createElement("td");
+    const rss = document.createElement("td");
+    const swap = document.createElement("td");
+    const gpu = document.createElement("td");
+    const details = document.createElement("td");
+    const detailButton = document.createElement("button");
 
-      pid.textContent = String(process.pid);
-      command.className = "command-cell";
-      command.title = process.command;
-      command.textContent = process.command;
-      cpu.textContent = `${process.cpuPercent.toFixed(1)}%`;
-      memory.textContent = `${process.memoryPercent.toFixed(1)}%`;
-      rss.textContent = formatBytes(process.rssBytes);
-      swap.textContent = formatSwapBytes(process.swapBytes);
-      gpu.className = "gpu-cell";
-      gpu.textContent = formatGpuPercent(process.gpuPercent);
-      detailButton.className = "mini-button secondary";
-      detailButton.type = "button";
-      detailButton.textContent = "Open";
-      detailButton.addEventListener("click", () => renderProcessDetail(process));
-      details.append(detailButton);
+    pid.textContent = String(process.pid);
+    command.className = "command-cell";
+    command.title = process.command;
+    command.textContent = process.command;
+    cpu.textContent = `${process.cpuPercent.toFixed(1)}%`;
+    memory.textContent = `${process.memoryPercent.toFixed(1)}%`;
+    rss.textContent = formatBytes(process.rssBytes);
+    swap.textContent = formatSwapBytes(process.swapBytes);
+    gpu.className = "gpu-cell";
+    gpu.textContent = formatGpuPercent(process.gpuPercent);
+    detailButton.className = "mini-button secondary";
+    detailButton.type = "button";
+    detailButton.textContent = "Open";
+    detailButton.addEventListener("click", () => renderProcessDetail(process));
+    details.append(detailButton);
 
-      row.append(pid, command, cpu, memory, rss, swap, gpu, details);
-      return row;
-    }),
-  );
+    row.append(pid, command, cpu, memory, rss, swap, gpu, details);
+    return row;
+  };
+
+  if (state.processGroupMode === "grouped") {
+    const groups = groupProcessesByApp(visible, state.processSort);
+    setText(elements.processCount, `${groups.length} apps · ${visible.length} / ${shown.rows.length} rows`);
+    const renderedRows = [];
+    for (const group of groups) {
+      const expanded = state.expandedProcessGroups.has(group.key);
+      const groupRow = document.createElement("tr");
+      groupRow.className = "process-group-row";
+      const pidCell = document.createElement("td");
+      const toggleButton = document.createElement("button");
+      toggleButton.type = "button";
+      toggleButton.className = "process-group-toggle";
+      toggleButton.setAttribute("aria-expanded", String(expanded));
+      toggleButton.setAttribute("aria-label", `${expanded ? "Collapse" : "Expand"} ${group.key} (${group.count} PIDs)`);
+      toggleButton.textContent = `${expanded ? "▾" : "▸"} ${group.count}`;
+      toggleButton.addEventListener("click", () => {
+        if (state.expandedProcessGroups.has(group.key)) {
+          state.expandedProcessGroups.delete(group.key);
+        } else {
+          state.expandedProcessGroups.add(group.key);
+        }
+        renderProcesses(state.renderedProcesses);
+      });
+      pidCell.append(toggleButton);
+
+      const commandCell = document.createElement("td");
+      commandCell.className = "command-cell";
+      commandCell.title = `${group.key} (${group.count} ${group.count === 1 ? "process" : "processes"})`;
+      const nameSpan = document.createElement("strong");
+      nameSpan.textContent = group.key;
+      const badgeSpan = document.createElement("span");
+      badgeSpan.className = "process-group-badge";
+      badgeSpan.textContent = `${group.count} ${group.count === 1 ? "PID" : "PIDs"}`;
+      commandCell.append(nameSpan, badgeSpan);
+
+      const cpuCell = document.createElement("td");
+      cpuCell.textContent = `${group.cpuPercent.toFixed(1)}%`;
+      const memCell = document.createElement("td");
+      memCell.textContent = `${group.memoryPercent.toFixed(1)}%`;
+      const rssCell = document.createElement("td");
+      rssCell.textContent = formatBytes(group.rssBytes);
+      const swapCell = document.createElement("td");
+      swapCell.textContent = formatSwapBytes(group.swapBytes);
+      const gpuCell = document.createElement("td");
+      gpuCell.className = "gpu-cell";
+      gpuCell.textContent = formatGpuPercent(group.gpuPercent);
+
+      const detailsCell = document.createElement("td");
+      const actionButton = document.createElement("button");
+      actionButton.className = "mini-button secondary";
+      actionButton.type = "button";
+      if (group.count === 1) {
+        actionButton.textContent = "Open";
+        actionButton.addEventListener("click", () => renderProcessDetail(group.processes[0]));
+      } else {
+        actionButton.textContent = expanded ? "Hide" : "PIDs";
+        actionButton.addEventListener("click", () => {
+          if (state.expandedProcessGroups.has(group.key)) {
+            state.expandedProcessGroups.delete(group.key);
+          } else {
+            state.expandedProcessGroups.add(group.key);
+          }
+          renderProcesses(state.renderedProcesses);
+        });
+      }
+      detailsCell.append(actionButton);
+
+      groupRow.append(pidCell, commandCell, cpuCell, memCell, rssCell, swapCell, gpuCell, detailsCell);
+      renderedRows.push(groupRow);
+
+      if (expanded) {
+        for (const process of group.processes) {
+          renderedRows.push(createProcessRow(process, { child: true }));
+        }
+      }
+    }
+    elements.processRows.replaceChildren(...renderedRows);
+    return;
+  }
+
+  elements.processRows.replaceChildren(...visible.map((process) => createProcessRow(process)));
 }
 
 function applyMetricStatuses(snapshot) {
@@ -3640,6 +3733,7 @@ function applyInitialBrowserSettings(settings) {
     };
   }
   state.processView = readStoredValue(STORAGE_KEYS.processView, DEFAULT_PROCESS_VIEW, PROCESS_VIEW_KEYS);
+  state.processGroupMode = readStoredValue(STORAGE_KEYS.processGroupMode, "flat", PROCESS_GROUP_MODES);
   state.processDensity = readStoredValue(STORAGE_KEYS.processDensity, "comfortable", PROCESS_DENSITIES);
   state.filesystemShowSystem = readStoredBoolean(STORAGE_KEYS.filesystemShowSystem, false);
   setCheckboxValue(elements.filesystemShowSystem, state.filesystemShowSystem);
@@ -4715,6 +4809,16 @@ for (const button of elements.processViewButtons) {
     state.processSort = naturalProcessSort(view);
     storeValue(STORAGE_KEYS.processView, view);
     storeJson(STORAGE_KEYS.processSort, state.processSort);
+    renderProcesses(state.renderedProcesses);
+  });
+}
+
+for (const button of elements.processGroupButtons) {
+  button.addEventListener("click", () => {
+    const mode = button.dataset.processGroup;
+    if (!PROCESS_GROUP_MODES.has(mode)) return;
+    state.processGroupMode = mode;
+    storeValue(STORAGE_KEYS.processGroupMode, mode);
     renderProcesses(state.renderedProcesses);
   });
 }
