@@ -164,6 +164,19 @@ function Get-TinyTopRunnableAgent {
   return $localAgent
 }
 
+function Get-TinyTopFileSha256 {
+  param([Parameter(Mandatory = $true)][string]$Path)
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  $stream = [System.IO.File]::OpenRead($Path)
+  try {
+    $hashBytes = $sha.ComputeHash($stream)
+    return ([System.BitConverter]::ToString($hashBytes) -replace "-", "").ToLowerInvariant()
+  } finally {
+    $stream.Dispose()
+    $sha.Dispose()
+  }
+}
+
 function Install-TinyTopRustBinary {
   param([string]$Url = "")
 
@@ -187,7 +200,7 @@ function Install-TinyTopRustBinary {
       throw "Invalid SHA-256 checksum format in $checksumUrl. Refusing to install."
     }
 
-    $actual = (Get-FileHash -LiteralPath $tempPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $actual = Get-TinyTopFileSha256 -Path $tempPath
     if ($actual -ne $expected) {
       throw "SHA-256 checksum mismatch for $url (expected $expected, got $actual). Refusing to install."
     }

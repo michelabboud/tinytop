@@ -79,6 +79,7 @@ describe("Windows PowerShell command center", () => {
 
     expect(wrapper).toContain("powershell.exe");
     expect(wrapper).toContain("-ExecutionPolicy Bypass");
+    expect(wrapper).toContain('set "PSModulePath="');
     expect(wrapper).toContain("tinytop.ps1");
   });
 
@@ -86,7 +87,7 @@ describe("Windows PowerShell command center", () => {
     const script = readPowerShellScript();
 
     expect(script).toContain('$checksumUrl = "$url.sha256"');
-    expect(script).toContain("Get-FileHash -LiteralPath $tempPath -Algorithm SHA256");
+    expect(script).toContain("[System.Security.Cryptography.SHA256]::Create()");
     expect(script).toContain("SHA-256 checksum mismatch");
     expect(script).toContain("Move-Item -LiteralPath $tempPath -Destination $destination -Force");
   });
