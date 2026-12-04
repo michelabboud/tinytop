@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "./harness.ts";
 import { readFileSync } from "node:fs";
 import {
   MIN_STALE_SAMPLE_AGE_MS,

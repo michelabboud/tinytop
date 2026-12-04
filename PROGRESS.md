@@ -4,8 +4,9 @@
 
 - Version: `0.27.0`
 - Date: 2026-12-05
-- Status: **MCP `2026-07-28` server, smart port-conflict resolution, standalone `install.sh`, and redesigned README shipped (`0.27.0`).**
-  **0.27.0** added the built-in read-only MCP `2026-07-28` server (Streamable HTTP `/mcp` + `tinytop-agent mcp` stdio, 7 tools, 3 resources, 2 prompts), `tinytop-agent port check` + `serve --auto-port` + `install.sh` automatic port-conflict resolution, standalone POSIX `install.sh` for Linux/WSL/macOS, and a redesigned `README.md` + hero banner.
+- Status: **MCP `2026-07-28` server, smart port-conflict resolution, standalone `install.sh`, redesigned README, and pure-Rust `main` shipped (`0.27.0`).**
+  **Legacy Bun archival (2026-12-05):** Preserved the complete Bun/TypeScript runtime on `origin/legacy/bun` (`5285d7b`), removed `src/`, `legacy/`, `bun.lock`, `tsconfig.json`, Bun-only tests, and Bun wrapper code from `main`, and migrated the 29 dashboard UI/CLI/packaging/version test suites to zero-dependency `node --test tests/*.test.ts`.
+  **0.27.0** added the built-in read-only MCP `2026-07-28` server (Streamable HTTP `/mcp` + `tinytop-agent mcp` stdio, 7 tools, 3 resources, 2 prompts), `tinytop-agent port check` + `serve --auto-port` + `install.sh` automatic port-conflict resolution, standalone POSIX `install.sh` for Linux/WSL/macOS, `skills/tinytop/SKILL.md`, and a redesigned `README.md` + hero banner.
   **0.26.1** closed the final four Rust High findings from `2026-11-09-full-review-findings.md` (and fixed 3 Windows PowerShell bugs + macOS Bash 3.2 XML escaping caught by our new 4-platform CI QA, released as `v0.26.1`):
   `F-H1` (`.sha256` sidecar verification in `tinytop` & `tinytop.ps1`), `E-HIGH` (ADR 0034 `isConnected` guard on
   Advanced JSON editor), `C-HIGH bind` (`localhost`/IPv6 bind support + loopback-only guard unless `--allow-remote`

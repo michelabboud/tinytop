@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "./harness.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "./harness.ts";
 import { readFileSync } from "node:fs";
 
 const VERSION = readFileSync("VERSION", "utf8").trim();

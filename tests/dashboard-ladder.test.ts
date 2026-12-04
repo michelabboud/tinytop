@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "./harness.ts";
 import * as ladderRules from "../agent/assets/dashboard/ladder-rules.js";
 
 import {

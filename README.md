@@ -146,7 +146,7 @@ Requires **Rust 1.95.0+** and a C compiler (`build-essential` on Debian/Ubuntu, 
 .\tinytop.cmd start
 ```
 
-See [INSTALL.md](INSTALL.md) for full build prerequisites and legacy Bun development setup.
+See [INSTALL.md](INSTALL.md) for full build prerequisites. *(The archived legacy Bun runtime is preserved on the [`legacy/bun`](https://github.com/michelabboud/tinytop/tree/legacy/bun) branch; `main` is pure Rust.)*
 
 </details>
 

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "./harness.ts";
 import { readFileSync } from "node:fs";
 
 // VERSION is the single source of truth (global rule 12). Four other files

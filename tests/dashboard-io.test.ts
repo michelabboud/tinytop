@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "./harness.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -9,7 +9,7 @@ import {
 } from "../agent/assets/dashboard/ladder-rules.js";
 
 const INDEX_HTML = readFileSync(
-  join(import.meta.dir, "../agent/assets/dashboard/index.html"),
+  join(import.meta.dirname, "../agent/assets/dashboard/index.html"),
   "utf8",
 );
 

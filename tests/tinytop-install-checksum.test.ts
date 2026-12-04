@@ -1,11 +1,19 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import {
+  afterEach,
+  describe,
+  expect,
+  runCommandAsync,
+  startFixtureServer,
+  test,
+  type FixtureHttpServer,
+} from "./harness.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const tempDirs: string[] = [];
-const servers: Array<ReturnType<typeof Bun.serve>> = [];
+const servers: FixtureHttpServer[] = [];
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -13,42 +21,29 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-afterEach(() => {
+afterEach(async () => {
   while (servers.length > 0) {
-    servers.pop()!.stop(true);
+    await servers.pop()!.close();
   }
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
 
-async function runInstall(url: string, home: string) {
-  const proc = Bun.spawn(["bash", "./tinytop", "--plain", "rust", "install-binary", url], {
+function runInstall(url: string, home: string) {
+  return runCommandAsync("bash", ["./tinytop", "--plain", "rust", "install-binary", url], {
     env: { ...process.env, HOME: home },
-    stdout: "pipe",
-    stderr: "pipe",
   });
-  const [exitCode, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  return { exitCode, stdout, stderr };
 }
 
 describe("tinytop rust install-binary SHA-256 verification (F-H1)", () => {
   test("installs binary when .sha256 sidecar matches", async () => {
     const payload = Buffer.from("#!/bin/sh\necho tinytop-fixture\n");
     const hash = createHash("sha256").update(payload).digest("hex");
-    const server = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch(req) {
-        const path = new URL(req.url).pathname;
-        if (path === "/tinytop-agent") return new Response(payload);
-        if (path === "/tinytop-agent.sha256") return new Response(`${hash}  tinytop-agent\n`);
-        return new Response("not found", { status: 404 });
-      },
+    const server = await startFixtureServer((path) => {
+      if (path === "/tinytop-agent") return { body: payload };
+      if (path === "/tinytop-agent.sha256") return { body: `${hash}  tinytop-agent\n` };
+      return null;
     });
     servers.push(server);
 
@@ -65,15 +60,10 @@ describe("tinytop rust install-binary SHA-256 verification (F-H1)", () => {
   test("refuses installation when .sha256 checksum mismatches", async () => {
     const payload = Buffer.from("tampered-binary");
     const wrongHash = "0".repeat(64);
-    const server = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch(req) {
-        const path = new URL(req.url).pathname;
-        if (path === "/tinytop-agent") return new Response(payload);
-        if (path === "/tinytop-agent.sha256") return new Response(`${wrongHash}  tinytop-agent\n`);
-        return new Response("not found", { status: 404 });
-      },
+    const server = await startFixtureServer((path) => {
+      if (path === "/tinytop-agent") return { body: payload };
+      if (path === "/tinytop-agent.sha256") return { body: `${wrongHash}  tinytop-agent\n` };
+      return null;
     });
     servers.push(server);
 
@@ -85,14 +75,9 @@ describe("tinytop rust install-binary SHA-256 verification (F-H1)", () => {
   });
 
   test("refuses installation when .sha256 sidecar is missing", async () => {
-    const server = Bun.serve({
-      port: 0,
-      hostname: "127.0.0.1",
-      fetch(req) {
-        const path = new URL(req.url).pathname;
-        if (path === "/tinytop-agent") return new Response("binary-without-checksum");
-        return new Response("not found", { status: 404 });
-      },
+    const server = await startFixtureServer((path) => {
+      if (path === "/tinytop-agent") return { body: "binary-without-checksum" };
+      return null;
     });
     servers.push(server);
 

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, test } from "./harness.ts";
 import { readFileSync } from "node:fs";
 import {
   DEFAULT_PROCESS_VIEW,
@@ -13,7 +13,6 @@ import {
   sortProcessRows,
   swapBytesSortValue,
 } from "../agent/assets/dashboard/ladder-rules.js";
-import { makeSnapshot } from "./fixtures";
 
 // Since schema v6 a sample is a UNION: the top N by CPU, then the memory-only
 // members of the top N by memory (RSS + swap). The dashboard shows one list at
@@ -190,17 +189,13 @@ describe("the legacy Bun collector's rows (no ranks, no swap)", () => {
   // src/collector.ts emits { pid, command, cpuPercent, memoryPercent, rssBytes }
   // in `ps --sort=-%cpu` order. The Bun server serves the same dashboard from
   // disk, so the same rules must give it a working table.
-  const snapshot = JSON.parse(
-    JSON.stringify(
-      makeSnapshot({
-        processes: [
-          { pid: 300, command: "bun run dev", cpuPercent: 31.5, memoryPercent: 1.2, rssBytes: 200_000_000 },
-          { pid: 100, command: "postgres", cpuPercent: 12, memoryPercent: 9.5, rssBytes: 1_500_000_000 },
-          { pid: 200, command: "sleep 60", cpuPercent: 0, memoryPercent: 0, rssBytes: 800_000 },
-        ],
-      }),
-    ),
-  );
+  const snapshot = {
+    processes: [
+      { pid: 300, command: "tinytop-agent serve", cpuPercent: 31.5, memoryPercent: 1.2, rssBytes: 200_000_000 },
+      { pid: 100, command: "postgres", cpuPercent: 12, memoryPercent: 9.5, rssBytes: 1_500_000_000 },
+      { pid: 200, command: "sleep 60", cpuPercent: 0, memoryPercent: 0, rssBytes: 800_000 },
+    ],
+  };
 
   test("the fixture really carries no rank and no swap", () => {
     for (const process of snapshot.processes) {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, runCommandAsync, test } from "./harness.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,10 +59,8 @@ async function runTinytop(args: string[], env: Record<string, string | undefined
   }
   installCommandStubs(stubDir);
 
-  const proc = Bun.spawn([bashPath, scriptPath, ...args], {
+  const res = await runCommandAsync(bashPath, [scriptPath, ...args], {
     cwd: repoRoot,
-    stdout: "pipe",
-    stderr: "pipe",
     env: {
       ...process.env,
       NO_COLOR: "1",
@@ -78,22 +76,14 @@ async function runTinytop(args: string[], env: Record<string, string | undefined
     },
   });
 
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-
   return {
-    exitCode,
-    stdout,
-    stderr,
+    ...res,
     home: env.HOME ?? home,
     runtimeDir: env.XDG_RUNTIME_DIR ?? runtimeDir,
   };
 }
 
-describe("tinytop command center", () => {
+describe("tinytop Rust-only command center", () => {
   test("version prints the trimmed repository VERSION", async () => {
     const result = await runTinytop(["version"]);
 
@@ -102,43 +92,27 @@ describe("tinytop command center", () => {
     expect(result.stderr).toBe("");
   });
 
-  test("help works before Bun-specific commands and documents operations", async () => {
+  test("help documents Rust, MCP, systemd, launchd, and db operations without Bun", async () => {
     const result = await runTinytop(["help"]);
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("TinyTop");
-    expect(result.stdout).toContain("./tinytop setup");
     expect(result.stdout).toContain("./tinytop rust collect");
+    expect(result.stdout).toContain("./tinytop mcp");
     expect(result.stdout).toContain("./tinytop systemd install");
-    expect(result.stdout).toContain("./tinytop systemd render [--rust|--bun]");
+    expect(result.stdout).toContain("./tinytop launchd install");
     expect(result.stdout).toContain("./tinytop db backup");
-    expect(result.stdout).toContain("bun run setup");
+    expect(result.stdout).not.toContain("install-bun");
+    expect(result.stdout).not.toContain("bun run setup");
   });
 
-  test("install-bun --print-only prints the official command without running it", async () => {
-    const result = await runTinytop(["install-bun", "--print-only"]);
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout.trim()).toBe("curl -fsSL https://bun.com/install | bash");
-    expect(result.stderr).toBe("");
-  });
-
-  test("doctor reports missing Bun without failing", async () => {
+  test("doctor reports missing Cargo without failing and does not mention Bun", async () => {
     const result = await runTinytop(["doctor"]);
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("Bun: missing");
-    expect(result.stdout).toContain("./tinytop install-bun --yes");
+    expect(result.stdout).not.toContain("Bun:");
     expect(result.stdout).toContain("Rust/Cargo: missing");
     expect(result.stdout).toContain("rustup.rs");
-  });
-
-  test("setup stops with clear Bun guidance when Bun is missing", async () => {
-    const result = await runTinytop(["setup"]);
-
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toContain("Bun is required before the Bun setup wizard can run");
-    expect(result.stderr).toContain("./tinytop install-bun --yes");
   });
 
   test("db reset refuses to run without --yes", async () => {
@@ -176,7 +150,13 @@ describe("tinytop command center", () => {
     expect(result.stdout.trim()).toBe("cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent");
   });
 
-  test("systemd render emits a single Rust collector/dashboard daemon by default", async () => {
+  test("legacy Bun runtime directories are removed from main", () => {
+    expect(existsSync(join(repoRoot, "legacy"))).toBe(false);
+    expect(existsSync(join(repoRoot, "src"))).toBe(false);
+    expect(existsSync(join(repoRoot, "bun.lock"))).toBe(false);
+  });
+
+  test("systemd render emits a single Rust collector/dashboard daemon and rejects --bun", async () => {
     const result = await runTinytop(["systemd", "render"]);
 
     expect(result.exitCode).toBe(0);
@@ -185,28 +165,11 @@ describe("tinytop command center", () => {
     expect(result.stdout).toContain("tinytop-agent serve");
     expect(result.stdout).not.toContain("--public-dir");
     expect(result.stdout).not.toContain("TINYTOP_PUBLIC_DIR");
-    expect(result.stdout).not.toContain("tinytop-writer.service");
-    expect(result.stdout).not.toContain("tinytop-dashboard.service");
-    expect(result.stdout).not.toContain("run src/collector-daemon.ts");
-    expect(result.stdout).not.toContain("run legacy/bun-collector.ts");
-    expect(result.stdout).not.toContain("run src/server.ts");
     expect(result.stdout).not.toContain("User=");
-  });
 
-  test("legacy Bun collector lives under legacy and not src", () => {
-    expect(existsSync(join(repoRoot, "legacy/bun-collector.ts"))).toBe(true);
-    expect(existsSync(join(repoRoot, "src/collector-daemon.ts"))).toBe(false);
-  });
-
-  test("systemd render can still emit the legacy Bun collector", async () => {
-    const result = await runTinytop(["systemd", "render", "--bun"]);
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("tinytop-collector.service");
-    expect(result.stdout).not.toContain("tinytop-writer.service");
-    expect(result.stdout).toContain("run legacy/bun-collector.ts");
-    expect(result.stdout).toContain("Description=TinyTop legacy Bun collector");
-    expect(result.stdout).not.toContain("tinytop-agent serve");
+    const rejected = await runTinytop(["systemd", "render", "--bun"]);
+    expect(rejected.exitCode).not.toBe(0);
+    expect(rejected.stderr).toContain("legacy/bun");
   });
 
   test("systemd render prefers the current repo Rust binary over an installed local binary", async () => {
@@ -229,7 +192,7 @@ describe("tinytop command center", () => {
     expect(result.stdout).not.toContain(localPath);
   });
 
-  test("start auto-selects the Rust collector/dashboard when an agent binary is available", async () => {
+  test("start launches the Rust collector/dashboard daemon and rejects TINYTOP_RUNTIME=bun", async () => {
     const dir = makeTempDir("tinytop-runtime-");
     const agentPath = join(dir, "tinytop-agent");
     writeFileSync(agentPath, "#!/usr/bin/env bash\nprintf 'agent:%s\\n' \"$*\"\n");
@@ -241,11 +204,16 @@ describe("tinytop command center", () => {
     });
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("Auto-selected Rust collector/dashboard daemon");
     expect(result.stdout).toContain("agent:serve");
+
+    const rejected = await runTinytop(["start"], {
+      TINYTOP_RUNTIME: "bun",
+    });
+    expect(rejected.exitCode).not.toBe(0);
+    expect(rejected.stderr).toContain("legacy/bun");
   });
 
-  test("start_writes_its_pid_file_only_under_the_test_runtime_dir", async () => {
+  test("start writes its pid file only under the test runtime dir", async () => {
     const dir = makeTempDir("tinytop-runtime-");
     const agentPath = join(dir, "tinytop-agent");
     writeFileSync(agentPath, "#!/usr/bin/env bash\nprintf 'agent:%s\\n' \"$*\"\n");
@@ -259,40 +227,6 @@ describe("tinytop command center", () => {
     const pidFiles = readdirSync(join(result.runtimeDir, "tinytop")).filter((name) => name.endsWith(".pid"));
     expect(pidFiles).toHaveLength(1);
     expect(existsSync(join(result.home, ".local", "state"))).toBe(false);
-  });
-
-  test("start honors the legacy Bun runtime override", async () => {
-    const dir = makeTempDir("tinytop-runtime-");
-    const bunPath = join(dir, "bun");
-    writeFileSync(bunPath, "#!/usr/bin/env bash\nprintf 'bun:%s\\n' \"$*\"\n");
-    chmodSync(bunPath, 0o755);
-    installCommandStubs(dir);
-
-    const result = await runTinytop(["start"], {
-      PATH: `${dir}:/usr/bin:/bin`,
-      TINYTOP_RUNTIME: "legacy",
-    });
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("Auto-selected legacy Bun dashboard");
-    expect(result.stdout).toContain("bun:run dev");
-  });
-
-  test("start honors bun as an alias for the legacy runtime override", async () => {
-    const dir = makeTempDir("tinytop-runtime-");
-    const bunPath = join(dir, "bun");
-    writeFileSync(bunPath, "#!/usr/bin/env bash\nprintf 'bun:%s\\n' \"$*\"\n");
-    chmodSync(bunPath, 0o755);
-    installCommandStubs(dir);
-
-    const result = await runTinytop(["start"], {
-      PATH: `${dir}:/usr/bin:/bin`,
-      TINYTOP_RUNTIME: "bun",
-    });
-
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("Auto-selected legacy Bun dashboard");
-    expect(result.stdout).toContain("bun:run dev");
   });
 
   test("status reports the version endpoint when a daemon is running", async () => {
@@ -375,7 +309,7 @@ describe("tinytop command center", () => {
     expect(result.stdout).not.toContain("foreground");
   });
 
-  test("systemd render propagates TINYTOP_HISTORY_DB and XDG_DATA_HOME into Rust and Bun units", async () => {
+  test("systemd render propagates TINYTOP_HISTORY_DB and XDG_DATA_HOME into the Rust unit", async () => {
     const customDb = "/srv/tinytop-data/custom.sqlite";
     const rustCustom = await runTinytop(["systemd", "render"], {
       TINYTOP_HISTORY_DB: customDb,
@@ -390,20 +324,6 @@ describe("tinytop command center", () => {
     });
     expect(rustXdg.exitCode).toBe(0);
     expect(rustXdg.stdout).toContain(`Environment="TINYTOP_HISTORY_DB=${xdgDir}/tinytop/history.sqlite"`);
-
-    const bunCustom = await runTinytop(["systemd", "render", "--bun"], {
-      TINYTOP_HISTORY_DB: customDb,
-      HOST: "127.0.0.1",
-      PORT: "4311",
-      HISTORY_WRITER_HOST: "127.0.0.1",
-      HISTORY_WRITER_PORT: "4312",
-    });
-    expect(bunCustom.exitCode).toBe(0);
-    expect(bunCustom.stdout).toContain(`Environment="TINYTOP_HISTORY_DB=${customDb}"`);
-    expect(bunCustom.stdout).toContain('Environment="HOST=127.0.0.1"');
-    expect(bunCustom.stdout).toContain('Environment="PORT=4311"');
-    expect(bunCustom.stdout).toContain('Environment="HISTORY_WRITER_HOST=127.0.0.1"');
-    expect(bunCustom.stdout).toContain('Environment="HISTORY_WRITER_PORT=4312"');
   });
 
   test("systemd render rejects newline characters in propagated environment values", async () => {

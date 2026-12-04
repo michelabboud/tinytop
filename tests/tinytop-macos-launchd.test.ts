@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, runCommandSync, test } from "./harness.ts";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,16 +19,9 @@ afterEach(() => {
 });
 
 function runTinyTop(args: string[], env: Record<string, string> = {}) {
-  const result = Bun.spawnSync(["bash", "./tinytop", "--plain", ...args], {
+  return runCommandSync("bash", ["./tinytop", "--plain", ...args], {
     env: { ...process.env, ...env },
-    stdout: "pipe",
-    stderr: "pipe",
   });
-  return {
-    exitCode: result.exitCode,
-    stdout: result.stdout.toString("utf8"),
-    stderr: result.stderr.toString("utf8"),
-  };
 }
 
 describe("macOS launchd LaunchAgent commands (Track 4C, ADR 0043)", () => {

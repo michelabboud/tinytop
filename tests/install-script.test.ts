@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, runCommandAsync, startFixtureServer, test } from "./harness.ts";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,18 +19,8 @@ afterEach(() => {
   }
 });
 
-async function runSh(args: string[], env: Record<string, string> = {}) {
-  const proc = Bun.spawn(["sh", ...args], {
-    env: { ...process.env, ...env },
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
-  return { exitCode, stdout, stderr };
+function runSh(args: string[], env: Record<string, string> = {}) {
+  return runCommandAsync("sh", args, { env: { ...process.env, ...env } });
 }
 
 function sha256Hex(payload: string): string {
@@ -52,18 +42,10 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
   test("downloads, verifies SHA-256, installs binary, and writes Linux systemd unit with --service --no-start", async () => {
     const payload = "#!/bin/sh\necho tinytop-linux-ok\n";
     const digest = sha256Hex(payload);
-    const server = Bun.serve({
-      port: 0,
-      fetch(req) {
-        const path = new URL(req.url).pathname;
-        if (path === "/tinytop-agent-linux-x86_64") {
-          return new Response(payload);
-        }
-        if (path === "/tinytop-agent-linux-x86_64.sha256") {
-          return new Response(`${digest}  tinytop-agent-linux-x86_64\n`);
-        }
-        return new Response("not found", { status: 404 });
-      },
+    const server = await startFixtureServer((path) => {
+      if (path === "/tinytop-agent-linux-x86_64") return { body: payload };
+      if (path === "/tinytop-agent-linux-x86_64.sha256") return { body: `${digest}  tinytop-agent-linux-x86_64\n` };
+      return null;
     });
 
     try {
@@ -89,7 +71,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
       expect(unit).toContain(`ExecStart=${binPath} serve --host 127.0.0.1 --port 4281`);
       expect(unit).toContain("TINYTOP_HISTORY_DB=");
     } finally {
-      server.stop(true);
+      await server.close();
     }
   });
 
@@ -99,16 +81,12 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
     const x86Payload = "#!/bin/sh\necho tinytop-macos-x86_64\n";
     const x86Digest = sha256Hex(x86Payload);
 
-    const server = Bun.serve({
-      port: 0,
-      fetch(req) {
-        const path = new URL(req.url).pathname;
-        if (path === "/tinytop-agent-macos-aarch64") return new Response(armPayload);
-        if (path === "/tinytop-agent-macos-aarch64.sha256") return new Response(`${armDigest}  tinytop-agent-macos-aarch64\n`);
-        if (path === "/tinytop-agent-macos-x86_64") return new Response(x86Payload);
-        if (path === "/tinytop-agent-macos-x86_64.sha256") return new Response(`${x86Digest}  tinytop-agent-macos-x86_64\n`);
-        return new Response("not found", { status: 404 });
-      },
+    const server = await startFixtureServer((path) => {
+      if (path === "/tinytop-agent-macos-aarch64") return { body: armPayload };
+      if (path === "/tinytop-agent-macos-aarch64.sha256") return { body: `${armDigest}  tinytop-agent-macos-aarch64\n` };
+      if (path === "/tinytop-agent-macos-x86_64") return { body: x86Payload };
+      if (path === "/tinytop-agent-macos-x86_64.sha256") return { body: `${x86Digest}  tinytop-agent-macos-x86_64\n` };
+      return null;
     });
 
     try {
@@ -138,23 +116,17 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
       expect(resX86.exitCode).toBe(0);
       expect(readFileSync(join(homeX86, ".local/bin/tinytop-agent"), "utf8")).toBe(x86Payload);
     } finally {
-      server.stop(true);
+      await server.close();
     }
   });
 
   test("refuses to install when SHA-256 checksum mismatches or sidecar is missing", async () => {
     const payload = "#!/bin/sh\necho tampered\n";
-    const server = Bun.serve({
-      port: 0,
-      fetch(req) {
-        const path = new URL(req.url).pathname;
-        if (path === "/bad/tinytop-agent-linux-x86_64") return new Response(payload);
-        if (path === "/bad/tinytop-agent-linux-x86_64.sha256") {
-          return new Response(`${"0".repeat(64)}  tinytop-agent-linux-x86_64\n`);
-        }
-        if (path === "/missing/tinytop-agent-linux-x86_64") return new Response(payload);
-        return new Response("not found", { status: 404 });
-      },
+    const server = await startFixtureServer((path) => {
+      if (path === "/bad/tinytop-agent-linux-x86_64") return { body: payload };
+      if (path === "/bad/tinytop-agent-linux-x86_64.sha256") return { body: `${"0".repeat(64)}  tinytop-agent-linux-x86_64\n` };
+      if (path === "/missing/tinytop-agent-linux-x86_64") return { body: payload };
+      return null;
     });
 
     try {
@@ -179,7 +151,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
       expect(missing.exitCode).not.toBe(0);
       expect(existsSync(join(homeMissing, ".local/bin/tinytop-agent"))).toBe(false);
     } finally {
-      server.stop(true);
+      await server.close();
     }
   });
 
@@ -201,18 +173,13 @@ fi
 exit 0
 `;
     const digest = sha256Hex(mockAgent);
-    const server = Bun.serve({
-      port: 0,
-      fetch(req) {
-        const path = new URL(req.url).pathname;
-        if (path === "/tinytop-agent-linux-x86_64") return new Response(mockAgent);
-        if (path === "/tinytop-agent-linux-x86_64.sha256") return new Response(`${digest}  tinytop-agent-linux-x86_64\n`);
-        return new Response("not found", { status: 404 });
-      },
+    const server = await startFixtureServer((path) => {
+      if (path === "/tinytop-agent-linux-x86_64") return { body: mockAgent };
+      if (path === "/tinytop-agent-linux-x86_64.sha256") return { body: `${digest}  tinytop-agent-linux-x86_64\n` };
+      return null;
     });
 
     try {
-      // Default port busy -> auto-selects 4277 and writes it to systemd unit
       const homeAuto = makeTempDir("tinytop-install-autoport-");
       const autoRes = await runSh(["./install.sh", "--service", "--no-start"], {
         HOME: homeAuto,
@@ -226,7 +193,6 @@ exit 0
       const unit = readFileSync(join(homeAuto, ".config/systemd/user/tinytop.service"), "utf8");
       expect(unit).toContain("--port 4277");
 
-      // Explicit --port busy -> fails clearly with suggestion instead of silently overriding
       const homeExplicit = makeTempDir("tinytop-install-explicitport-");
       const explicitRes = await runSh(["./install.sh", "--port", "4274"], {
         HOME: homeExplicit,
@@ -238,7 +204,7 @@ exit 0
       expect(explicitRes.stderr).toContain("already in use");
       expect(explicitRes.stderr).toContain("4277");
     } finally {
-      server.stop(true);
+      await server.close();
     }
   });
 });
