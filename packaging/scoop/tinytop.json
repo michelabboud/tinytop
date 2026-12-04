@@ -5,7 +5,8 @@
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/michelabboud/tinytop/releases/download/v0.26.0/tinytop-agent-windows-x86_64.exe#/tinytop-agent.exe"
+      "url": "https://github.com/michelabboud/tinytop/releases/download/v0.26.0/tinytop-agent-windows-x86_64.exe#/tinytop-agent.exe",
+      "hash": "ab0d4d057b70d47cd2d6cb6a50278d0eaa5f13077d0f12bf394254e2eddfd928"
     }
   },
   "bin": "tinytop-agent.exe",
