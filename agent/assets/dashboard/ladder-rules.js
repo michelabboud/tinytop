@@ -1144,3 +1144,111 @@ export function partitionFilesystems(filesystems, showSystem = false) {
     totalCount: source.length,
   };
 }
+
+function formatSignedGrowthBytes(deltaBytes) {
+  const abs = Math.abs(deltaBytes);
+  if (!Number.isFinite(abs) || abs < 1024 * 1024) return "steady";
+  const sign = deltaBytes > 0 ? "+" : "-";
+  return `${sign}${formatCoverageBytes(abs)}`;
+}
+
+function formatCompactSpan(spanMs) {
+  const minutes = Math.round(spanMs / 60_000);
+  if (minutes < 60) return `${Math.max(1, minutes)}m`;
+  const hours = Math.round(spanMs / 3_600_000);
+  if (hours < 48) return `${hours}h`;
+  return `${Math.round(spanMs / DAY_MS)}d`;
+}
+
+export function buildFilesystemSparklineSeries(historyRows, mount, width = 96, height = 20) {
+  if (!Array.isArray(historyRows) || !mount) return null;
+  const points = historyRows
+    .filter(
+      (row) =>
+        row &&
+        row.mount === mount &&
+        Number.isFinite(Number(row.capturedAtMs)) &&
+        Number.isFinite(Number(row.usedBytes)),
+    )
+    .map((row) => ({
+      capturedAtMs: Number(row.capturedAtMs),
+      usedBytes: Number(row.usedBytes),
+      usedPercent: Number.isFinite(Number(row.usedPercent)) ? Number(row.usedPercent) : 0,
+    }))
+    .sort((left, right) => left.capturedAtMs - right.capturedAtMs);
+
+  if (points.length < 2) return null;
+
+  const first = points[0];
+  const last = points[points.length - 1];
+  const minTime = first.capturedAtMs;
+  const maxTime = last.capturedAtMs;
+  const spanMs = Math.max(0, maxTime - minTime);
+
+  let minUsed = first.usedBytes;
+  let maxUsed = first.usedBytes;
+  for (const point of points) {
+    if (point.usedBytes < minUsed) minUsed = point.usedBytes;
+    if (point.usedBytes > maxUsed) maxUsed = point.usedBytes;
+  }
+
+  const padX = 2;
+  const padY = 2;
+  const innerWidth = Math.max(1, width - padX * 2);
+  const innerHeight = Math.max(1, height - padY * 2);
+  const valueSpan = maxUsed - minUsed;
+
+  const polylinePoints = points
+    .map((point, index) => {
+      const ratioX = spanMs > 0 ? (point.capturedAtMs - minTime) / spanMs : index / (points.length - 1);
+      const ratioY = valueSpan > 0 ? (point.usedBytes - minUsed) / valueSpan : 0.5;
+      const x = (padX + ratioX * innerWidth).toFixed(1);
+      const y = (padY + (1 - ratioY) * innerHeight).toFixed(1);
+      return `${x},${y}`;
+    })
+    .join(" ");
+
+  const deltaBytes = last.usedBytes - first.usedBytes;
+  const growthText = formatSignedGrowthBytes(deltaBytes);
+  const label = growthText === "steady" ? "steady" : `${growthText} (${formatCompactSpan(spanMs)})`;
+  const direction = Math.abs(deltaBytes) < 1024 * 1024 ? "steady" : deltaBytes > 0 ? "growing" : "shrinking";
+
+  return {
+    points: polylinePoints,
+    deltaBytes,
+    spanMs,
+    direction,
+    label,
+    sampleCount: points.length,
+  };
+}
+
+function formatDurationMs(value) {
+  if (value === null || value === undefined) return "—";
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric < 0) return "—";
+  if (numeric >= 1_000) {
+    const seconds = numeric / 1_000;
+    return seconds >= 10 ? `${Math.round(seconds)} s` : `${seconds.toFixed(1)} s`;
+  }
+  return `${Math.round(numeric)} ms`;
+}
+
+export function describeSamplerHealth(sampler) {
+  if (!sampler || typeof sampler !== "object") {
+    return {
+      available: false,
+      tickText: "—",
+      maintenanceText: "—",
+      lagText: "—",
+      pollText: "—",
+    };
+  }
+  return {
+    available: true,
+    tickText: formatDurationMs(sampler.lastTickDurationMs),
+    maintenanceText: formatDurationMs(sampler.lastMaintenanceDurationMs),
+    lagText: formatDurationMs(sampler.lagMs),
+    pollText: formatDurationMs(sampler.pollIntervalMs),
+  };
+}

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.1 - 2026-12-04
+
+Track 2, Phase 2B of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): per-volume disk-growth sparklines in the Filesystems panel and live Sampler health readout in Settings → Info → Coverage.
+
+- **Per-volume disk-growth sparklines.** Added `buildFilesystemSparklineSeries` in `agent/assets/dashboard/ladder-rules.js` and periodic `/api/history/filesystems` polling (60 s throttle, 24 h window) in `app.js` to render a compact inline SVG sparkline and signed growth readout (`+2 GiB (6h)`, `-3 GiB (6h)`, or `steady`) on each mounted filesystem with ≥ 2 stored samples.
+- **Sampler health readout in Settings → Info → Coverage.** Added `describeSamplerHealth` and a read-only **Sampler health** block (`#info-sampler-health-group`, wired `?` help text) showing live `Last tick`, `Last maintenance`, `Lag`, and `Poll interval` reported by `/api/snapshot` (`sampler`).
+- **Tests.** Extended `tests/dashboard-filesystems.test.ts` with unit tests for growing/shrinking/steady sparkline series, sampler health formatting, and Settings → Info markup hooks (preserving ADR 0034/0035 invariants).
+
 ## 0.19.0 - 2026-12-04
 
 Track 2, Phase 2A of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): collapse WSL, Docker, and read-only system internal mounts by default in the Filesystems panel.

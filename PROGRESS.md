@@ -2,10 +2,13 @@
 
 ## Current Version
 
-- Version: `0.19.0`
+- Version: `0.19.1`
 - Date: 2026-12-04
 - Status: **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, approved 2026-12-04)
-  **IN PROGRESS — Track 1 (`0.18.0`–`0.18.3`) deployed live; Track 2 Phase 2A (`0.19.0`) complete.**
+  **IN PROGRESS — Track 1 (`0.18.0`–`0.18.3`) deployed live; Track 2 Phases 2A–2B (`0.19.0`–`0.19.1`) complete.**
+  **0.19.1** (Track 2B) added per-volume disk-growth SVG sparklines in the Filesystems panel (from schema v7
+  `/api/history/filesystems`) and a live read-only **Sampler health** readout (`Last tick`, `Last maintenance`, `Lag`,
+  `Poll interval`) in **Settings → Info → Coverage**.
   **0.19.0** (Track 2A) collapsed WSL/Docker/read-only system mounts by default behind `Show system mounts (N)` in the
   Filesystems panel (`ladder-rules.js`, `app.js`, `index.html`, `tests/dashboard-filesystems.test.ts`).
   **0.18.3 live deploy (2026-12-04):** installed release binary `0.18.3` to `tinytop.service` (backed up `0.17.0` to

@@ -6,10 +6,12 @@ import {
   advancedDocumentApplyAllowed,
   brokenSettingsControls,
   availableSettingsTabs,
+  buildFilesystemSparklineSeries,
   describeDiskCoverage,
   describeFilesystemFreshness,
   describeImportPlan,
   describeOtelCoverage,
+  describeSamplerHealth,
   disabledMetricsFromSelection,
   evaluateSampleStaleness,
   exportFilenameFrom,
@@ -300,6 +302,10 @@ const state = {
   processView: DEFAULT_PROCESS_VIEW,
   processDensity: "comfortable",
   filesystemShowSystem: false,
+  filesystemHistory: [],
+  filesystemHistoryFetchedAtMs: 0,
+  filesystemHistoryInFlight: false,
+  samplerHealth: null,
   timelineDragging: false,
   lastSnapshot: null,
   lastSnapshotAtMs: null,
@@ -402,6 +408,10 @@ const elements = {
   historyLadderCoverage: document.querySelector("#history-ladder-coverage"),
   historyDiskPressure: document.querySelector("#history-disk-pressure"),
   infoDiskCheck: document.querySelector("#info-disk-check"),
+  infoSamplerTick: document.querySelector("#info-sampler-tick"),
+  infoSamplerMaintenance: document.querySelector("#info-sampler-maintenance"),
+  infoSamplerLag: document.querySelector("#info-sampler-lag"),
+  infoSamplerPoll: document.querySelector("#info-sampler-poll"),
   infoTiersUnavailable: document.querySelector("#info-tiers-unavailable"),
   infoServicesUnavailable: document.querySelector("#info-services-unavailable"),
   infoEventsEmpty: document.querySelector("#info-events-empty"),
@@ -2172,6 +2182,25 @@ function renderFilesystems(filesystems) {
       const meta = document.createElement("span");
       meta.textContent = `${fs.filesystem} - ${fs.type} - ${formatBytes(fs.usedBytes)} / ${formatBytes(fs.sizeBytes)}`;
       name.append(mount, meta);
+
+      const sparkline = buildFilesystemSparklineSeries(state.filesystemHistory, fs.mount);
+      if (sparkline) {
+        const trend = document.createElement("div");
+        trend.className = "fs-trend";
+        trend.dataset.direction = sparkline.direction;
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("class", "fs-sparkline");
+        svg.setAttribute("viewBox", "0 0 96 20");
+        svg.setAttribute("aria-hidden", "true");
+        const line = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+        line.setAttribute("points", sparkline.points);
+        svg.append(line);
+        const delta = document.createElement("span");
+        delta.className = "fs-trend-delta";
+        delta.textContent = sparkline.label;
+        trend.append(svg, delta);
+        name.append(trend);
+      }
 
       const bars = document.createElement("div");
       bars.className = "bar-group";
@@ -3975,6 +4004,41 @@ async function importSettingsFile(file) {
   }
 }
 
+function renderSamplerHealth(sampler) {
+  const health = describeSamplerHealth(sampler);
+  setText(elements.infoSamplerTick, health.tickText);
+  setText(elements.infoSamplerMaintenance, health.maintenanceText);
+  setText(elements.infoSamplerLag, health.lagText);
+  setText(elements.infoSamplerPoll, health.pollText);
+}
+
+async function fetchFilesystemHistory({ force = false } = {}) {
+  if (state.filesystemHistoryInFlight) return;
+  const now = Date.now();
+  if (!force && now - state.filesystemHistoryFetchedAtMs < 60_000) return;
+  state.filesystemHistoryInFlight = true;
+  try {
+    const sinceMs = now - 24 * 60 * 60 * 1_000;
+    const response = await fetch(
+      apiPath(`/api/history/filesystems?sinceMs=${sinceMs}&limit=500`),
+      { cache: "no-store" },
+    );
+    if (!response.ok) return;
+    const payload = await response.json();
+    if (Array.isArray(payload?.filesystems)) {
+      state.filesystemHistory = payload.filesystems;
+      state.filesystemHistoryFetchedAtMs = Date.now();
+      if (state.lastSnapshot?.filesystems) {
+        renderFilesystems(state.lastSnapshot.filesystems);
+      }
+    }
+  } catch {
+    // Legacy Bun and older daemons omit /api/history/filesystems; sparklines stay hidden.
+  } finally {
+    state.filesystemHistoryInFlight = false;
+  }
+}
+
 function renderStalenessBanner(snapshot) {
   const verdict = evaluateSampleStaleness(snapshot, state.pollMs, Date.now());
   if (elements.stalenessBanner) {
@@ -3993,11 +4057,16 @@ async function fetchSnapshot() {
     const snapshot = await response.json();
     state.lastSnapshot = snapshot;
     state.lastSnapshotAtMs = Date.now();
+    if (snapshot?.sampler) {
+      state.samplerHealth = snapshot.sampler;
+    }
     setHidden(elements.statusMessage, true);
     renderSnapshot(snapshot);
     renderOperatorStatus(snapshot);
+    renderSamplerHealth(state.samplerHealth);
     const staleness = renderStalenessBanner(snapshot);
     void fetchHistoryCoverage();
+    void fetchFilesystemHistory();
     setLiveStatus(staleness.stale ? "stale" : "live", staleness.stale ? "Stale" : "Live");
   } catch (error) {
     setHidden(elements.statusMessage, false);

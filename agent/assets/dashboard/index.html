@@ -871,6 +871,16 @@
                   </div>
                   <div class="history-archive-status" id="info-disk-check" hidden></div>
                 </fieldset>
+                <fieldset class="settings-group info-group" id="info-sampler-health-group">
+                  <legend class="settings-legend">Sampler health<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-info-sampler" aria-label="About sampler health">?</button></legend>
+                  <p class="settings-help-text" id="help-info-sampler" hidden>Live timing reported by the Rust daemon sampler. Lag stays at 0 ms while each collection tick finishes inside the poll interval; background maintenance runs off the sampler tick with a bounded budget.</p>
+                  <div class="history-coverage" id="info-sampler-health">
+                    <span>Last tick <strong id="info-sampler-tick">—</strong></span>
+                    <span>Last maintenance <strong id="info-sampler-maintenance">—</strong></span>
+                    <span>Lag <strong id="info-sampler-lag">—</strong></span>
+                    <span>Poll interval <strong id="info-sampler-poll">—</strong></span>
+                  </div>
+                </fieldset>
               </div>
 
               <div class="settings-subtab-panel" id="settings-subpanel-info-tiers" role="tabpanel" aria-labelledby="settings-subtab-info-tiers" data-settings-subpanel="tiers" data-subtab-parent="info" hidden>

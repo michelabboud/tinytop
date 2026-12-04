@@ -2517,6 +2517,42 @@ h1 {
   min-width: 0;
 }
 
+.fs-trend {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-top: 0.3rem;
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+.fs-sparkline {
+  width: 96px;
+  height: 20px;
+  overflow: visible;
+  flex: none;
+}
+
+.fs-sparkline polyline {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.fs-trend[data-direction="growing"] .fs-sparkline polyline {
+  stroke: var(--amber);
+}
+
+.fs-trend[data-direction="shrinking"] .fs-sparkline polyline {
+  stroke: var(--green, var(--accent));
+}
+
+.fs-trend-delta {
+  white-space: nowrap;
+}
+
 .fs-name strong {
   display: block;
   overflow: hidden;
