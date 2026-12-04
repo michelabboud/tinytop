@@ -6,7 +6,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh -s -- --service
 #
 # Options (pass via `sh -s -- <options>` or environment variables):
-#   --version <ver>     Install a specific release (e.g. v0.26.1 or 0.26.1). Default: latest
+#   --version <ver>     Install a specific release (e.g. v0.27.0 or 0.27.0). Default: latest
 #   --dir <path>        Binary install directory. Default: $HOME/.local/bin (or TINYTOP_INSTALL_DIR)
 #   --service           Also install & start a user-level background service (systemd on Linux, launchd on macOS)
 #   --no-start          With --service, write the service definition without starting it
@@ -65,7 +65,7 @@ Usage:
   curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh -s -- --service
 
 Options:
-  --version <ver>   Install a specific release (e.g. v0.26.1 or 0.26.1; default: latest)
+  --version <ver>   Install a specific release (e.g. v0.27.0 or 0.27.0; default: latest)
   --dir <path>      Install directory (default: ~/.local/bin)
   --service         Install and start user background service (systemd on Linux, launchd on macOS)
   --no-start        With --service, write service config without starting it

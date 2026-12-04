@@ -104,6 +104,22 @@ curl -fsS http://127.0.0.1:4274/mcp \
 
 ---
 
+## AI Harness Skill (`SKILL.md` for Claude Code, Codex & Antigravity)
+
+TinyTop ships a ready-to-install Agent Skill at [`skills/tinytop/SKILL.md`](../../skills/tinytop/SKILL.md) that teaches AI coding assistants when and how to use TinyTop's MCP tools, HTTP JSON API, or CLI fallback (`tinytop-agent collect --json`) for workstation diagnostics.
+
+Install globally with one command:
+
+```sh
+# Codex / Antigravity / Open Agent Skills (~/.agents/skills)
+mkdir -p ~/.agents/skills/tinytop && curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/skills/tinytop/SKILL.md -o ~/.agents/skills/tinytop/SKILL.md
+
+# Claude Code (~/.claude/skills)
+mkdir -p ~/.claude/skills/tinytop && curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/skills/tinytop/SKILL.md -o ~/.claude/skills/tinytop/SKILL.md
+```
+
+---
+
 ## Security Boundaries
 
 - **Loopback only by default:** `/mcp` listens only on `127.0.0.1` / `::1` unless `--allow-remote` is explicitly enabled.

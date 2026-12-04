@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.27.0 - 2026-12-05
+
+Native **Model Context Protocol (MCP `2026-07-28`)** support, standalone POSIX `install.sh`, smart port-conflict resolution, and redesigned cross-platform documentation.
+
+- **MCP `2026-07-28` server (`agent/crates/tinytop-agent/src/mcp.rs`, `docs/guides/MCP.md`).** Built-in read-only MCP server with zero new dependencies, implementing the stateless `2026-07-28` core (per-request `_meta["io.modelcontextprotocol/protocolVersion"]`, `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name` routing headers, `ETag` + `If-None-Match` (`304`) caching on list responses, loopback-only `Origin` DNS-rebinding protection, and `structuredContent` outputs) with backwards-compatible `initialize` negotiation for `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`.
+  - **Streamable HTTP:** `POST /mcp` (plus `GET /mcp` → `405` and `DELETE /mcp` → `204`) built directly into `tinytop-agent serve` and advertised in `/api/version` `capabilities`.
+  - **Stdio CLI:** `tinytop-agent mcp` forwards to a live local daemon over Streamable HTTP when reachable, or falls back transparently to a standalone local collector + SQLite reader.
+  - **Read-only surface:** 7 tools (`get_system_snapshot`, `get_top_processes`, `get_filesystems`, `get_gpu_status`, `get_history_points`, `get_history_markers`, `get_health`), 3 JSON resources (`tinytop://snapshot`, `tinytop://health`, `tinytop://settings`), and 2 diagnostic prompts (`diagnose_performance`, `check_disk_health`).
+- **Smart port-conflict checking & auto-port selection (`port check`, `--auto-port`).** Added `tinytop-agent port check [--host] [--port] [--pick-free] [--json]` distinguishing `available`, `tinytop` (preserves port `4274` on in-place upgrades), and `in_use` (suggests a free port in `4277..4324`, skipping Windows `4275` and legacy `4276`). `tinytop-agent serve` now binds before opening SQLite, failing cleanly with actionable `--port` / `--auto-port` guidance or auto-binding a free port when `--auto-port` (`TINYTOP_AUTO_PORT=1`) is set.
+- **Standalone POSIX one-line installer (`install.sh`).** Works on Linux (`x86_64`), WSL2, and macOS (`aarch64` & `x86_64`) via `curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh` (and `sh -s -- --service` for `systemd --user` / `launchd`), with mandatory SHA-256 verification, macOS quarantine clearing, and automatic port-conflict resolution.
+- **Agent Skill for AI harnesses (`skills/tinytop/SKILL.md`).** Added a cross-harness `SKILL.md` teaching Claude Code, Codex, Antigravity, and other CLI agents to use TinyTop's MCP `2026-07-28` tools, local HTTP API, or standalone `collect --json` for workstation diagnostics.
+- **Documentation & QA.** Redesigned `README.md` with a refreshed hero banner and cross-platform install section up front, added `tests/install-script.test.ts`, and expanded `scripts/ci-runtime-qa.py` and `.github/workflows/build-binaries.yml` to test MCP `2026-07-28`, `port check`, and `install.sh` natively across all four CI runners.
+
 ## 0.26.1 - 2026-12-04
 
 Security & correctness hardening closing the last four remaining Rust High review findings (`F-H1`, `E-HIGH`, `C-HIGH bind`, `C-HIGH embed`).

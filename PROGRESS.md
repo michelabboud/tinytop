@@ -2,10 +2,11 @@
 
 ## Current Version
 
-- Version: `0.26.1`
-- Date: 2026-12-04
-- Status: **All review High defects closed (`0.26.1`); Tracks 1–4 complete & `v0.26.0` released on GitHub.**
-  **0.26.1** closed the final four Rust High findings from `2026-11-09-full-review-findings.md`:
+- Version: `0.27.0`
+- Date: 2026-12-05
+- Status: **MCP `2026-07-28` server, smart port-conflict resolution, standalone `install.sh`, and redesigned README shipped (`0.27.0`).**
+  **0.27.0** added the built-in read-only MCP `2026-07-28` server (Streamable HTTP `/mcp` + `tinytop-agent mcp` stdio, 7 tools, 3 resources, 2 prompts), `tinytop-agent port check` + `serve --auto-port` + `install.sh` automatic port-conflict resolution, standalone POSIX `install.sh` for Linux/WSL/macOS, and a redesigned `README.md` + hero banner.
+  **0.26.1** closed the final four Rust High findings from `2026-11-09-full-review-findings.md` (and fixed 3 Windows PowerShell bugs + macOS Bash 3.2 XML escaping caught by our new 4-platform CI QA, released as `v0.26.1`):
   `F-H1` (`.sha256` sidecar verification in `tinytop` & `tinytop.ps1`), `E-HIGH` (ADR 0034 `isConnected` guard on
   Advanced JSON editor), `C-HIGH bind` (`localhost`/IPv6 bind support + loopback-only guard unless `--allow-remote`
   or `TINYTOP_ALLOW_REMOTE=1`), and `C-HIGH embed` (`build.rs` `rerun-if-changed` + `dashboardAssetsSha256` in

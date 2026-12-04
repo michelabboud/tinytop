@@ -50,7 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.s
 
 Then open **http://127.0.0.1:4274** in your browser.
 
-*(Pin a specific release with `sh -s -- --version v0.26.1` or inspect the script directly at [install.sh](install.sh).)*
+*(Pin a specific release with `sh -s -- --version v0.27.0` or inspect the script directly at [install.sh](install.sh).)*
 
 ### Linux & WSL2 (From Repository)
 
@@ -190,7 +190,19 @@ TinyTop ships a built-in, read-only **Model Context Protocol (MCP)** server impl
 }
 ```
 
-Exposes 7 read-only tools (`get_system_snapshot`, `get_top_processes`, `get_filesystems`, `get_gpu_status`, `get_history_points`, `get_history_markers`, `get_health`), 3 JSON resources (`tinytop://snapshot`, `tinytop://health`, `tinytop://settings`), and 2 diagnostic prompts. See [docs/guides/MCP.md](docs/guides/MCP.md).
+Exposes 7 read-only tools (`get_system_snapshot`, `get_top_processes`, `get_filesystems`, `get_gpu_status`, `get_history_points`, `get_history_markers`, `get_health`), 3 JSON resources (`tinytop://snapshot`, `tinytop://health`, `tinytop://settings`), and 2 diagnostic prompts.
+
+**Install the Agent Skill (`SKILL.md`)** so Claude Code, Codex, or Antigravity automatically know how to query TinyTop via MCP, HTTP API, or CLI:
+
+```sh
+# Codex / Antigravity (~/.agents/skills)
+mkdir -p ~/.agents/skills/tinytop && curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/skills/tinytop/SKILL.md -o ~/.agents/skills/tinytop/SKILL.md
+
+# Claude Code (~/.claude/skills)
+mkdir -p ~/.claude/skills/tinytop && curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/skills/tinytop/SKILL.md -o ~/.claude/skills/tinytop/SKILL.md
+```
+
+See [docs/guides/MCP.md](docs/guides/MCP.md) and [skills/tinytop/SKILL.md](skills/tinytop/SKILL.md).
 
 ---
 
@@ -302,6 +314,7 @@ Disabled by default (`otel.enabled = false`). Pushes `METRIC_REGISTRY` gauges (i
 | [docs/guides/WINDOWS.md](docs/guides/WINDOWS.md) | Windows `tinytop.cmd` / `tinytop.ps1`, per-user Scheduled Tasks, Scoop, and WSL side-by-side |
 | [docs/guides/API.md](docs/guides/API.md) | HTTP endpoints (`/api/version`, `/api/snapshot`, `/api/history/*`, `/api/settings`) |
 | [docs/guides/MCP.md](docs/guides/MCP.md) | Model Context Protocol (`2026-07-28`) Streamable HTTP `/mcp` & stdio server guide |
+| [skills/tinytop/SKILL.md](skills/tinytop/SKILL.md) | Agent Skill teaching Claude Code, Codex & AI harnesses how to query TinyTop |
 | [docs/guides/OPERATIONS.md](docs/guides/OPERATIONS.md) | Diagnostics, SQLite maintenance, backups, and troubleshooting |
 | [docs/INTEGRATION.md](docs/INTEGRATION.md) | Embedding `/embed` in host dashboards and reverse-proxy setups |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Process model, module layout, and safety boundaries |
