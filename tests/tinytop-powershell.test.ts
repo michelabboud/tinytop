@@ -91,6 +91,15 @@ describe("Windows PowerShell command center", () => {
     expect(script).toContain("Move-Item -LiteralPath $tempPath -Destination $destination -Force");
   });
 
+  test("does not contain unescaped PowerShell $var: drive-syntax parser traps", () => {
+    const script = readPowerShellScript();
+    const matches = [...script.matchAll(/\$([A-Za-z0-9_]+):/g)].map((m) => m[1]!.toLowerCase());
+    const allowedScopes = new Set(["env", "global", "script", "local", "private", "using"]);
+    const bad = matches.filter((name) => !allowedScopes.has(name));
+
+    expect(bad).toEqual([]);
+  });
+
   test("does not mention systemd as the Windows service mechanism", () => {
     const script = readPowerShellScript();
 

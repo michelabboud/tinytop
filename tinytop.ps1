@@ -316,7 +316,7 @@ function Show-TinyTopLoopbackNeighbor {
   $url = "http://$DefaultHost`:$WslDashboardPort/api/version"
   try {
     $version = Invoke-RestMethod -Uri $url -TimeoutSec 1
-    Write-Warning "Detected another TinyTop daemon on $url: $($version.runtime) $($version.component) v$($version.version). Windows defaults to http://$DefaultHost`:$DefaultPort to avoid colliding with the WSL/Linux dashboard."
+    Write-Warning "Detected another TinyTop daemon on ${url}: $($version.runtime) $($version.component) v$($version.version). Windows defaults to http://$DefaultHost`:$DefaultPort to avoid colliding with the WSL/Linux dashboard."
   } catch {
     return
   }
