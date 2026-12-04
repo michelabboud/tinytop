@@ -179,13 +179,17 @@ jobs:
           }
 
           .\tinytop.cmd service install
+          if ($LASTEXITCODE -ne 0) { throw "tinytop.cmd service install failed with exit code $LASTEXITCODE" }
           try {
             $statusOut = (.\tinytop.cmd service status | Out-String)
+            if ($LASTEXITCODE -ne 0) { throw "tinytop.cmd service status failed with exit code $LASTEXITCODE" }
             if ($statusOut -notmatch "TinyTop") { throw "Scheduled Task TinyTop not reported in status: $statusOut" }
           } finally {
             .\tinytop.cmd service uninstall
+            if ($LASTEXITCODE -ne 0) { throw "tinytop.cmd service uninstall failed with exit code $LASTEXITCODE" }
           }
           $afterOut = (.\tinytop.cmd service status | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw "tinytop.cmd service status (post-uninstall) failed with exit code $LASTEXITCODE" }
           if ($afterOut -notmatch "not installed") { throw "Scheduled Task still present after uninstall: $afterOut" }
 
       - name: macOS setup and launchd QA (plutil lint, install/uninstall, SHA-256 install)

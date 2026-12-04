@@ -71,7 +71,10 @@ describe("Windows PowerShell command center", () => {
   test("keeps service subcommands as an array under strict mode", () => {
     const script = readPowerShellScript();
 
-    expect(script).toContain("$Rest = if ($args.Count -gt 1) { @($args[1..($args.Count - 1)]) } else { @() }");
+    expect(script).toContain(
+      "[string[]]$Rest = if (@($args).Count -gt 1) { @($args[1..(@($args).Count - 1)]) } else { @() }",
+    );
+    expect(script).toContain("if (@($Rest).Count -gt 0)");
   });
 
   test("ships an execution-policy-safe cmd wrapper", () => {

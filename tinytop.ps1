@@ -339,7 +339,7 @@ function Show-TinyTopLogs {
   $logPath = Get-TinyTopLogPath
   $errorLogPath = Get-TinyTopErrorLogPath
   $paths = @(@($logPath, $errorLogPath) | Where-Object { Test-Path $_ })
-  if ($paths.Count -eq 0) {
+  if (@($paths).Count -eq 0) {
     Write-Host "No TinyTop logs found at $logPath or $errorLogPath"
     return
   }
@@ -439,10 +439,10 @@ function Invoke-TinyTopService {
 function Invoke-TinyTopRust {
   param([string[]]$Rest)
 
-  $sub = if ($Rest.Count -gt 0) { $Rest[0] } else { "help" }
+  $sub = if (@($Rest).Count -gt 0) { $Rest[0] } else { "help" }
   switch ($sub) {
     "install-binary" {
-      $installUrl = if ($Rest.Count -gt 1) { $Rest[1] } else { "" }
+      $installUrl = if (@($Rest).Count -gt 1) { $Rest[1] } else { "" }
       Install-TinyTopRustBinary -Url $installUrl
     }
     "build" {
@@ -454,8 +454,8 @@ function Invoke-TinyTopRust {
   }
 }
 
-$Command = if ($args.Count -gt 0) { $args[0] } else { "help" }
-$Rest = if ($args.Count -gt 1) { @($args[1..($args.Count - 1)]) } else { @() }
+$Command = if (@($args).Count -gt 0) { $args[0] } else { "help" }
+[string[]]$Rest = if (@($args).Count -gt 1) { @($args[1..(@($args).Count - 1)]) } else { @() }
 
 switch ($Command) {
   "help" { Write-TinyTopHelp }
@@ -471,11 +471,11 @@ switch ($Command) {
   "restart" { Restart-TinyTop }
   "logs" { Show-TinyTopLogs }
   "service" {
-    $serviceAction = if ($Rest.Count -gt 0) { $Rest[0] } else { "status" }
+    $serviceAction = if (@($Rest).Count -gt 0) { $Rest[0] } else { "status" }
     Invoke-TinyTopService -Action $serviceAction
   }
   "task" {
-    $serviceAction = if ($Rest.Count -gt 0) { $Rest[0] } else { "status" }
+    $serviceAction = if (@($Rest).Count -gt 0) { $Rest[0] } else { "status" }
     Invoke-TinyTopService -Action $serviceAction
   }
   default { throw "Unknown command: $Command" }
