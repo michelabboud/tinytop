@@ -66,7 +66,9 @@ async fn table_info(pool: &SqlitePool, table: &str) -> Vec<TableInfoRow> {
         "metric_samples" => "PRAGMA table_info(metric_samples)",
         "host_identity" => "PRAGMA table_info(host_identity)",
         "fs_mount_events" => "PRAGMA table_info(fs_mount_events)",
-        "fs_samples" => "PRAGMA table_info(fs_samples)",
+        "fs_volumes" => "PRAGMA table_info(fs_volumes)",
+        "fs_mounts" => "PRAGMA table_info(fs_mounts)",
+        "fs_volume_samples" => "PRAGMA table_info(fs_volume_samples)",
         "process_samples" => "PRAGMA table_info(process_samples)",
         "process_samples_fast" => "PRAGMA table_info(process_samples_fast)",
         "process_commands" => "PRAGMA table_info(process_commands)",
@@ -93,7 +95,9 @@ async fn table_info(pool: &SqlitePool, table: &str) -> Vec<TableInfoRow> {
 async fn index_names(pool: &SqlitePool, table: &str) -> Vec<String> {
     let sql = match table {
         "metric_samples" => "PRAGMA index_list(metric_samples)",
-        "fs_samples" => "PRAGMA index_list(fs_samples)",
+        "fs_volume_samples" => "PRAGMA index_list(fs_volume_samples)",
+        "fs_mounts" => "PRAGMA index_list(fs_mounts)",
+        "fs_mount_events" => "PRAGMA index_list(fs_mount_events)",
         other => panic!("unsupported index_list fixture table {other}"),
     };
     sqlx::query(sql)
@@ -146,7 +150,7 @@ async fn v2_fixture_with_json_rows_migrates_to_v4() {
         .expect("migrated store should close");
 
     let pool = fixture.raw_pool().await;
-    assert_eq!(user_version(&pool).await, 6);
+    assert_eq!(user_version(&pool).await, 7);
 
     let columns = sqlx::query("PRAGMA table_info(metric_samples)")
         .fetch_all(&pool)
@@ -343,7 +347,7 @@ async fn fresh_database_is_created_at_v4() {
         .expect("fresh store should close");
 
     let pool = fixture.raw_pool().await;
-    assert_eq!(user_version(&pool).await, 6);
+    assert_eq!(user_version(&pool).await, 7);
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM app_events WHERE marker_type = 'schemaMigrated'",
@@ -412,7 +416,9 @@ async fn migrated_v3_and_fresh_v4_schemas_are_identical() {
         "metric_samples",
         "host_identity",
         "fs_mount_events",
-        "fs_samples",
+        "fs_volumes",
+        "fs_mounts",
+        "fs_volume_samples",
         "process_samples",
         "process_samples_fast",
         "process_commands",
@@ -448,15 +454,18 @@ async fn migrated_v3_and_fresh_v4_schemas_are_identical() {
         ]
     );
 
-    let migrated_fs_indexes = index_names(&migrated_pool, "fs_samples").await;
-    let fresh_fs_indexes = index_names(&fresh_pool, "fs_samples").await;
+    let migrated_fs_indexes = index_names(&migrated_pool, "fs_volume_samples").await;
+    let fresh_fs_indexes = index_names(&fresh_pool, "fs_volume_samples").await;
     assert_eq!(
         migrated_fs_indexes, fresh_fs_indexes,
-        "fs_samples index names differ"
+        "fs_volume_samples index names differ"
     );
     assert_eq!(
         fresh_fs_indexes,
-        ["idx_fs_samples_mount_time", "sqlite_autoindex_fs_samples_1"]
+        [
+            "idx_fs_volume_samples_time",
+            "sqlite_autoindex_fs_volume_samples_1",
+        ]
     );
     migrated_pool.close().await;
     fresh_pool.close().await;
@@ -536,7 +545,7 @@ async fn v2_fixture_with_legacy_negative_inode_counts_migrates_and_counts() {
         .expect("migrated store should close");
 
     let pool = fixture.raw_pool().await;
-    assert_eq!(user_version(&pool).await, 6);
+    assert_eq!(user_version(&pool).await, 7);
     let identities = sqlx::query(
         "SELECT sample_id, identity_id FROM metric_samples WHERE sample_id IN (41, 42) ORDER BY sample_id",
     )
@@ -552,7 +561,7 @@ async fn v2_fixture_with_legacy_negative_inode_counts_migrates_and_counts() {
         );
     }
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fs_samples")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fs_volume_samples")
             .fetch_one(&pool)
             .await
             .expect("filesystem sample count should read"),
@@ -654,7 +663,7 @@ async fn real_v1_file_copy_migrates_to_v4() {
     let total_elapsed_ms = started.elapsed().as_millis();
 
     let pool = fixture.raw_pool().await;
-    assert_eq!(user_version(&pool).await, 6);
+    assert_eq!(user_version(&pool).await, 7);
     assert_eq!(
         sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
             .fetch_one(&pool)

@@ -958,6 +958,30 @@ export function validateRetentionLadder(ladder, previous, diskPressure) {
   return [];
 }
 
+export const DEFAULT_FS_CHANGE_THRESHOLD_MIB = 1_024;
+export const MAX_FS_CHANGE_THRESHOLD_MIB = 102_400;
+export const DEFAULT_FS_HEARTBEAT_MINUTES = 15;
+export const MIN_FS_HEARTBEAT_MINUTES = 1;
+export const MAX_FS_HEARTBEAT_MINUTES = 1_440;
+
+export function validateFilesystemSettings(filesystems) {
+  const thresholdBytes = filesystems?.sampleChangeThresholdBytes;
+  const maxBytes = MAX_FS_CHANGE_THRESHOLD_MIB * 1024 * 1024;
+  if (!Number.isInteger(thresholdBytes) || thresholdBytes < 0 || thresholdBytes > maxBytes) {
+    return [
+      `filesystems.sampleChangeThresholdBytes must be between 0 and ${maxBytes}; observed ${thresholdBytes}`,
+    ];
+  }
+  const heartbeatError = rangeError(
+    "filesystems.sampleHeartbeatMinutes",
+    filesystems?.sampleHeartbeatMinutes,
+    MIN_FS_HEARTBEAT_MINUTES,
+    MAX_FS_HEARTBEAT_MINUTES,
+  );
+  if (heartbeatError) return [heartbeatError];
+  return [];
+}
+
 /**
  * Whether a freshly polled live snapshot belongs in the CHARTED history series.
  *

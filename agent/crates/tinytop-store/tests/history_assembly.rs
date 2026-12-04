@@ -140,7 +140,7 @@ fn snapshot(stamp: Option<i64>) -> SystemSnapshot {
 
 async fn count(pool: &SqlitePool, table: &str) -> i64 {
     let sql = match table {
-        "fs_samples" => "SELECT COUNT(*) FROM fs_samples",
+        "fs_volume_samples" => "SELECT COUNT(*) FROM fs_volume_samples",
         "fs_mount_events" => "SELECT COUNT(*) FROM fs_mount_events",
         "host_identity" => "SELECT COUNT(*) FROM host_identity",
         other => panic!("unsupported fixture table {other}"),
@@ -204,32 +204,35 @@ async fn filesystem_rows_are_written_only_on_change_and_events_on_presence() {
     let store = SqliteHistoryStore::connect(&fixture.url)
         .await
         .expect("store");
+    let mut exact = store.get_settings().await.expect("default settings");
+    exact.filesystems.sample_change_threshold_bytes = 0;
+    store.put_settings(&exact).await.expect("exact threshold");
     let pool = fixture.raw_pool().await;
 
     let tick1 = snapshot(Some(1_000));
     store.insert_snapshot(1_500, &tick1).await.expect("tick 1");
-    assert_eq!(count(&pool, "fs_samples").await, 2);
+    assert_eq!(count(&pool, "fs_volume_samples").await, 2);
     assert_eq!(count(&pool, "fs_mount_events").await, 2);
 
     store.insert_snapshot(3_000, &tick1).await.expect("tick 2");
-    assert_eq!(count(&pool, "fs_samples").await, 2);
+    assert_eq!(count(&pool, "fs_volume_samples").await, 2);
     assert_eq!(count(&pool, "fs_mount_events").await, 2);
 
     let mut tick3 = snapshot(Some(4_000));
     tick3.filesystems[1] = filesystem("/data", 251);
     store.insert_snapshot(4_500, &tick3).await.expect("tick 3");
-    assert_eq!(count(&pool, "fs_samples").await, 3);
+    assert_eq!(count(&pool, "fs_volume_samples").await, 3);
     assert_eq!(count(&pool, "fs_mount_events").await, 2);
 
     let mut tick4 = snapshot(Some(5_500));
     tick4.filesystems.pop();
     store.insert_snapshot(6_000, &tick4).await.expect("tick 4");
-    assert_eq!(count(&pool, "fs_samples").await, 3);
+    assert_eq!(count(&pool, "fs_volume_samples").await, 3);
     assert_eq!(count(&pool, "fs_mount_events").await, 3);
 
     let tick5 = snapshot(Some(7_000));
     store.insert_snapshot(7_500, &tick5).await.expect("tick 5");
-    assert_eq!(count(&pool, "fs_samples").await, 4);
+    assert_eq!(count(&pool, "fs_volume_samples").await, 4);
     assert_eq!(count(&pool, "fs_mount_events").await, 4);
     let events: Vec<(i64, String, i64)> = sqlx::query(
         "SELECT captured_at_ms, mount, present FROM fs_mount_events ORDER BY captured_at_ms, mount",
@@ -282,6 +285,9 @@ async fn unstamped_snapshot_keys_filesystems_by_captured_at() {
     let store = SqliteHistoryStore::connect(&fixture.url)
         .await
         .expect("store");
+    let mut exact = store.get_settings().await.expect("default settings");
+    exact.filesystems.sample_change_threshold_bytes = 0;
+    store.put_settings(&exact).await.expect("exact threshold");
     let pool = fixture.raw_pool().await;
     let mut first = snapshot(None);
     first.filesystems.truncate(1);
@@ -290,14 +296,14 @@ async fn unstamped_snapshot_keys_filesystems_by_captured_at() {
         .insert_snapshot(2_000, &first)
         .await
         .expect("unchanged");
-    assert_eq!(count(&pool, "fs_samples").await, 1);
+    assert_eq!(count(&pool, "fs_volume_samples").await, 1);
     let mut changed = first;
     changed.filesystems[0].used_bytes += 1;
     store
         .insert_snapshot(3_000, &changed)
         .await
         .expect("changed");
-    assert_eq!(count(&pool, "fs_samples").await, 2);
+    assert_eq!(count(&pool, "fs_volume_samples").await, 2);
 }
 
 #[tokio::test]
@@ -365,7 +371,7 @@ async fn state_is_primed_at_connect() {
         .await
         .expect("same after reopen");
     assert_eq!(count(&pool, "host_identity").await, 1);
-    assert_eq!(count(&pool, "fs_samples").await, 2);
+    assert_eq!(count(&pool, "fs_volume_samples").await, 2);
     assert_eq!(count(&pool, "fs_mount_events").await, 2);
     let pending_after: i64 = sqlx::query_scalar(
         "SELECT CAST(value_json AS INTEGER) FROM history_state WHERE state_key = 'pendingDetailRows'",
@@ -473,11 +479,10 @@ async fn regressing_filesystem_key_cannot_reintroduce_a_mount_into_future_histor
     );
 
     let pool = fixture.raw_pool().await;
-    let data_rows: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM fs_samples WHERE mount = '/data'")
-            .fetch_one(&pool)
-            .await
-            .expect("data filesystem rows");
+    let data_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_mounts WHERE mount = '/data'")
+        .fetch_one(&pool)
+        .await
+        .expect("data filesystem rows");
     let data_events: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM fs_mount_events WHERE mount = '/data'")
             .fetch_one(&pool)
@@ -655,10 +660,12 @@ async fn prune_keeps_the_carry_forward_floor() {
     .expect("maintenance");
     let pool = fixture.raw_pool().await;
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fs_samples WHERE mount = '/'")
-            .fetch_one(&pool)
-            .await
-            .expect("root rows"),
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM fs_volume_samples s JOIN fs_mounts m ON m.volume_id = s.volume_id WHERE m.mount = '/'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("root rows"),
         1
     );
     assert_eq!(
@@ -669,11 +676,18 @@ async fn prune_keeps_the_carry_forward_floor() {
         1
     );
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fs_samples WHERE mount = '/data'")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fs_mounts WHERE mount = '/data'")
             .fetch_one(&pool)
             .await
-            .expect("data rows"),
+            .expect("data mounts"),
         0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fs_volume_samples")
+            .fetch_one(&pool)
+            .await
+            .expect("total remaining volume samples"),
+        1
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM fs_mount_events WHERE mount = '/data'",)

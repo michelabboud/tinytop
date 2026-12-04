@@ -52,6 +52,7 @@ import {
   moveSettingsTab,
   resolveSettingsTab,
   resolveTabInRow,
+  validateFilesystemSettings,
   validateOtelSettings,
   validateRetentionLadder,
   validateThermalSettings,
@@ -213,6 +214,8 @@ const DEFAULT_DAEMON_SETTINGS = {
   },
   filesystems: {
     includeContainerMounts: false,
+    sampleChangeThresholdBytes: 1_073_741_824,
+    sampleHeartbeatMinutes: 15,
   },
   targetDatabaseBytes: 128 * 1024 * 1024,
   topProcessCount: DEFAULT_TOP_PROCESS_COUNT,
@@ -488,6 +491,8 @@ const elements = {
   daemonL4KeepDays: document.querySelector("#daemon-l4-keep-days"),
   daemonL4Forever: document.querySelector("#daemon-l4-forever"),
   daemonDetailIntervalSec: document.querySelector("#daemon-detail-interval-sec"),
+  daemonFsChangeThresholdMib: document.querySelector("#daemon-fs-change-threshold-mib"),
+  daemonFsHeartbeatMinutes: document.querySelector("#daemon-fs-heartbeat-minutes"),
   daemonProcessFastKeepHours: document.querySelector("#daemon-process-fast-keep-hours"),
   daemonArchiveQueryable: document.querySelector("#daemon-archive-queryable"),
   daemonArchiveCold: document.querySelector("#daemon-archive-cold"),
@@ -716,6 +721,12 @@ function normalizeSettings(settings) {
     ...fallback.filesystems,
     ...(settings.filesystems && typeof settings.filesystems === "object" ? settings.filesystems : {}),
     includeContainerMounts: Boolean(settings.filesystems?.includeContainerMounts),
+    sampleChangeThresholdBytes: Number(
+      settings.filesystems?.sampleChangeThresholdBytes ?? fallback.filesystems.sampleChangeThresholdBytes,
+    ),
+    sampleHeartbeatMinutes: Number(
+      settings.filesystems?.sampleHeartbeatMinutes ?? fallback.filesystems.sampleHeartbeatMinutes,
+    ),
   };
 
   return {
@@ -757,6 +768,8 @@ function settingsFormControls() {
     elements.daemonL4KeepDays,
     elements.daemonL4Forever,
     elements.daemonDetailIntervalSec,
+    elements.daemonFsChangeThresholdMib,
+    elements.daemonFsHeartbeatMinutes,
     elements.daemonProcessFastKeepHours,
     elements.daemonArchiveQueryable,
     elements.daemonArchiveCold,
@@ -2960,6 +2973,7 @@ function validateDaemonSettings(settings = collectDaemonSettingsFromForm()) {
         state.settingsBaseline?.retentionLadder ?? null,
         state.historyCoverage?.disk ?? null,
       ),
+      ...validateFilesystemSettings(settings.filesystems),
     );
   }
   if (state.otelAvailable) {
@@ -3137,6 +3151,14 @@ function populateDaemonSettings(settings, { resetBaseline = true } = {}) {
     setControlValue(elements.daemonL4KeepDays, nextSettings.retentionLadder.l4.keepDays);
     setCheckboxValue(elements.daemonL4Forever, nextSettings.retentionLadder.l4.keepDays === 0);
     setControlValue(elements.daemonDetailIntervalSec, nextSettings.retentionLadder.detailIntervalSec);
+    setControlValue(
+      elements.daemonFsChangeThresholdMib,
+      Math.round(nextSettings.filesystems.sampleChangeThresholdBytes / 1024 / 1024),
+    );
+    setControlValue(
+      elements.daemonFsHeartbeatMinutes,
+      nextSettings.filesystems.sampleHeartbeatMinutes,
+    );
     setControlValue(elements.daemonProcessFastKeepHours, nextSettings.retentionLadder.processFastKeepHours);
     setCheckboxValue(elements.daemonArchiveQueryable, nextSettings.retentionLadder.archive.queryable);
     setCheckboxValue(elements.daemonArchiveCold, nextSettings.retentionLadder.archive.cold);
@@ -3221,6 +3243,8 @@ function daemonSettingsControlManifest() {
       ["L4 days", elements.daemonL4KeepDays],
       ["Keep L4 forever", elements.daemonL4Forever],
       ["Filesystem check seconds", elements.daemonDetailIntervalSec],
+      ["FS change threshold MiB", elements.daemonFsChangeThresholdMib],
+      ["FS heartbeat minutes", elements.daemonFsHeartbeatMinutes],
       ["Per-tick process history", elements.daemonProcessFastKeepHours],
       ["Queryable archive", elements.daemonArchiveQueryable],
       ["Cold CSV.gz archive", elements.daemonArchiveCold],
@@ -3522,6 +3546,12 @@ function collectDaemonSettingsFromForm() {
     topProcessCount: numberControlValue(elements.daemonTopProcessCount, DEFAULT_TOP_PROCESS_COUNT),
     filesystems: {
       includeContainerMounts: Boolean(elements.daemonIncludeContainerMounts?.checked),
+      sampleChangeThresholdBytes: state.retentionLadderAvailable
+        ? numberControlValue(elements.daemonFsChangeThresholdMib, 1_024) * 1024 * 1024
+        : state.daemonSettings.filesystems.sampleChangeThresholdBytes,
+      sampleHeartbeatMinutes: state.retentionLadderAvailable
+        ? numberControlValue(elements.daemonFsHeartbeatMinutes, 15)
+        : state.daemonSettings.filesystems.sampleHeartbeatMinutes,
     },
     redactionDefault: Boolean(elements.daemonRedactionDefault?.checked),
     thresholds: {

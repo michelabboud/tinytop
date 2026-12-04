@@ -7,12 +7,15 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
+use sqlx::{
+    Sqlite, SqliteConnection, SqlitePool, Transaction, sqlite::SqliteConnectOptions,
+    sqlite::SqlitePoolOptions,
+};
 use tinytop_types::SystemSnapshot;
 
 use crate::{MAX_TOP_PROCESS_COUNT, StoreError, disk};
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Historical v0→v1 JSON retention window.
 ///
@@ -718,6 +721,291 @@ pub const CREATE_SCHEMA_V6_SQL: [&str; 8] = [
     CREATE_SCHEMA_V6_TAIL_SQL,
 ];
 
+// Schema v7 (ADR 0039): volume-deduplicated filesystem history replaces
+// per-mount `fs_samples` with `fs_volumes`, `fs_mounts`, `fs_volume_samples`
+// (WITHOUT ROWID), and volume-linked `fs_mount_events`.
+const CREATE_SCHEMA_V7_HEAD_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS host_identity (
+  identity_id INTEGER PRIMARY KEY,
+  first_seen_ms INTEGER NOT NULL,
+  hostname TEXT NOT NULL,
+  platform TEXT NOT NULL,
+  arch TEXT NOT NULL,
+  distro TEXT NOT NULL,
+  kernel TEXT NOT NULL,
+  runtime_kind TEXT NOT NULL,
+  runtime_confidence TEXT NOT NULL,
+  runtime_reason TEXT NOT NULL,
+  UNIQUE (
+    hostname, platform, arch, distro, kernel,
+    runtime_kind, runtime_confidence, runtime_reason
+  )
+);
+
+CREATE TABLE IF NOT EXISTS metric_samples (
+  sample_id INTEGER PRIMARY KEY,
+  captured_at_ms INTEGER NOT NULL UNIQUE,
+  snapshot_timestamp TEXT NOT NULL,
+  hostname TEXT NOT NULL,
+  runtime_kind TEXT NOT NULL,
+  cpu_usage_percent REAL NOT NULL,
+  cpu_cores INTEGER NOT NULL,
+  memory_used_percent REAL NOT NULL,
+  memory_used_bytes INTEGER NOT NULL,
+  memory_total_bytes INTEGER NOT NULL,
+  swap_used_percent REAL NOT NULL,
+  swap_used_bytes INTEGER NOT NULL,
+  swap_total_bytes INTEGER NOT NULL,
+  load_one REAL NOT NULL,
+  load_five REAL NOT NULL,
+  load_fifteen REAL NOT NULL,
+  load_percent REAL NOT NULL,
+  runnable_threads INTEGER,
+  total_threads INTEGER,
+  root_used_percent REAL,
+  identity_id INTEGER REFERENCES host_identity(identity_id),
+  uptime_seconds INTEGER,
+  memory_available_bytes INTEGER,
+  swap_free_bytes INTEGER,
+  last_pid INTEGER,
+  filesystems_captured_at_ms INTEGER,
+  CHECK (
+    identity_id IS NULL OR (
+      uptime_seconds IS NOT NULL
+      AND memory_available_bytes IS NOT NULL
+      AND swap_free_bytes IS NOT NULL
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS idx_metric_samples_captured_at
+  ON metric_samples (captured_at_ms DESC);
+
+CREATE INDEX IF NOT EXISTS idx_metric_samples_runtime_captured_at
+  ON metric_samples (runtime_kind, captured_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+  setting_key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS metric_rollups_1m (
+  bucket_start_ms INTEGER PRIMARY KEY,
+  first_captured_at_ms INTEGER NOT NULL,
+  newest_captured_at_ms INTEGER NOT NULL,
+  sample_count INTEGER NOT NULL,
+  avg_cpu_usage_percent REAL NOT NULL,
+  max_cpu_usage_percent REAL NOT NULL,
+  avg_memory_used_percent REAL NOT NULL,
+  max_memory_used_percent REAL NOT NULL,
+  avg_swap_used_percent REAL NOT NULL,
+  max_swap_used_percent REAL NOT NULL,
+  avg_load_percent REAL NOT NULL,
+  max_load_percent REAL NOT NULL,
+  avg_root_used_percent REAL,
+  min_cpu_usage_percent REAL,
+  min_memory_used_percent REAL,
+  min_swap_used_percent REAL,
+  min_load_percent REAL,
+  min_root_used_percent REAL,
+  max_root_used_percent REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_metric_rollups_1m_newest
+  ON metric_rollups_1m (newest_captured_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS metric_rollups_5m (
+  bucket_start_ms INTEGER PRIMARY KEY,
+  first_captured_at_ms INTEGER NOT NULL,
+  newest_captured_at_ms INTEGER NOT NULL,
+  sample_count INTEGER NOT NULL,
+  avg_cpu_usage_percent REAL NOT NULL,
+  min_cpu_usage_percent REAL NOT NULL,
+  max_cpu_usage_percent REAL NOT NULL,
+  avg_memory_used_percent REAL NOT NULL,
+  min_memory_used_percent REAL NOT NULL,
+  max_memory_used_percent REAL NOT NULL,
+  avg_swap_used_percent REAL NOT NULL,
+  min_swap_used_percent REAL NOT NULL,
+  max_swap_used_percent REAL NOT NULL,
+  avg_load_percent REAL NOT NULL,
+  min_load_percent REAL NOT NULL,
+  max_load_percent REAL NOT NULL,
+  avg_root_used_percent REAL,
+  min_root_used_percent REAL,
+  max_root_used_percent REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_metric_rollups_5m_newest
+  ON metric_rollups_5m (newest_captured_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS metric_rollups_1h (
+  bucket_start_ms INTEGER PRIMARY KEY,
+  first_captured_at_ms INTEGER NOT NULL,
+  newest_captured_at_ms INTEGER NOT NULL,
+  sample_count INTEGER NOT NULL,
+  avg_cpu_usage_percent REAL NOT NULL,
+  min_cpu_usage_percent REAL NOT NULL,
+  max_cpu_usage_percent REAL NOT NULL,
+  avg_memory_used_percent REAL NOT NULL,
+  min_memory_used_percent REAL NOT NULL,
+  max_memory_used_percent REAL NOT NULL,
+  avg_swap_used_percent REAL NOT NULL,
+  min_swap_used_percent REAL NOT NULL,
+  max_swap_used_percent REAL NOT NULL,
+  avg_load_percent REAL NOT NULL,
+  min_load_percent REAL NOT NULL,
+  max_load_percent REAL NOT NULL,
+  avg_root_used_percent REAL,
+  min_root_used_percent REAL,
+  max_root_used_percent REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_metric_rollups_1h_newest
+  ON metric_rollups_1h (newest_captured_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS history_state (
+  state_key TEXT PRIMARY KEY,
+  value_json TEXT NOT NULL,
+  updated_at_ms INTEGER NOT NULL
+);
+"#;
+
+const CREATE_FS_TABLES_V7_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS fs_volumes (
+  volume_id INTEGER PRIMARY KEY,
+  filesystem TEXT NOT NULL,
+  fs_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  mount_scope TEXT NOT NULL DEFAULT '',
+  UNIQUE (filesystem, fs_type, size_bytes, mount_scope)
+);
+
+CREATE TABLE IF NOT EXISTS fs_mounts (
+  mount TEXT PRIMARY KEY,
+  volume_id INTEGER NOT NULL REFERENCES fs_volumes(volume_id),
+  present INTEGER NOT NULL CHECK (present IN (0, 1))
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_fs_mounts_volume
+  ON fs_mounts (volume_id);
+
+CREATE TABLE IF NOT EXISTS fs_volume_samples (
+  volume_id INTEGER NOT NULL REFERENCES fs_volumes(volume_id),
+  captured_at_ms INTEGER NOT NULL,
+  used_bytes INTEGER NOT NULL,
+  available_bytes INTEGER NOT NULL,
+  used_percent REAL NOT NULL,
+  inode_used_percent REAL,
+  inode_used INTEGER,
+  inode_total INTEGER,
+  PRIMARY KEY (volume_id, captured_at_ms)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_fs_volume_samples_time
+  ON fs_volume_samples (captured_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS fs_mount_events (
+  captured_at_ms INTEGER NOT NULL,
+  mount TEXT NOT NULL,
+  volume_id INTEGER REFERENCES fs_volumes(volume_id),
+  present INTEGER NOT NULL CHECK (present IN (0, 1)),
+  CHECK ((present = 0 AND volume_id IS NULL) OR (present = 1 AND volume_id IS NOT NULL)),
+  PRIMARY KEY (mount, captured_at_ms)
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_fs_mount_events_volume
+  ON fs_mount_events (volume_id);
+"#;
+
+const CREATE_SCHEMA_V7_TAIL_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS app_events (
+  event_id INTEGER PRIMARY KEY,
+  occurred_at_ms INTEGER NOT NULL,
+  marker_type TEXT NOT NULL,
+  label TEXT NOT NULL,
+  details_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_events_occurred_type
+  ON app_events (occurred_at_ms DESC, marker_type);
+
+PRAGMA user_version = 7;
+"#;
+
+#[doc(hidden)]
+pub const CREATE_SCHEMA_V7_SQL: [&str; 8] = [
+    CREATE_SCHEMA_V7_HEAD_SQL,
+    CREATE_FS_TABLES_V7_SQL,
+    CREATE_PROCESS_COMMANDS_V2_SQL,
+    CREATE_PROCESS_SAMPLES_FAST_V6_SQL,
+    CREATE_PROCESS_SAMPLES_V6_SQL,
+    CREATE_GPU_TABLES_V4_SQL,
+    CREATE_SENSOR_TABLES_V5_SQL,
+    CREATE_SCHEMA_V7_TAIL_SQL,
+];
+
+const FS_SAMPLES_V6_COLUMNS: [&str; 11] = [
+    "captured_at_ms",
+    "mount",
+    "filesystem",
+    "fs_type",
+    "size_bytes",
+    "used_bytes",
+    "available_bytes",
+    "used_percent",
+    "inode_used_percent",
+    "inode_used",
+    "inode_total",
+];
+
+const FS_MOUNT_EVENTS_V6_COLUMNS: [&str; 3] = ["captured_at_ms", "mount", "present"];
+
+const CREATE_FS_TABLES_V7_MIGRATION_SQL: &str = r#"
+CREATE TABLE fs_volumes (
+  volume_id INTEGER PRIMARY KEY,
+  filesystem TEXT NOT NULL,
+  fs_type TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL,
+  mount_scope TEXT NOT NULL DEFAULT '',
+  UNIQUE (filesystem, fs_type, size_bytes, mount_scope)
+);
+
+CREATE TABLE fs_mounts (
+  mount TEXT PRIMARY KEY,
+  volume_id INTEGER NOT NULL REFERENCES fs_volumes(volume_id),
+  present INTEGER NOT NULL CHECK (present IN (0, 1))
+) WITHOUT ROWID;
+
+CREATE INDEX idx_fs_mounts_volume
+  ON fs_mounts (volume_id);
+
+CREATE TABLE fs_volume_samples (
+  volume_id INTEGER NOT NULL REFERENCES fs_volumes(volume_id),
+  captured_at_ms INTEGER NOT NULL,
+  used_bytes INTEGER NOT NULL,
+  available_bytes INTEGER NOT NULL,
+  used_percent REAL NOT NULL,
+  inode_used_percent REAL,
+  inode_used INTEGER,
+  inode_total INTEGER,
+  PRIMARY KEY (volume_id, captured_at_ms)
+) WITHOUT ROWID;
+
+CREATE INDEX idx_fs_volume_samples_time
+  ON fs_volume_samples (captured_at_ms DESC);
+
+CREATE TABLE fs_mount_events_v7 (
+  captured_at_ms INTEGER NOT NULL,
+  mount TEXT NOT NULL,
+  volume_id INTEGER REFERENCES fs_volumes(volume_id),
+  present INTEGER NOT NULL CHECK (present IN (0, 1)),
+  CHECK ((present = 0 AND volume_id IS NULL) OR (present = 1 AND volume_id IS NOT NULL)),
+  PRIMARY KEY (mount, captured_at_ms)
+) WITHOUT ROWID;
+"#;
+
 /// The column names, in `cid` order, that the v5 → v6 migration requires of
 /// each process table before it adds anything. A file whose process tables
 /// are any other shape was not written by tinytop-agent's own DDL, and is
@@ -1058,22 +1346,29 @@ pub(crate) async fn ensure_schema(
 
     match user_version {
         SCHEMA_VERSION => {
-            apply_schema_v6(pool).await?;
+            apply_schema_v7(pool).await?;
+            complete_pending_migration(pool, db_path).await
+        }
+        6 => {
+            migrate_v6_to_v7(pool, db_path, now_ms).await?;
             complete_pending_migration(pool, db_path).await
         }
         5 => {
             migrate_v5_to_v6(pool, now_ms).await?;
+            migrate_v6_to_v7(pool, db_path, now_ms).await?;
             complete_pending_migration(pool, db_path).await
         }
         4 => {
             migrate_v4_to_v5(pool, now_ms).await?;
             migrate_v5_to_v6(pool, now_ms).await?;
+            migrate_v6_to_v7(pool, db_path, now_ms).await?;
             complete_pending_migration(pool, db_path).await
         }
         3 => {
             migrate_v3_to_v4(pool, now_ms).await?;
             migrate_v4_to_v5(pool, now_ms).await?;
             migrate_v5_to_v6(pool, now_ms).await?;
+            migrate_v6_to_v7(pool, db_path, now_ms).await?;
             complete_pending_migration(pool, db_path).await
         }
         2 => {
@@ -1081,6 +1376,7 @@ pub(crate) async fn ensure_schema(
             migrate_v3_to_v4(pool, now_ms).await?;
             migrate_v4_to_v5(pool, now_ms).await?;
             migrate_v5_to_v6(pool, now_ms).await?;
+            migrate_v6_to_v7(pool, db_path, now_ms).await?;
             complete_pending_migration(pool, db_path).await
         }
         1 => {
@@ -1090,12 +1386,13 @@ pub(crate) async fn ensure_schema(
             migrate_v3_to_v4(pool, now_ms).await?;
             migrate_v4_to_v5(pool, now_ms).await?;
             migrate_v5_to_v6(pool, now_ms).await?;
+            migrate_v6_to_v7(pool, db_path, now_ms).await?;
             Ok(report)
         }
         0 => {
             let metric_samples_exists = table_exists(pool, "metric_samples").await?;
             if !metric_samples_exists {
-                apply_schema_v6(pool).await?;
+                apply_schema_v7(pool).await?;
                 return Ok(None);
             }
 
@@ -1109,6 +1406,7 @@ pub(crate) async fn ensure_schema(
                 migrate_v3_to_v4(pool, now_ms).await?;
                 migrate_v4_to_v5(pool, now_ms).await?;
                 migrate_v5_to_v6(pool, now_ms).await?;
+                migrate_v6_to_v7(pool, db_path, now_ms).await?;
                 return Ok(None);
             }
 
@@ -1119,6 +1417,7 @@ pub(crate) async fn ensure_schema(
             migrate_v3_to_v4(pool, now_ms).await?;
             migrate_v4_to_v5(pool, now_ms).await?;
             migrate_v5_to_v6(pool, now_ms).await?;
+            migrate_v6_to_v7(pool, db_path, now_ms).await?;
             Ok(Some(report))
         }
         other => Err(StoreError::Migration {
@@ -1133,8 +1432,550 @@ pub(crate) async fn ensure_schema(
     }
 }
 
-async fn apply_schema_v6(pool: &SqlitePool) -> Result<(), StoreError> {
-    apply_schema_groups(pool, &CREATE_SCHEMA_V6_SQL).await
+async fn apply_schema_v7(pool: &SqlitePool) -> Result<(), StoreError> {
+    apply_schema_groups(pool, &CREATE_SCHEMA_V7_SQL).await
+}
+
+/// What one run of the v6 → v7 migration did once it held the write lock.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaV7Outcome {
+    Migrated,
+    AlreadyMigrated,
+}
+
+/// Backup path created and verified before rebuilding a populated v6 database
+/// into schema v7 (ADR 0039).
+pub fn pre_v6_image_path(db_path: &Path) -> PathBuf {
+    let mut path = OsString::from(db_path.as_os_str());
+    path.push(".pre-v6.sqlite");
+    PathBuf::from(path)
+}
+
+fn is_in_memory_db_path(db_path: &Path) -> bool {
+    db_path.as_os_str().is_empty() || db_path == Path::new(":memory:")
+}
+
+async fn create_and_verify_v6_backup(
+    pool: &SqlitePool,
+    db_path: &Path,
+) -> Result<Option<PathBuf>, StoreError> {
+    if is_in_memory_db_path(db_path) {
+        return Ok(None);
+    }
+    let user_version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(pool)
+        .await?;
+    if user_version != 6 {
+        return Ok(None);
+    }
+    if !table_exists(pool, "fs_samples").await? {
+        return Ok(None);
+    }
+    let legacy_fs_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_samples")
+        .fetch_one(pool)
+        .await?;
+    if legacy_fs_rows == 0 {
+        return Ok(None);
+    }
+
+    let canonical_db_path = canonical_database_path(db_path)?;
+    let backup_path = pre_v6_image_path(&canonical_db_path);
+    if std::fs::symlink_metadata(&backup_path).is_ok() {
+        // Another process may have created the backup and finished migrating to v7
+        // between our first read and this check.
+        let latest_version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(pool)
+            .await?;
+        if latest_version == 7 {
+            return Ok(None);
+        }
+        refuse_existing_pre_image(&backup_path)?;
+    }
+
+    let database_bytes = database_bytes_with_wal(&canonical_db_path)?;
+    let required_bytes = disk::required_pre_image_bytes(database_bytes);
+    let database_dir = canonical_db_path
+        .parent()
+        .ok_or_else(|| StoreError::Migration {
+            reason: format!(
+                "database path {} has no parent directory",
+                canonical_db_path.display()
+            ),
+            remedy: "move the database to an absolute path with a parent directory and retry"
+                .to_string(),
+        })?;
+    let free_bytes = disk::free_bytes_at(database_dir).map_err(|error| StoreError::Migration {
+        reason: undeterminable_free_space_reason(
+            &canonical_db_path,
+            database_bytes,
+            required_bytes,
+            &error,
+        ),
+        remedy: format!(
+            "make the database filesystem visible and ensure at least {required_bytes} bytes are free, then retry"
+        ),
+    })?;
+    if !disk::has_pre_image_headroom(database_bytes, free_bytes) {
+        let bytes_to_free = required_bytes.saturating_sub(free_bytes);
+        return Err(StoreError::Migration {
+            reason: format!(
+                "database {} has {free_bytes} free bytes but needs {required_bytes} bytes for a pre-v6 backup of {database_bytes} bytes",
+                canonical_db_path.display()
+            ),
+            remedy: format!(
+                "free at least {bytes_to_free} bytes on {} and retry; no migration was attempted",
+                database_dir.display()
+            ),
+        });
+    }
+
+    create_pre_image(pool, &backup_path).await?;
+    verify_v6_backup(&backup_path, legacy_fs_rows).await?;
+    Ok(Some(backup_path))
+}
+
+async fn verify_v6_backup(backup_path: &Path, expected_fs_rows: i64) -> Result<(), StoreError> {
+    let options = SqliteConnectOptions::new()
+        .filename(backup_path)
+        .read_only(true);
+    let backup_pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .map_err(|error| StoreError::Migration {
+            reason: format!(
+                "could not open pre-v6 backup {} for verification: {error}",
+                backup_path.display()
+            ),
+            remedy: "inspect or move the partial backup aside and retry; the live database was not modified"
+                .to_string(),
+        })?;
+
+    let verify_result: Result<(), StoreError> = async {
+        let integrity: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
+            .fetch_all(&backup_pool)
+            .await?;
+        if integrity != ["ok"] {
+            return Err(StoreError::Migration {
+                reason: format!(
+                    "pre-v6 backup {} failed SQLite integrity_check: {}",
+                    backup_path.display(),
+                    integrity.join("; ")
+                ),
+                remedy: "inspect or move the failed backup aside and retry; the live database was not modified"
+                    .to_string(),
+            });
+        }
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&backup_pool)
+            .await?;
+        if version != 6 {
+            return Err(StoreError::Migration {
+                reason: format!(
+                    "pre-v6 backup {} reported user_version {version}, expected 6",
+                    backup_path.display()
+                ),
+                remedy: "inspect or move the backup aside and retry; the live database was not modified"
+                    .to_string(),
+            });
+        }
+        let backup_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_samples")
+            .fetch_one(&backup_pool)
+            .await?;
+        if backup_rows != expected_fs_rows {
+            return Err(StoreError::Migration {
+                reason: format!(
+                    "pre-v6 backup {} has {backup_rows} fs_samples rows, expected {expected_fs_rows}",
+                    backup_path.display()
+                ),
+                remedy: "inspect or move the backup aside and retry; the live database was not modified"
+                    .to_string(),
+            });
+        }
+        Ok(())
+    }
+    .await;
+
+    backup_pool.close().await;
+    verify_result
+}
+
+/// Schema v6 → v7 (ADR 0039): replace per-mount `fs_samples` with normalized
+/// `fs_volumes`, `fs_mounts`, `fs_volume_samples` (`WITHOUT ROWID`), and
+/// volume-linked `fs_mount_events`, after creating and verifying a standalone
+/// `.pre-v6.sqlite` backup for populated file-backed databases.
+#[doc(hidden)]
+pub async fn migrate_v6_to_v7(
+    pool: &SqlitePool,
+    db_path: &Path,
+    now_ms: i64,
+) -> Result<SchemaV7Outcome, StoreError> {
+    let backup_path = create_and_verify_v6_backup(pool, db_path).await?;
+
+    let mut connection = pool.acquire().await?;
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| {
+            if is_database_busy(&error) {
+                database_busy_refusal_for("v7", "`BEGIN IMMEDIATE`", &error)
+            } else {
+                StoreError::from(error)
+            }
+        })?;
+    let started = Instant::now();
+
+    let migrated = match migrate_v6_to_v7_holding_the_write_lock(
+        &mut connection,
+        now_ms,
+        started,
+        backup_path.as_deref(),
+    )
+    .await
+    {
+        Ok(migrated) => migrated,
+        Err(error) => return rollback_v7_transaction(&mut connection, error).await,
+    };
+    let Some(counts) = migrated else {
+        sqlx::query("ROLLBACK").execute(&mut *connection).await?;
+        drop(connection);
+        eprintln!(
+            "history migration info: schema v7 was applied by another process while this one waited for the database; nothing to migrate"
+        );
+        return Ok(SchemaV7Outcome::AlreadyMigrated);
+    };
+    if let Err(source) = sqlx::query("COMMIT").execute(&mut *connection).await {
+        return rollback_v7_transaction(&mut connection, StoreError::from(source)).await;
+    }
+
+    eprintln!(
+        "history migration info: schema v6 → v7 in {} ms ({} legacy fs_samples rows migrated into {} volumes, {} mounts, {} volume samples, {} mount events)",
+        counts.duration_ms,
+        counts.legacy_fs_rows,
+        counts.volumes_interned,
+        counts.mounts_interned,
+        counts.volume_sample_rows,
+        counts.mount_event_rows,
+    );
+    Ok(SchemaV7Outcome::Migrated)
+}
+
+struct SchemaV7Counts {
+    legacy_fs_rows: i64,
+    volumes_interned: i64,
+    mounts_interned: i64,
+    volume_sample_rows: i64,
+    mount_event_rows: i64,
+    duration_ms: i64,
+}
+
+async fn migrate_v6_to_v7_holding_the_write_lock(
+    connection: &mut SqliteConnection,
+    now_ms: i64,
+    started: Instant,
+    backup_path: Option<&Path>,
+) -> Result<Option<SchemaV7Counts>, StoreError> {
+    let user_version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *connection)
+        .await?;
+    match user_version {
+        6 => {}
+        7 => return Ok(None),
+        other => {
+            return Err(StoreError::Migration {
+                reason: format!(
+                    "schema v7 migration found schema version {other} after taking the write lock; it expected 6, or 7 if another tinytop process had just migrated the file"
+                ),
+                remedy: "another program changed the database while tinytop-agent was starting — stop it, run `tinytop-agent db check`, then start again; the database was not modified".to_string(),
+            });
+        }
+    }
+
+    for (table, expected_columns) in [
+        ("fs_samples", FS_SAMPLES_V6_COLUMNS.as_slice()),
+        ("fs_mount_events", FS_MOUNT_EVENTS_V6_COLUMNS.as_slice()),
+    ] {
+        let columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info(?) ORDER BY cid")
+                .bind(table)
+                .fetch_all(&mut *connection)
+                .await?;
+        if columns != expected_columns {
+            return Err(StoreError::Migration {
+                reason: format!(
+                    "schema v7 migration does not recognise {table}: expected the schema v6 columns [{}], found [{}]",
+                    expected_columns.join(", "),
+                    columns.join(", ")
+                ),
+                remedy: format!(
+                    "{table} was changed outside tinytop-agent — restore a backup of the database (`./tinytop db backup` writes one) or move the file aside so a fresh one is created, then start again; the database was not modified"
+                ),
+            });
+        }
+    }
+
+    let legacy_fs_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_samples")
+        .fetch_one(&mut *connection)
+        .await?;
+
+    sqlx::raw_sql(CREATE_FS_TABLES_V7_MIGRATION_SQL)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| StoreError::Migration {
+            reason: format!("creating schema v7 filesystem tables failed: {error}"),
+            remedy: "inspect the database schema for conflicting objects (fs_volumes, fs_mounts, fs_volume_samples, fs_mount_events_v7) and retry; the database was not modified".to_string(),
+        })?;
+
+    sqlx::query(
+        r#"
+        INSERT OR IGNORE INTO fs_volumes (filesystem, fs_type, size_bytes, mount_scope)
+        SELECT DISTINCT
+          filesystem,
+          fs_type,
+          size_bytes,
+          CASE
+            WHEN LOWER(fs_type) IN ('tmpfs', 'ramfs', 'overlay') THEN mount
+            ELSE ''
+          END
+        FROM fs_samples
+        ORDER BY filesystem, fs_type, size_bytes, mount
+        "#,
+    )
+    .execute(&mut *connection)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT OR REPLACE INTO fs_volume_samples (
+          volume_id, captured_at_ms, used_bytes, available_bytes, used_percent,
+          inode_used_percent, inode_used, inode_total
+        )
+        SELECT
+          v.volume_id,
+          f.captured_at_ms,
+          f.used_bytes,
+          f.available_bytes,
+          f.used_percent,
+          f.inode_used_percent,
+          f.inode_used,
+          f.inode_total
+        FROM fs_samples f
+        JOIN fs_volumes v
+          ON v.filesystem = f.filesystem
+         AND v.fs_type = f.fs_type
+         AND v.size_bytes = f.size_bytes
+         AND v.mount_scope = CASE
+               WHEN LOWER(f.fs_type) IN ('tmpfs', 'ramfs', 'overlay') THEN f.mount
+               ELSE ''
+             END
+        ORDER BY f.captured_at_ms ASC, LENGTH(f.mount) DESC, f.mount DESC
+        "#,
+    )
+    .execute(&mut *connection)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT OR IGNORE INTO fs_mount_events_v7 (captured_at_ms, mount, volume_id, present)
+        SELECT captured_at_ms, mount, NULL, 0
+        FROM fs_mount_events
+        WHERE present = 0
+        "#,
+    )
+    .execute(&mut *connection)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT OR IGNORE INTO fs_mount_events_v7 (captured_at_ms, mount, volume_id, present)
+        SELECT
+          e.captured_at_ms,
+          e.mount,
+          COALESCE(
+            (
+              SELECT v.volume_id
+              FROM fs_samples f
+              JOIN fs_volumes v
+                ON v.filesystem = f.filesystem
+               AND v.fs_type = f.fs_type
+               AND v.size_bytes = f.size_bytes
+               AND v.mount_scope = CASE
+                     WHEN LOWER(f.fs_type) IN ('tmpfs', 'ramfs', 'overlay') THEN f.mount
+                     ELSE ''
+                   END
+              WHERE f.mount = e.mount AND f.captured_at_ms <= e.captured_at_ms
+              ORDER BY f.captured_at_ms DESC
+              LIMIT 1
+            ),
+            (
+              SELECT v.volume_id
+              FROM fs_samples f
+              JOIN fs_volumes v
+                ON v.filesystem = f.filesystem
+               AND v.fs_type = f.fs_type
+               AND v.size_bytes = f.size_bytes
+               AND v.mount_scope = CASE
+                     WHEN LOWER(f.fs_type) IN ('tmpfs', 'ramfs', 'overlay') THEN f.mount
+                     ELSE ''
+                   END
+              WHERE f.mount = e.mount AND f.captured_at_ms > e.captured_at_ms
+              ORDER BY f.captured_at_ms ASC
+              LIMIT 1
+            )
+          ) AS volume_id,
+          1
+        FROM fs_mount_events e
+        WHERE e.present = 1
+          AND EXISTS (SELECT 1 FROM fs_samples f WHERE f.mount = e.mount)
+        "#,
+    )
+    .execute(&mut *connection)
+    .await?;
+
+    sqlx::query(
+        r#"
+        WITH mount_sample_volumes AS (
+          SELECT
+            f.captured_at_ms,
+            f.mount,
+            v.volume_id,
+            LAG(v.volume_id) OVER (PARTITION BY f.mount ORDER BY f.captured_at_ms) AS prev_volume_id
+          FROM fs_samples f
+          JOIN fs_volumes v
+            ON v.filesystem = f.filesystem
+           AND v.fs_type = f.fs_type
+           AND v.size_bytes = f.size_bytes
+           AND v.mount_scope = CASE
+                 WHEN LOWER(f.fs_type) IN ('tmpfs', 'ramfs', 'overlay') THEN f.mount
+                 ELSE ''
+               END
+        )
+        INSERT OR IGNORE INTO fs_mount_events_v7 (captured_at_ms, mount, volume_id, present)
+        SELECT captured_at_ms, mount, volume_id, 1
+        FROM mount_sample_volumes
+        WHERE (prev_volume_id IS NOT NULL AND volume_id != prev_volume_id)
+           OR (prev_volume_id IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM fs_mount_events_v7 existing
+                 WHERE existing.mount = mount_sample_volumes.mount
+                   AND existing.captured_at_ms <= mount_sample_volumes.captured_at_ms
+               ))
+        "#,
+    )
+    .execute(&mut *connection)
+    .await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO fs_mounts (mount, volume_id, present)
+        SELECT
+          latest.mount,
+          (
+            SELECT e.volume_id
+            FROM fs_mount_events_v7 e
+            WHERE e.mount = latest.mount AND e.volume_id IS NOT NULL
+            ORDER BY e.captured_at_ms DESC
+            LIMIT 1
+          ) AS volume_id,
+          latest.present
+        FROM fs_mount_events_v7 latest
+        WHERE latest.captured_at_ms = (
+          SELECT MAX(newest.captured_at_ms)
+          FROM fs_mount_events_v7 newest
+          WHERE newest.mount = latest.mount
+        )
+        AND EXISTS (
+          SELECT 1 FROM fs_mount_events_v7 e
+          WHERE e.mount = latest.mount AND e.volume_id IS NOT NULL
+        )
+        "#,
+    )
+    .execute(&mut *connection)
+    .await?;
+
+    let volumes_interned: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_volumes")
+        .fetch_one(&mut *connection)
+        .await?;
+    let mounts_interned: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_mounts")
+        .fetch_one(&mut *connection)
+        .await?;
+    let volume_sample_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_volume_samples")
+        .fetch_one(&mut *connection)
+        .await?;
+    let mount_event_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_mount_events_v7")
+        .fetch_one(&mut *connection)
+        .await?;
+
+    if legacy_fs_rows > 0
+        && (volumes_interned == 0 || mounts_interned == 0 || volume_sample_rows == 0)
+    {
+        return Err(StoreError::Migration {
+            reason: format!(
+                "schema v7 migration verification failed: {legacy_fs_rows} legacy fs_samples rows produced {volumes_interned} volumes, {mounts_interned} mounts, {volume_sample_rows} volume samples"
+            ),
+            remedy:
+                "report this with `tinytop-agent db stats --json`; the database was not modified"
+                    .to_string(),
+        });
+    }
+
+    sqlx::query("DROP TABLE fs_samples")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("DROP TABLE fs_mount_events")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("ALTER TABLE fs_mount_events_v7 RENAME TO fs_mount_events")
+        .execute(&mut *connection)
+        .await?;
+    sqlx::query("CREATE INDEX idx_fs_mount_events_volume ON fs_mount_events (volume_id)")
+        .execute(&mut *connection)
+        .await?;
+
+    let duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    let details_json = serde_json::to_string(&serde_json::json!({
+        "fromVersion": 6,
+        "toVersion": 7,
+        "legacyFsRows": legacy_fs_rows,
+        "volumesInterned": volumes_interned,
+        "mountsInterned": mounts_interned,
+        "volumeSampleRows": volume_sample_rows,
+        "mountEventRows": mount_event_rows,
+        "backupPath": backup_path.map(|path| path.display().to_string()),
+        "durationMs": duration_ms,
+    }))?;
+    sqlx::query(
+        r#"
+        INSERT INTO app_events (occurred_at_ms, marker_type, label, details_json)
+        VALUES (?, 'schemaMigrated', 'SQLite schema migrated from v6 to v7', ?)
+        "#,
+    )
+    .bind(now_ms)
+    .bind(details_json)
+    .execute(&mut *connection)
+    .await?;
+    sqlx::query("PRAGMA user_version = 7")
+        .execute(&mut *connection)
+        .await?;
+
+    Ok(Some(SchemaV7Counts {
+        legacy_fs_rows,
+        volumes_interned,
+        mounts_interned,
+        volume_sample_rows,
+        mount_event_rows,
+        duration_ms,
+    }))
+}
+
+async fn rollback_v7_transaction<T>(
+    connection: &mut SqliteConnection,
+    error: StoreError,
+) -> Result<T, StoreError> {
+    if let Err(source) = sqlx::query("ROLLBACK").execute(&mut *connection).await {
+        eprintln!("schema v7 migration rollback failed after {error}: {source}");
+    }
+    Err(error)
 }
 
 /// What one run of the v5 → v6 migration did once it held the write lock.
@@ -1200,13 +2041,10 @@ pub async fn migrate_v5_to_v6(
     else {
         // Nothing was written; end the transaction without a commit.
         sqlx::query("ROLLBACK").execute(&mut *connection).await?;
-        // The pool holds one connection, and `apply_schema_v6` needs it.
         drop(connection);
         eprintln!(
             "history migration info: schema v6 was applied by another process while this one waited for the database; nothing to migrate"
         );
-        // From here the file is treated exactly as one opened at v6.
-        apply_schema_v6(pool).await?;
         return Ok(SchemaV6Outcome::AlreadyMigrated);
     };
     if let Err(source) = sqlx::query("COMMIT").execute(&mut *connection).await {
@@ -1240,7 +2078,7 @@ async fn migrate_v5_to_v6_holding_the_write_lock(
         .await?;
     match user_version {
         5 => {}
-        6 => return Ok(None),
+        6..=SCHEMA_VERSION => return Ok(None),
         other => {
             return Err(StoreError::Migration {
                 reason: format!(
@@ -1397,9 +2235,17 @@ fn is_database_busy(error: &sqlx::Error) -> bool {
 /// A lock collision is not a schema problem and gets its own remedy: the
 /// operator has a second process to find, not a trigger or a view.
 fn database_busy_refusal(statement: &str, error: &sqlx::Error) -> StoreError {
+    database_busy_refusal_for("v6", statement, error)
+}
+
+fn database_busy_refusal_for(
+    target_version: &str,
+    statement: &str,
+    error: &sqlx::Error,
+) -> StoreError {
     StoreError::Migration {
         reason: format!(
-            "the database is locked by another process: {statement} could not take the write lock for the schema v6 migration ({error})"
+            "the database is locked by another process: {statement} could not take the write lock for the schema {target_version} migration ({error})"
         ),
         remedy: "another tinytop process holds the database — stop it (`./tinytop stop`, or `./tinytop systemd stop` for the service) or wait for it to finish, then start again; the database was not modified".to_string(),
     }
@@ -1453,13 +2299,20 @@ async fn apply_schema_groups(
     pool: &SqlitePool,
     statement_groups: &[&'static str],
 ) -> Result<(), StoreError> {
-    let mut transaction = pool.begin().await?;
+    let mut connection = pool.acquire().await?;
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *connection)
+        .await?;
     for statement_group in statement_groups {
-        sqlx::raw_sql(*statement_group)
-            .execute(&mut *transaction)
-            .await?;
+        if let Err(error) = sqlx::raw_sql(*statement_group)
+            .execute(&mut *connection)
+            .await
+        {
+            let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+            return Err(StoreError::from(error));
+        }
     }
-    transaction.commit().await?;
+    sqlx::query("COMMIT").execute(&mut *connection).await?;
     Ok(())
 }
 
@@ -2715,14 +3568,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v1_schema_chains_to_v6_and_v7_is_refused() {
+    async fn v1_schema_chains_to_v7_and_v8_is_refused() {
         // Break caught: the dispatcher stops at an intermediate version or accepts future DDL.
         let pool = memory_pool().await;
         sqlx::raw_sql(CREATE_SCHEMA_V1_SQL)
             .execute(&pool)
             .await
             .expect("v1 schema");
-        ensure_schema(&pool, Path::new("migration-v1-fixture.sqlite"), 1_000)
+        ensure_schema(&pool, Path::new(":memory:"), 1_000)
             .await
             .expect("v1 migration chain");
         assert_eq!(
@@ -2730,20 +3583,20 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .expect("migrated version"),
-            6
+            7
         );
 
-        sqlx::query("PRAGMA user_version = 7")
+        sqlx::query("PRAGMA user_version = 8")
             .execute(&pool)
             .await
             .expect("future version fixture");
-        let error = ensure_schema(&pool, Path::new("migration-v7-fixture.sqlite"), 2_000)
+        let error = ensure_schema(&pool, Path::new("migration-v8-fixture.sqlite"), 2_000)
             .await
-            .expect_err("v7 must be refused");
+            .expect_err("v8 must be refused");
         assert!(
             error
                 .to_string()
-                .contains("unsupported SQLite schema version 7")
+                .contains("unsupported SQLite schema version 8")
         );
     }
 }

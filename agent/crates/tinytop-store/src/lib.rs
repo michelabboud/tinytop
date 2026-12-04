@@ -10,7 +10,7 @@ pub mod settings_transfer;
 pub mod thermal_settings;
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -38,9 +38,13 @@ pub use crate::disk::{
     DiskCheckReport, DiskTransition, FreeBytesProvider, SysinfoFreeBytes, apply_disk_measurement,
     check_disk,
 };
-use crate::filesystem_settings::FilesystemSettings;
+pub use crate::filesystem_settings::{
+    DEFAULT_FS_SAMPLE_CHANGE_THRESHOLD_BYTES, DEFAULT_FS_SAMPLE_HEARTBEAT_MINUTES,
+    FilesystemSettings, MAX_FS_SAMPLE_CHANGE_THRESHOLD_BYTES, MAX_FS_SAMPLE_HEARTBEAT_MINUTES,
+    MIN_FS_SAMPLE_CHANGE_THRESHOLD_BYTES, MIN_FS_SAMPLE_HEARTBEAT_MINUTES,
+};
 use crate::ladder::{RawSampleRow, Stat, Tier, TierBucket, fold, raw_is_partial, raw_to_bucket};
-pub use crate::migration::pre_image_path;
+pub use crate::migration::{pre_image_path, pre_v6_image_path};
 use crate::otel_settings::OtelSettings;
 pub use crate::retention_ladder::DiskPressureState;
 use crate::retention_ladder::RetentionLadder;
@@ -236,15 +240,23 @@ impl DashboardSettings {
         let has_retention_ladder = document.get("retentionLadder").is_some();
         let has_otel = document.get("otel").is_some();
         let has_thermal = document.get("thermal").is_some();
-        let has_filesystems = match document.get("filesystems") {
-            None => false,
-            Some(value) if value.is_object() => true,
-            Some(_) => {
-                return Err(StoreError::Validation(
-                    "filesystems must be an object".to_string(),
-                ));
-            }
-        };
+        let (has_filesystems, has_fs_threshold, has_fs_heartbeat) =
+            match document.get("filesystems") {
+                None => (false, false, false),
+                Some(value) if value.is_object() => {
+                    let map = value.as_object().expect("checked is_object");
+                    (
+                        true,
+                        map.contains_key("sampleChangeThresholdBytes"),
+                        map.contains_key("sampleHeartbeatMinutes"),
+                    )
+                }
+                Some(_) => {
+                    return Err(StoreError::Validation(
+                        "filesystems must be an object".to_string(),
+                    ));
+                }
+            };
         let mut settings: Self = serde_json::from_value(document).map_err(|error| {
             StoreError::Validation(format!("settings document could not be decoded: {error}"))
         })?;
@@ -278,6 +290,15 @@ impl DashboardSettings {
             settings.filesystems = persisted
                 .map(|value| value.filesystems.clone())
                 .unwrap_or_default();
+        } else if let Some(persisted) = persisted {
+            if !has_fs_threshold {
+                settings.filesystems.sample_change_threshold_bytes =
+                    persisted.filesystems.sample_change_threshold_bytes;
+            }
+            if !has_fs_heartbeat {
+                settings.filesystems.sample_heartbeat_minutes =
+                    persisted.filesystems.sample_heartbeat_minutes;
+            }
         }
         Ok(settings)
     }
@@ -430,6 +451,7 @@ impl DashboardSettings {
         self.retention_ladder.validate(None, None)?;
         self.otel.validate()?;
         self.thermal.validate()?;
+        self.filesystems.validate()?;
         Ok(())
     }
 }
@@ -984,22 +1006,91 @@ mod writer_gate_tests {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-struct FsRow {
+/// Virtual filesystems that represent independent per-mount instances even when
+/// `filesystem`, `fs_type`, and `size_bytes` match across mounts (ADR 0039).
+pub(crate) fn volume_mount_scope(fs_type: &str, mount: &str) -> String {
+    if fs_type.eq_ignore_ascii_case("tmpfs")
+        || fs_type.eq_ignore_ascii_case("ramfs")
+        || fs_type.eq_ignore_ascii_case("overlay")
+    {
+        mount.to_string()
+    } else {
+        String::new()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct VolumeKey {
     filesystem: String,
     fs_type: String,
     size_bytes: u64,
+    mount_scope: String,
+}
+
+impl VolumeKey {
+    fn from_snapshot(filesystem: &FilesystemSnapshot) -> Self {
+        Self {
+            filesystem: filesystem.filesystem.clone(),
+            fs_type: filesystem.fs_type.clone(),
+            size_bytes: filesystem.size_bytes,
+            mount_scope: volume_mount_scope(&filesystem.fs_type, &filesystem.mount),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VolumeSampleState {
+    captured_at_ms: i64,
     used_bytes: u64,
     available_bytes: u64,
     inode_used: Option<u64>,
     inode_total: Option<u64>,
 }
 
+impl VolumeSampleState {
+    fn from_snapshot(captured_at_ms: i64, filesystem: &FilesystemSnapshot) -> Self {
+        Self {
+            captured_at_ms,
+            used_bytes: filesystem.used_bytes,
+            available_bytes: filesystem.available_bytes,
+            inode_used: filesystem.inode_used,
+            inode_total: filesystem.inode_total,
+        }
+    }
+}
+
+fn should_write_volume_sample(
+    previous: Option<&VolumeSampleState>,
+    candidate: &VolumeSampleState,
+    settings: &FilesystemSettings,
+) -> bool {
+    let Some(previous) = previous else {
+        return true;
+    };
+    let heartbeat_ms = settings.sample_heartbeat_minutes.saturating_mul(60_000);
+    if candidate
+        .captured_at_ms
+        .saturating_sub(previous.captured_at_ms)
+        >= heartbeat_ms
+    {
+        return true;
+    }
+    if settings.sample_change_threshold_bytes <= 0 {
+        return candidate.used_bytes != previous.used_bytes
+            || candidate.available_bytes != previous.available_bytes
+            || candidate.inode_used != previous.inode_used
+            || candidate.inode_total != previous.inode_total;
+    }
+    candidate.used_bytes.abs_diff(previous.used_bytes)
+        >= settings.sample_change_threshold_bytes as u64
+}
+
 #[derive(Debug, Clone, Default)]
 struct FilesystemState {
     last_key_ms: Option<i64>,
-    last_rows: HashMap<String, FsRow>,
-    present: HashSet<String>,
+    volume_ids: HashMap<VolumeKey, i64>,
+    last_volume_samples: HashMap<i64, VolumeSampleState>,
+    present_mounts: HashMap<String, i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1012,20 +1103,6 @@ struct IdentityStrings {
     runtime_kind: String,
     runtime_confidence: String,
     runtime_reason: String,
-}
-
-impl From<&FilesystemSnapshot> for FsRow {
-    fn from(filesystem: &FilesystemSnapshot) -> Self {
-        Self {
-            filesystem: filesystem.filesystem.clone(),
-            fs_type: filesystem.fs_type.clone(),
-            size_bytes: filesystem.size_bytes,
-            used_bytes: filesystem.used_bytes,
-            available_bytes: filesystem.available_bytes,
-            inode_used: filesystem.inode_used,
-            inode_total: filesystem.inode_total,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1227,51 +1304,120 @@ fn sensor_kind_storage(kind: SensorKind) -> &'static str {
     }
 }
 
-async fn upsert_mount_event(
+async fn intern_volume(
     transaction: &mut Transaction<'_, Sqlite>,
-    captured_at_ms: i64,
+    key: &VolumeKey,
+) -> Result<i64, StoreError> {
+    let size_bytes = to_i64(key.size_bytes, "filesystem size bytes")?;
+    sqlx::query(
+        r#"
+        INSERT OR IGNORE INTO fs_volumes (filesystem, fs_type, size_bytes, mount_scope)
+        VALUES (?, ?, ?, ?)
+        "#,
+    )
+    .bind(&key.filesystem)
+    .bind(&key.fs_type)
+    .bind(size_bytes)
+    .bind(&key.mount_scope)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(sqlx::query_scalar(
+        r#"
+        SELECT volume_id
+        FROM fs_volumes
+        WHERE filesystem = ? AND fs_type = ? AND size_bytes = ? AND mount_scope = ?
+        "#,
+    )
+    .bind(&key.filesystem)
+    .bind(&key.fs_type)
+    .bind(size_bytes)
+    .bind(&key.mount_scope)
+    .fetch_one(&mut **transaction)
+    .await?)
+}
+
+async fn upsert_fs_mount(
+    transaction: &mut Transaction<'_, Sqlite>,
     mount: &str,
+    volume_id: i64,
     present: bool,
 ) -> Result<(), StoreError> {
     sqlx::query(
         r#"
-        INSERT INTO fs_mount_events (captured_at_ms, mount, present)
+        INSERT INTO fs_mounts (mount, volume_id, present)
         VALUES (?, ?, ?)
-        ON CONFLICT(mount, captured_at_ms) DO UPDATE SET present = excluded.present
+        ON CONFLICT(mount) DO UPDATE SET
+          volume_id = excluded.volume_id,
+          present = excluded.present
         "#,
     )
-    .bind(captured_at_ms)
     .bind(mount)
+    .bind(volume_id)
     .bind(i64::from(present))
     .execute(&mut **transaction)
     .await?;
     Ok(())
 }
 
-async fn upsert_filesystem_row(
+async fn mark_fs_mount_absent(
     transaction: &mut Transaction<'_, Sqlite>,
+    mount: &str,
+) -> Result<(), StoreError> {
+    sqlx::query("UPDATE fs_mounts SET present = 0 WHERE mount = ?")
+        .bind(mount)
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
+}
+
+async fn upsert_mount_event(
+    transaction: &mut Transaction<'_, Sqlite>,
+    captured_at_ms: i64,
+    mount: &str,
+    volume_id: Option<i64>,
+    present: bool,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        r#"
+        INSERT INTO fs_mount_events (captured_at_ms, mount, volume_id, present)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(mount, captured_at_ms) DO UPDATE SET
+          volume_id = excluded.volume_id,
+          present = excluded.present
+        "#,
+    )
+    .bind(captured_at_ms)
+    .bind(mount)
+    .bind(volume_id)
+    .bind(i64::from(present))
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
+async fn upsert_volume_sample(
+    transaction: &mut Transaction<'_, Sqlite>,
+    volume_id: i64,
     captured_at_ms: i64,
     filesystem: &FilesystemSnapshot,
 ) -> Result<(), StoreError> {
     sqlx::query(
         r#"
-        INSERT INTO fs_samples (
-          captured_at_ms, mount, filesystem, fs_type, size_bytes, used_bytes,
-          available_bytes, used_percent, inode_used_percent, inode_used, inode_total
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(captured_at_ms, mount) DO UPDATE SET
-          filesystem = excluded.filesystem, fs_type = excluded.fs_type,
-          size_bytes = excluded.size_bytes, used_bytes = excluded.used_bytes,
-          available_bytes = excluded.available_bytes, used_percent = excluded.used_percent,
+        INSERT INTO fs_volume_samples (
+          volume_id, captured_at_ms, used_bytes, available_bytes, used_percent,
+          inode_used_percent, inode_used, inode_total
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(volume_id, captured_at_ms) DO UPDATE SET
+          used_bytes = excluded.used_bytes,
+          available_bytes = excluded.available_bytes,
+          used_percent = excluded.used_percent,
           inode_used_percent = excluded.inode_used_percent,
-          inode_used = excluded.inode_used, inode_total = excluded.inode_total
+          inode_used = excluded.inode_used,
+          inode_total = excluded.inode_total
         "#,
     )
+    .bind(volume_id)
     .bind(captured_at_ms)
-    .bind(&filesystem.mount)
-    .bind(&filesystem.filesystem)
-    .bind(&filesystem.fs_type)
-    .bind(to_i64(filesystem.size_bytes, "filesystem size bytes")?)
     .bind(to_i64(filesystem.used_bytes, "filesystem used bytes")?)
     .bind(to_i64(
         filesystem.available_bytes,
@@ -1475,24 +1621,39 @@ impl SqliteHistoryStore {
             ..FilesystemState::default()
         };
         for row in sqlx::query(
+            "SELECT volume_id, filesystem, fs_type, size_bytes, mount_scope FROM fs_volumes",
+        )
+        .fetch_all(&self.pool)
+        .await?
+        {
+            let volume_id: i64 = row.try_get("volume_id")?;
+            let key = VolumeKey {
+                filesystem: row.try_get("filesystem")?,
+                fs_type: row.try_get("fs_type")?,
+                size_bytes: from_i64(row.try_get("size_bytes")?, "filesystem size bytes")?,
+                mount_scope: row.try_get("mount_scope")?,
+            };
+            state.volume_ids.insert(key, volume_id);
+        }
+        for row in sqlx::query(
             r#"
-            SELECT f.mount, f.filesystem, f.fs_type, f.size_bytes, f.used_bytes,
-                   f.available_bytes, f.inode_used, f.inode_total
-            FROM fs_samples f
-            WHERE f.captured_at_ms = (
-              SELECT MAX(newest.captured_at_ms) FROM fs_samples newest WHERE newest.mount = f.mount
+            SELECT s.volume_id, s.captured_at_ms, s.used_bytes, s.available_bytes,
+                   s.inode_used, s.inode_total
+            FROM fs_volume_samples s
+            WHERE s.captured_at_ms = (
+              SELECT MAX(newest.captured_at_ms)
+              FROM fs_volume_samples newest
+              WHERE newest.volume_id = s.volume_id
             )
             "#,
         )
         .fetch_all(&self.pool)
         .await?
         {
-            state.last_rows.insert(
-                row.try_get("mount")?,
-                FsRow {
-                    filesystem: row.try_get("filesystem")?,
-                    fs_type: row.try_get("fs_type")?,
-                    size_bytes: from_i64(row.try_get("size_bytes")?, "filesystem size bytes")?,
+            state.last_volume_samples.insert(
+                row.try_get("volume_id")?,
+                VolumeSampleState {
+                    captured_at_ms: row.try_get("captured_at_ms")?,
                     used_bytes: from_i64(row.try_get("used_bytes")?, "filesystem used bytes")?,
                     available_bytes: from_i64(
                         row.try_get("available_bytes")?,
@@ -1509,19 +1670,23 @@ impl SqliteHistoryStore {
                 },
             );
         }
-        for mount in sqlx::query_scalar::<_, String>(
+        for row in sqlx::query(
             r#"
-            SELECT e.mount
+            SELECT e.mount, e.volume_id
             FROM fs_mount_events e
             WHERE e.captured_at_ms = (
-              SELECT MAX(newest.captured_at_ms) FROM fs_mount_events newest WHERE newest.mount = e.mount
-            ) AND e.present = 1
+              SELECT MAX(newest.captured_at_ms)
+              FROM fs_mount_events newest
+              WHERE newest.mount = e.mount
+            ) AND e.present = 1 AND e.volume_id IS NOT NULL
             "#,
         )
         .fetch_all(&self.pool)
         .await?
         {
-            state.present.insert(mount);
+            state
+                .present_mounts
+                .insert(row.try_get("mount")?, row.try_get("volume_id")?);
         }
         *self.filesystem_state.lock().map_err(|_| {
             StoreError::Validation("filesystem cache mutex is poisoned".to_string())
@@ -1880,31 +2045,81 @@ impl SqliteHistoryStore {
             .last_key_ms
             .is_none_or(|last_key_ms| fs_key_ms > last_key_ms)
         {
-            let current_mounts = snapshot
-                .filesystems
-                .iter()
-                .map(|filesystem| filesystem.mount.clone())
-                .collect::<HashSet<_>>();
+            let fs_settings = get_settings_on(&mut transaction).await?.filesystems;
+            let mut current_mounts = HashMap::<String, i64>::new();
+            let mut volume_representatives = HashMap::<i64, &FilesystemSnapshot>::new();
+
             for filesystem in &snapshot.filesystems {
-                let row = FsRow::from(filesystem);
-                let appeared = !previous_fs_state.present.contains(&filesystem.mount);
-                if appeared {
-                    upsert_mount_event(&mut transaction, fs_key_ms, &filesystem.mount, true)
-                        .await?;
+                let volume_key = VolumeKey::from_snapshot(filesystem);
+                let volume_id = if let Some(&cached) = next_fs_state.volume_ids.get(&volume_key) {
+                    cached
+                } else {
+                    let interned = intern_volume(&mut transaction, &volume_key).await?;
+                    next_fs_state.volume_ids.insert(volume_key, interned);
+                    interned
+                };
+
+                let previous_volume = previous_fs_state
+                    .present_mounts
+                    .get(&filesystem.mount)
+                    .copied();
+                if previous_volume != Some(volume_id) {
+                    upsert_mount_event(
+                        &mut transaction,
+                        fs_key_ms,
+                        &filesystem.mount,
+                        Some(volume_id),
+                        true,
+                    )
+                    .await?;
+                    upsert_fs_mount(&mut transaction, &filesystem.mount, volume_id, true).await?;
                 }
-                if appeared || previous_fs_state.last_rows.get(&filesystem.mount) != Some(&row) {
-                    upsert_filesystem_row(&mut transaction, fs_key_ms, filesystem).await?;
+                current_mounts.insert(filesystem.mount.clone(), volume_id);
+
+                volume_representatives
+                    .entry(volume_id)
+                    .and_modify(|existing| {
+                        let candidate_key = (filesystem.mount.len(), filesystem.mount.as_str());
+                        let existing_key = (existing.mount.len(), existing.mount.as_str());
+                        if candidate_key < existing_key {
+                            *existing = filesystem;
+                        }
+                    })
+                    .or_insert(filesystem);
+            }
+
+            let mut volume_ids_sorted = volume_representatives.keys().copied().collect::<Vec<_>>();
+            volume_ids_sorted.sort_unstable();
+            for volume_id in volume_ids_sorted {
+                let representative = volume_representatives[&volume_id];
+                let candidate = VolumeSampleState::from_snapshot(fs_key_ms, representative);
+                if should_write_volume_sample(
+                    previous_fs_state.last_volume_samples.get(&volume_id),
+                    &candidate,
+                    &fs_settings,
+                ) {
+                    upsert_volume_sample(&mut transaction, volume_id, fs_key_ms, representative)
+                        .await?;
                     filesystem_rows_written = filesystem_rows_written.saturating_add(1);
                     next_fs_state
-                        .last_rows
-                        .insert(filesystem.mount.clone(), row);
+                        .last_volume_samples
+                        .insert(volume_id, candidate);
                 }
             }
-            for mount in previous_fs_state.present.difference(&current_mounts) {
-                upsert_mount_event(&mut transaction, fs_key_ms, mount, false).await?;
+
+            let mut disappeared = previous_fs_state
+                .present_mounts
+                .keys()
+                .filter(|mount| !current_mounts.contains_key(*mount))
+                .cloned()
+                .collect::<Vec<_>>();
+            disappeared.sort_unstable();
+            for mount in disappeared {
+                upsert_mount_event(&mut transaction, fs_key_ms, &mount, None, false).await?;
+                mark_fs_mount_absent(&mut transaction, &mount).await?;
             }
             next_fs_state.last_key_ms = Some(fs_key_ms);
-            next_fs_state.present = current_mounts;
+            next_fs_state.present_mounts = current_mounts;
         }
         let mut next_gpu_adapters = cached_gpu_adapters;
         if let Some(adapters) = next_gpu_adapters.as_mut() {
@@ -2755,29 +2970,31 @@ impl SqliteHistoryStore {
         keys.dedup();
         let first_key = *keys.first().expect("history rows produce at least one key");
         let last_key = *keys.last().expect("history rows produce at least one key");
-        let filesystem_rows = sqlx::query(
+        let volume_rows = sqlx::query(
             r#"
             WITH floor AS (
-              SELECT f.captured_at_ms, f.mount, f.filesystem, f.fs_type,
-                     f.size_bytes, f.used_bytes, f.available_bytes, f.used_percent,
-                     f.inode_used_percent, f.inode_used, f.inode_total
-              FROM fs_samples f
-              WHERE f.captured_at_ms = (
+              SELECT s.captured_at_ms, s.volume_id, v.filesystem, v.fs_type,
+                     v.size_bytes, s.used_bytes, s.available_bytes, s.used_percent,
+                     s.inode_used_percent, s.inode_used, s.inode_total
+              FROM fs_volume_samples s
+              JOIN fs_volumes v ON v.volume_id = s.volume_id
+              WHERE s.captured_at_ms = (
                 SELECT MAX(older.captured_at_ms)
-                FROM fs_samples older
-                WHERE older.mount = f.mount AND older.captured_at_ms <= ?1
+                FROM fs_volume_samples older
+                WHERE older.volume_id = s.volume_id AND older.captured_at_ms <= ?1
               )
             ), window_rows AS (
-              SELECT captured_at_ms, mount, filesystem, fs_type, size_bytes,
-                     used_bytes, available_bytes, used_percent,
-                     inode_used_percent, inode_used, inode_total
-              FROM fs_samples
-              WHERE captured_at_ms > ?1 AND captured_at_ms <= ?2
+              SELECT s.captured_at_ms, s.volume_id, v.filesystem, v.fs_type,
+                     v.size_bytes, s.used_bytes, s.available_bytes, s.used_percent,
+                     s.inode_used_percent, s.inode_used, s.inode_total
+              FROM fs_volume_samples s
+              JOIN fs_volumes v ON v.volume_id = s.volume_id
+              WHERE s.captured_at_ms > ?1 AND s.captured_at_ms <= ?2
             )
             SELECT * FROM floor
             UNION ALL
             SELECT * FROM window_rows
-            ORDER BY captured_at_ms, mount
+            ORDER BY captured_at_ms, volume_id
             "#,
         )
         .bind(first_key)
@@ -2787,7 +3004,7 @@ impl SqliteHistoryStore {
         let filesystem_events = sqlx::query(
             r#"
             WITH floor AS (
-              SELECT e.captured_at_ms, e.mount, e.present
+              SELECT e.captured_at_ms, e.mount, e.volume_id, e.present
               FROM fs_mount_events e
               WHERE e.captured_at_ms = (
                 SELECT MAX(older.captured_at_ms)
@@ -2795,7 +3012,7 @@ impl SqliteHistoryStore {
                 WHERE older.mount = e.mount AND older.captured_at_ms <= ?1
               )
             ), window_events AS (
-              SELECT captured_at_ms, mount, present
+              SELECT captured_at_ms, mount, volume_id, present
               FROM fs_mount_events
               WHERE captured_at_ms > ?1 AND captured_at_ms <= ?2
             )
@@ -2811,14 +3028,15 @@ impl SqliteHistoryStore {
         .await?;
         let mut row_index = 0_usize;
         let mut event_index = 0_usize;
-        let mut filesystem_values = HashMap::<String, FilesystemSnapshot>::new();
-        let mut present_mounts = HashSet::<String>::new();
+        let mut volume_values = HashMap::<i64, FilesystemSnapshot>::new();
+        let mut present_mounts = HashMap::<String, i64>::new();
         for key in keys {
-            while row_index < filesystem_rows.len()
-                && filesystem_rows[row_index].try_get::<i64, _>("captured_at_ms")? <= key
+            while row_index < volume_rows.len()
+                && volume_rows[row_index].try_get::<i64, _>("captured_at_ms")? <= key
             {
-                let filesystem = filesystem_snapshot_from_row(&filesystem_rows[row_index])?;
-                filesystem_values.insert(filesystem.mount.clone(), filesystem);
+                let (volume_id, volume_snapshot) =
+                    volume_snapshot_from_row(&volume_rows[row_index])?;
+                volume_values.insert(volume_id, volume_snapshot);
                 row_index = row_index.saturating_add(1);
             }
             while event_index < filesystem_events.len()
@@ -2830,7 +3048,14 @@ impl SqliteHistoryStore {
                         present_mounts.remove(&mount);
                     }
                     1 => {
-                        present_mounts.insert(mount);
+                        let volume_id = filesystem_events[event_index]
+                            .try_get::<Option<i64>, _>("volume_id")?
+                            .ok_or_else(|| {
+                                StoreError::Validation(format!(
+                                    "fs_mount_events row for {mount} has present = 1 without volume_id"
+                                ))
+                            })?;
+                        present_mounts.insert(mount, volume_id);
                     }
                     present => {
                         return Err(StoreError::Validation(format!(
@@ -2842,7 +3067,12 @@ impl SqliteHistoryStore {
             }
             let mut assembled = present_mounts
                 .iter()
-                .filter_map(|mount| filesystem_values.get(mount).cloned())
+                .filter_map(|(mount, volume_id)| {
+                    volume_values.get(volume_id).cloned().map(|mut fs| {
+                        fs.mount = mount.clone();
+                        fs
+                    })
+                })
                 .collect::<Vec<_>>();
             assembled.sort_unstable_by(|left, right| left.mount.cmp(&right.mount));
             filesystems_by_key.insert(key, assembled);
@@ -3031,13 +3261,34 @@ impl SqliteHistoryStore {
         let limit = query.limit.unwrap_or(120).clamp(1, 10_000);
         let rows = sqlx::query(
             r#"
-            SELECT captured_at_ms, mount, filesystem, fs_type, size_bytes, used_bytes,
-                   available_bytes, used_percent, inode_used_percent, inode_used, inode_total
-            FROM fs_samples
-            WHERE (?1 IS NULL OR captured_at_ms >= ?1)
-              AND (?2 IS NULL OR captured_at_ms <= ?2)
-              AND (?3 IS NULL OR mount = ?3)
-            ORDER BY captured_at_ms DESC, mount DESC
+            WITH mount_volumes AS (
+              SELECT DISTINCT mount, volume_id
+              FROM fs_mount_events
+              WHERE volume_id IS NOT NULL
+                AND (?3 IS NULL OR mount = ?3)
+            )
+            SELECT s.captured_at_ms, mv.mount, v.filesystem, v.fs_type, v.size_bytes,
+                   s.used_bytes, s.available_bytes, s.used_percent,
+                   s.inode_used_percent, s.inode_used, s.inode_total
+            FROM fs_volume_samples s
+            JOIN fs_volumes v ON v.volume_id = s.volume_id
+            JOIN mount_volumes mv ON mv.volume_id = s.volume_id
+            WHERE (?1 IS NULL OR s.captured_at_ms >= ?1)
+              AND (?2 IS NULL OR s.captured_at_ms <= ?2)
+              AND EXISTS (
+                SELECT 1
+                FROM fs_mount_events e
+                WHERE e.mount = mv.mount
+                  AND e.captured_at_ms = (
+                    SELECT MAX(prev.captured_at_ms)
+                    FROM fs_mount_events prev
+                    WHERE prev.mount = mv.mount
+                      AND prev.captured_at_ms <= s.captured_at_ms
+                  )
+                  AND e.present = 1
+                  AND e.volume_id = s.volume_id
+              )
+            ORDER BY s.captured_at_ms DESC, mv.mount DESC
             LIMIT ?4
             "#,
         )
@@ -3611,20 +3862,20 @@ impl SqliteHistoryStore {
         let batch_size = batch_size.max(1);
         let mut deleted = 0_u64;
 
-        // 1. Expired fs_samples rows (keeping each mount's newest carry-forward floor).
+        // 1. Expired fs_volume_samples rows (WITHOUT ROWID; keeping each volume's newest carry-forward floor).
         loop {
             let batch_deleted = sqlx::query(
                 r#"
-                DELETE FROM fs_samples
-                WHERE rowid IN (
-                  SELECT rowid FROM fs_samples
+                DELETE FROM fs_volume_samples
+                WHERE (volume_id, captured_at_ms) IN (
+                  SELECT volume_id, captured_at_ms FROM fs_volume_samples
                   WHERE captured_at_ms < ?1
                     AND captured_at_ms < (
                       SELECT MAX(newest.captured_at_ms)
-                      FROM fs_samples newest
-                      WHERE newest.mount = fs_samples.mount
+                      FROM fs_volume_samples newest
+                      WHERE newest.volume_id = fs_volume_samples.volume_id
                     )
-                  ORDER BY captured_at_ms, mount
+                  ORDER BY captured_at_ms, volume_id
                   LIMIT ?2
                 )
                 "#,
@@ -3697,9 +3948,9 @@ impl SqliteHistoryStore {
             });
         }
 
-        // 3. Gone mounts: drain fs_samples in bounded batches first, then
-        // fs_mount_events oldest-first so an interrupted pass keeps the latest
-        // present = 0 marker and resumes cleanly on the next pass.
+        // 3. Gone mounts: drain fs_mount_events oldest-first in bounded batches so
+        // an interrupted pass keeps the latest present = 0 marker and resumes
+        // cleanly on the next pass, then remove the mount from fs_mounts.
         let gone_mounts = sqlx::query_scalar::<_, String>(
             r#"
             SELECT e.mount
@@ -3719,42 +3970,6 @@ impl SqliteHistoryStore {
         .await?;
 
         for mount in gone_mounts {
-            loop {
-                let batch_deleted = sqlx::query(
-                    r#"
-                    DELETE FROM fs_samples
-                    WHERE rowid IN (
-                      SELECT rowid FROM fs_samples
-                      WHERE mount = ?1
-                      LIMIT ?2
-                    )
-                    "#,
-                )
-                .bind(&mount)
-                .bind(batch_size)
-                .execute(&self.pool)
-                .await?
-                .rows_affected();
-                deleted = deleted.saturating_add(batch_deleted);
-                if batch_deleted < batch_size as u64 {
-                    break;
-                }
-                if budget_exceeded(deadline) {
-                    return Ok(PruneBatchOutcome {
-                        deleted,
-                        budget_exhausted: true,
-                    });
-                }
-                yield_once().await;
-            }
-
-            if budget_exceeded(deadline) {
-                return Ok(PruneBatchOutcome {
-                    deleted,
-                    budget_exhausted: true,
-                });
-            }
-
             loop {
                 let batch_deleted = sqlx::query(
                     r#"
@@ -3783,6 +3998,86 @@ impl SqliteHistoryStore {
                     });
                 }
                 yield_once().await;
+            }
+
+            sqlx::query("DELETE FROM fs_mounts WHERE mount = ?1")
+                .bind(&mount)
+                .execute(&self.pool)
+                .await?;
+
+            if budget_exceeded(deadline) {
+                return Ok(PruneBatchOutcome {
+                    deleted,
+                    budget_exhausted: true,
+                });
+            }
+        }
+
+        // 4. Orphaned volumes (no remaining references in fs_mounts or fs_mount_events):
+        // drain fs_volume_samples in bounded batches, delete the fs_volumes row, and
+        // evict the deleted volume_id from the writer's in-memory cache.
+        let orphan_volumes = sqlx::query_scalar::<_, i64>(
+            r#"
+            SELECT v.volume_id
+            FROM fs_volumes v
+            WHERE NOT EXISTS (SELECT 1 FROM fs_mounts m WHERE m.volume_id = v.volume_id)
+              AND NOT EXISTS (SELECT 1 FROM fs_mount_events e WHERE e.volume_id = v.volume_id)
+            ORDER BY v.volume_id
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        for volume_id in orphan_volumes {
+            loop {
+                let batch_deleted = sqlx::query(
+                    r#"
+                    DELETE FROM fs_volume_samples
+                    WHERE (volume_id, captured_at_ms) IN (
+                      SELECT volume_id, captured_at_ms FROM fs_volume_samples
+                      WHERE volume_id = ?1
+                      ORDER BY captured_at_ms ASC
+                      LIMIT ?2
+                    )
+                    "#,
+                )
+                .bind(volume_id)
+                .bind(batch_size)
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
+                deleted = deleted.saturating_add(batch_deleted);
+                if batch_deleted < batch_size as u64 {
+                    break;
+                }
+                if budget_exceeded(deadline) {
+                    return Ok(PruneBatchOutcome {
+                        deleted,
+                        budget_exhausted: true,
+                    });
+                }
+                yield_once().await;
+            }
+
+            let removed = sqlx::query(
+                r#"
+                DELETE FROM fs_volumes
+                WHERE volume_id = ?1
+                  AND NOT EXISTS (SELECT 1 FROM fs_mounts m WHERE m.volume_id = ?1)
+                  AND NOT EXISTS (SELECT 1 FROM fs_mount_events e WHERE e.volume_id = ?1)
+                  AND NOT EXISTS (SELECT 1 FROM fs_volume_samples s WHERE s.volume_id = ?1)
+                "#,
+            )
+            .bind(volume_id)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+            if removed > 0 {
+                let mut fs_state = self.filesystem_state.lock().map_err(|_| {
+                    StoreError::Validation("filesystem cache mutex is poisoned".to_string())
+                })?;
+                fs_state.volume_ids.retain(|_, cached| *cached != volume_id);
+                fs_state.last_volume_samples.remove(&volume_id);
             }
 
             if budget_exceeded(deadline) {
@@ -4602,30 +4897,34 @@ fn optional_rank(
         .transpose()
 }
 
-fn filesystem_snapshot_from_row(
+fn volume_snapshot_from_row(
     row: &sqlx::sqlite::SqliteRow,
-) -> Result<FilesystemSnapshot, StoreError> {
-    Ok(FilesystemSnapshot {
-        filesystem: row.try_get("filesystem")?,
-        fs_type: row.try_get("fs_type")?,
-        size_bytes: from_i64(row.try_get("size_bytes")?, "filesystem size bytes")?,
-        used_bytes: from_i64(row.try_get("used_bytes")?, "filesystem used bytes")?,
-        available_bytes: from_i64(
-            row.try_get("available_bytes")?,
-            "filesystem available bytes",
-        )?,
-        used_percent: row.try_get("used_percent")?,
-        mount: row.try_get("mount")?,
-        inode_used_percent: row.try_get("inode_used_percent")?,
-        inode_used: row
-            .try_get::<Option<i64>, _>("inode_used")?
-            .map(|value| from_i64(value, "filesystem inode used"))
-            .transpose()?,
-        inode_total: row
-            .try_get::<Option<i64>, _>("inode_total")?
-            .map(|value| from_i64(value, "filesystem inode total"))
-            .transpose()?,
-    })
+) -> Result<(i64, FilesystemSnapshot), StoreError> {
+    let volume_id: i64 = row.try_get("volume_id")?;
+    Ok((
+        volume_id,
+        FilesystemSnapshot {
+            filesystem: row.try_get("filesystem")?,
+            fs_type: row.try_get("fs_type")?,
+            size_bytes: from_i64(row.try_get("size_bytes")?, "filesystem size bytes")?,
+            used_bytes: from_i64(row.try_get("used_bytes")?, "filesystem used bytes")?,
+            available_bytes: from_i64(
+                row.try_get("available_bytes")?,
+                "filesystem available bytes",
+            )?,
+            used_percent: row.try_get("used_percent")?,
+            mount: String::new(),
+            inode_used_percent: row.try_get("inode_used_percent")?,
+            inode_used: row
+                .try_get::<Option<i64>, _>("inode_used")?
+                .map(|value| from_i64(value, "filesystem inode used"))
+                .transpose()?,
+            inode_total: row
+                .try_get::<Option<i64>, _>("inode_total")?
+                .map(|value| from_i64(value, "filesystem inode total"))
+                .transpose()?,
+        },
+    ))
 }
 
 fn tier_bucket_from_row(row: sqlx::sqlite::SqliteRow) -> Result<TierBucket, StoreError> {

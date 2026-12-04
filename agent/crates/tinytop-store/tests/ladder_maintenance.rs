@@ -943,7 +943,7 @@ async fn detail_rows_written_at_detail_interval() {
     assert_eq!(report.detail_rows, 4);
 
     let pool = fixture.pool().await;
-    let fs_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_samples")
+    let fs_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_volume_samples")
         .fetch_one(&pool)
         .await
         .expect("filesystem detail count");
@@ -956,7 +956,7 @@ async fn detail_rows_written_at_detail_interval() {
         "unchanged enumerations and same-stamp replacements write no filesystem row"
     );
     assert_eq!(process_rows, 2);
-    let cached_fs_percent: f64 = sqlx::query_scalar("SELECT used_percent FROM fs_samples")
+    let cached_fs_percent: f64 = sqlx::query_scalar("SELECT used_percent FROM fs_volume_samples")
         .fetch_one(&pool)
         .await
         .expect("cached filesystem detail value");
@@ -1239,33 +1239,44 @@ async fn prune_detail_history_batched_respects_batch_limit_and_time_budget_and_r
     let store = fixture.store().await;
     let pool = fixture.pool().await;
 
-    // Seed 12 expired rows for active mount "/" (timestamps 1..=12),
-    // 12 rows + 3 mount events (ending in present=0) for gone mount "/ephemeral",
+    // Seed 12 expired rows for active volume 1 ("/") (timestamps 1..=12),
+    // 12 rows + 3 mount events (ending in present=0) for gone mount "/ephemeral" on volume 2,
     // and 12 expired minute-tier process rows.
     let mut tx = pool.begin().await.expect("seed tx");
     sqlx::query("INSERT INTO process_commands (command_id, command) VALUES (1, 'worker')")
         .execute(&mut *tx)
         .await
         .expect("seed command");
+    sqlx::query(
+        "INSERT INTO fs_volumes (volume_id, filesystem, fs_type, size_bytes, mount_scope)
+         VALUES (1, '/dev/sda1', 'ext4', 100, ''), (2, '/dev/sdb1', 'ext4', 100, '')",
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("seed volumes");
+    sqlx::query("INSERT INTO fs_mounts (mount, volume_id, present) VALUES ('/', 1, 1), ('/ephemeral', 2, 0)")
+        .execute(&mut *tx)
+        .await
+        .expect("seed mounts");
     for ts in 1_i64..=12 {
         sqlx::query(
-            "INSERT INTO fs_samples (captured_at_ms, mount, filesystem, fs_type, size_bytes, used_bytes, available_bytes, used_percent)
-             VALUES (?1, '/', '/dev/sda1', 'ext4', 100, ?2, 50, 50.0)",
+            "INSERT INTO fs_volume_samples (volume_id, captured_at_ms, used_bytes, available_bytes, used_percent)
+             VALUES (1, ?1, ?2, 50, 50.0)",
         )
         .bind(ts * 1_000)
         .bind(ts)
         .execute(&mut *tx)
         .await
-        .expect("seed active fs_samples");
+        .expect("seed active fs_volume_samples");
         sqlx::query(
-            "INSERT INTO fs_samples (captured_at_ms, mount, filesystem, fs_type, size_bytes, used_bytes, available_bytes, used_percent)
-             VALUES (?1, '/ephemeral', '/dev/sdb1', 'ext4', 100, ?2, 50, 50.0)",
+            "INSERT INTO fs_volume_samples (volume_id, captured_at_ms, used_bytes, available_bytes, used_percent)
+             VALUES (2, ?1, ?2, 50, 50.0)",
         )
         .bind(ts * 1_000)
         .bind(ts)
         .execute(&mut *tx)
         .await
-        .expect("seed gone fs_samples");
+        .expect("seed gone fs_volume_samples");
         sqlx::query(
             "INSERT INTO process_samples (captured_at_ms, rank, pid, command_id, cpu_percent, memory_percent, rss_bytes)
              VALUES (?1, 0, 42, 1, 1.0, 1.0, 100)",
@@ -1275,18 +1286,23 @@ async fn prune_detail_history_batched_respects_batch_limit_and_time_budget_and_r
         .await
         .expect("seed process_samples");
     }
-    for (ts, present) in [(1_000_i64, 1_i64), (5_000, 1), (12_000, 0)] {
+    for (ts, volume_id, present) in [
+        (1_000_i64, Some(2_i64), 1_i64),
+        (5_000, Some(2), 1),
+        (12_000, None, 0),
+    ] {
         sqlx::query(
-            "INSERT INTO fs_mount_events (captured_at_ms, mount, present) VALUES (?1, '/ephemeral', ?2)",
+            "INSERT INTO fs_mount_events (captured_at_ms, mount, volume_id, present) VALUES (?1, '/ephemeral', ?2, ?3)",
         )
         .bind(ts)
+        .bind(volume_id)
         .bind(present)
         .execute(&mut *tx)
         .await
         .expect("seed gone mount events");
     }
     sqlx::query(
-        "INSERT INTO fs_mount_events (captured_at_ms, mount, present) VALUES (1000, '/', 1)",
+        "INSERT INTO fs_mount_events (captured_at_ms, mount, volume_id, present) VALUES (1000, '/', 1, 1)",
     )
     .execute(&mut *tx)
     .await
@@ -1320,15 +1336,21 @@ async fn prune_detail_history_batched_respects_batch_limit_and_time_budget_and_r
         .expect("follow-up pass should drain remaining expired rows");
     assert!(!rest.budget_exhausted);
 
-    let active_fs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_samples WHERE mount = '/'")
-        .fetch_one(&pool)
-        .await
-        .expect("count active fs");
+    let active_fs: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM fs_volume_samples WHERE volume_id = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("count active fs");
     let gone_fs: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM fs_samples WHERE mount = '/ephemeral'")
+        sqlx::query_scalar("SELECT COUNT(*) FROM fs_volume_samples WHERE volume_id = 2")
             .fetch_one(&pool)
             .await
             .expect("count gone fs");
+    let gone_volumes: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM fs_volumes WHERE volume_id = 2")
+            .fetch_one(&pool)
+            .await
+            .expect("count gone volumes");
     let gone_events: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM fs_mount_events WHERE mount = '/ephemeral'")
             .fetch_one(&pool)
@@ -1341,11 +1363,15 @@ async fn prune_detail_history_batched_respects_batch_limit_and_time_budget_and_r
 
     assert_eq!(
         active_fs, 1,
-        "active mount keeps its newest carry-forward floor"
+        "active volume keeps its newest carry-forward floor"
     );
     assert_eq!(
         gone_fs, 0,
-        "gone mount fs_samples must be completely drained"
+        "orphaned gone-mount volume samples must be completely drained"
+    );
+    assert_eq!(
+        gone_volumes, 0,
+        "orphaned gone-mount volume row must be removed"
     );
     assert_eq!(
         gone_events, 0,

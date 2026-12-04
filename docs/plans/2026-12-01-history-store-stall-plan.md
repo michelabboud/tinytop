@@ -1,7 +1,7 @@
 # History store stall and 19 GB growth — plan
 
 - **Status:** approved 2026-12-01 (Michel: "follow your plan, go"), running
-- **Written / approved / last updated:** 2026-12-01 / 2026-12-01 / 2026-12-04 (T1 0.16.0, T2 0.16.1, T3 0.16.2 complete; T4 awaiting D1)
+- **Written / approved / last updated:** 2026-12-01 / 2026-12-01 / 2026-12-04 (T1 0.16.0, T2 0.16.1, T3 0.16.2, T4 0.17.0 complete; T5 next)
 - **Dev mode:** mvp (no `Dev mode:` line in `CLAUDE.md`; the rulebook's default for a project without one)
 - **Coordinator:** the Claude Code session that wrote this plan. **Tasks run back to back:** when a task's close-out chain finishes, the next one starts in the same turn.
 - **Execution and communication mode:** in-process subagents through the Agent tool, **one at a time**. Reasons measured on 2026-12-01: the working filesystem is at 97 % (35 GB free, the 3 % floor), `agent/target` is already 5.8 GB, so a second target directory per lane does not fit; and T1–T4 share `lib.rs`, `writer.rs` and the settings struct. A lane returns its close-out to the coordinator, which reads the diff and runs the close-out chain. A subagent's message is a report, never completion evidence: the coordinator re-runs the verification gates itself.
@@ -25,7 +25,7 @@ Mode: mvp. TinyTop is a loopback-only dashboard (`127.0.0.1:4274`) with no login
 
 - **D0. Container-runtime mounts are ignored by default and opt-in in Settings** (Michel: "we should ignore docker mounts or add them as an opt-in option in setting but default should be off").
 - **D2. The existing fs rows are to be removed.** Michel asked whether to delete the Docker-mount rows or truncate the whole fs table. Recommendation and route: neither in place. T5 retires the 19 GB file by rename into quarantine (recoverable, no copy, no disk needed) and carries the small tables over. Deleting 29.5 M rows in place would take hours on the one connection and would not shrink the file. Final deletion of the quarantined file is a separate approval (rule 10.3).
-- **D1. Pending:** the better storage model for filesystem data (Michel: "let's think of a better storage way for this type of data, show me example rows"). Options and example rows were shown in the conversation and in the artifact. T4 does not start until Michel picks.
+- **D1. Approved 2026-12-04 (Option C + virtual-fs isolation + configurable defaults, ADR 0039):** Schema v7 normalizes filesystem history into `fs_volumes`, `fs_mounts`, `fs_volume_samples` (`WITHOUT ROWID`), and volume-linked `fs_mount_events`; `tmpfs`, `ramfs`, and `overlay` isolate per mount via `mount_scope = mount`; `filesystems.sampleChangeThresholdBytes` (default 1 GiB) and `filesystems.sampleHeartbeatMinutes` (default 15 min) are configurable in `Settings → History → Disk`.
 
 ## Tasks (sequential)
 

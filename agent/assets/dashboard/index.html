@@ -735,10 +735,18 @@
               <div class="settings-subtab-panel" id="settings-subpanel-history-disk" role="tabpanel" aria-labelledby="settings-subtab-history-disk" data-settings-subpanel="disk" data-subtab-parent="history" hidden>
                 <fieldset class="settings-group history-ladder-settings-group">
                   <legend class="settings-legend">Disk guard<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-history-disk" aria-label="About the disk guard">?</button></legend>
-                  <p class="settings-help-text" id="help-history-disk" hidden>How often the daemon samples filesystem detail and checks its own footprint. Below the minimum free space it stops writing history rather than filling the disk — so this is the setting that decides whether TinyTop can ever be the reason a machine runs out of room.</p>
+                  <p class="settings-help-text" id="help-history-disk" hidden>Controls filesystem sampling cadence, volume history write suppression, and free-space protection. A volume writes a new history row when used space changes by at least the change threshold (0 stores every change) or when the heartbeat interval elapses. Below minimum free space TinyTop stops writing history rather than filling the disk.</p>
                   <label>
                     <span>Filesystem check seconds</span>
                     <input id="daemon-detail-interval-sec" type="number" min="15" max="3600" step="1" />
+                  </label>
+                  <label>
+                    <span>FS change threshold MiB</span>
+                    <input id="daemon-fs-change-threshold-mib" type="number" min="0" max="102400" step="1" />
+                  </label>
+                  <label>
+                    <span>FS heartbeat minutes</span>
+                    <input id="daemon-fs-heartbeat-minutes" type="number" min="1" max="1440" step="1" />
                   </label>
                   <label>
                     <span>Disk check minutes</span>

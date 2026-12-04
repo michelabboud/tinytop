@@ -3253,11 +3253,21 @@ pub(crate) mod tests {
             opted_in_json["filesystems"].as_array().map(Vec::len),
             Some(3_002)
         );
+        let default_fs_bytes = serde_json::to_vec(&default_json["filesystems"])
+            .expect("serialize default filesystems")
+            .len();
+        let opted_in_fs_bytes = serde_json::to_vec(&opted_in_json["filesystems"])
+            .expect("serialize opted-in filesystems")
+            .len();
         let opted_in_bytes = serde_json::to_vec(&opted_in_json)
             .expect("serialize opted-in snapshot")
             .len();
         assert!(
-            opted_in_bytes > default_bytes * 20,
+            opted_in_fs_bytes > default_fs_bytes * 100,
+            "default_fs={default_fs_bytes}B opted_in_fs={opted_in_fs_bytes}B"
+        );
+        assert!(
+            opted_in_bytes > default_bytes + 500_000,
             "default={default_bytes}B opted_in={opted_in_bytes}B"
         );
     }

@@ -173,12 +173,14 @@ async fn fresh_database_is_created_at_schema_version_4() {
     drop(store);
 
     let pool = verification_pool(&fixture.url).await;
-    assert_eq!(schema_version(&pool).await, 6);
+    assert_eq!(schema_version(&pool).await, 7);
     for table in [
         "metric_rollups_5m",
         "metric_rollups_1h",
         "history_state",
-        "fs_samples",
+        "fs_volumes",
+        "fs_mounts",
+        "fs_volume_samples",
         "process_commands",
         "process_samples",
         "process_samples_fast",
@@ -187,6 +189,10 @@ async fn fresh_database_is_created_at_schema_version_4() {
     ] {
         assert!(table_exists(&pool, table).await, "missing table {table}");
     }
+    assert!(
+        !table_exists(&pool, "fs_samples").await,
+        "legacy fs_samples table must not exist in schema v7"
+    );
     assert!(
         column_exists(&pool, "metric_rollups_1m", "min_cpu_usage_percent").await,
         "metric_rollups_1m should contain min_cpu_usage_percent"
@@ -354,7 +360,7 @@ async fn reconnect_completes_an_interrupted_post_schema_vacuum() {
             .fetch_one(&pool)
             .await
             .expect("schemaMigrated marker count after resumed completion");
-    assert_eq!(marker_count, 6);
+    assert_eq!(marker_count, 7);
     let freelist_after: i64 = sqlx::query_scalar("PRAGMA freelist_count")
         .fetch_one(&pool)
         .await
@@ -418,7 +424,7 @@ async fn crash_after_schema_commit_is_recovered_on_next_connect() {
             .fetch_one(&pool)
             .await
             .expect("post-recovery schemaMigrated marker count");
-    assert_eq!(marker_count_after, 6);
+    assert_eq!(marker_count_after, 7);
     let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
         .fetch_one(&pool)
         .await
@@ -710,7 +716,7 @@ async fn verify_successful_migration(fixture: &TempDatabase, seeded: &SeededV0) 
     pre_image_pool.close().await;
 
     let pool = verification_pool(&fixture.url).await;
-    assert_eq!(schema_version(&pool).await, 6);
+    assert_eq!(schema_version(&pool).await, 7);
     let cutoff_ms = seeded.now_ms - SNAPSHOT_JSON_KEEP_MS;
     let recent_assembleable_rows: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM metric_samples WHERE captured_at_ms >= ? AND identity_id IS NOT NULL",
@@ -754,7 +760,7 @@ async fn verify_successful_migration(fixture: &TempDatabase, seeded: &SeededV0) 
             .fetch_one(&pool)
             .await
             .expect("schemaMigrated marker count");
-    assert_eq!(marker_count, 6);
+    assert_eq!(marker_count, 7);
     pool.close().await;
 
     let bytes_after = std::fs::metadata(&fixture.path)
@@ -849,7 +855,9 @@ async fn assert_complete_v0_schema_survived(pool: &SqlitePool, now_ms: i64) {
         "idx_metric_rollups_1m_newest",
         "idx_metric_rollups_5m_newest",
         "idx_metric_rollups_1h_newest",
-        "idx_fs_samples_mount_time",
+        "idx_fs_mounts_volume",
+        "idx_fs_volume_samples_time",
+        "idx_fs_mount_events_volume",
         "idx_process_samples_time",
         "idx_process_samples_command",
         "idx_process_samples_fast_command",

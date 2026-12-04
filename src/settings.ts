@@ -9,6 +9,8 @@ export type DashboardSettings = {
   redactionDefault: boolean;
   filesystems: {
     includeContainerMounts: boolean;
+    sampleChangeThresholdBytes: number;
+    sampleHeartbeatMinutes: number;
   };
   thresholds: {
     cpuWarn: number;
@@ -38,6 +40,12 @@ export const DEFAULT_TOP_PROCESS_COUNT = 12;
 export const MIN_TOP_PROCESS_COUNT = 1;
 export const MAX_TOP_PROCESS_COUNT = 50;
 
+export const DEFAULT_FS_SAMPLE_CHANGE_THRESHOLD_BYTES = 1_073_741_824;
+export const MAX_FS_SAMPLE_CHANGE_THRESHOLD_BYTES = 100 * 1_073_741_824;
+export const DEFAULT_FS_SAMPLE_HEARTBEAT_MINUTES = 15;
+export const MIN_FS_SAMPLE_HEARTBEAT_MINUTES = 1;
+export const MAX_FS_SAMPLE_HEARTBEAT_MINUTES = 1_440;
+
 export const DEFAULT_DASHBOARD_SETTINGS: DashboardSettings = {
   defaultTheme: "midnight",
   defaultGraphMode: "line",
@@ -49,6 +57,8 @@ export const DEFAULT_DASHBOARD_SETTINGS: DashboardSettings = {
   redactionDefault: false,
   filesystems: {
     includeContainerMounts: false,
+    sampleChangeThresholdBytes: DEFAULT_FS_SAMPLE_CHANGE_THRESHOLD_BYTES,
+    sampleHeartbeatMinutes: DEFAULT_FS_SAMPLE_HEARTBEAT_MINUTES,
   },
   thresholds: {
     cpuWarn: 80,
@@ -114,12 +124,29 @@ export function normalizeDashboardSettings(value: unknown): DashboardSettings {
     if (!incoming.filesystems || typeof incoming.filesystems !== "object" || Array.isArray(incoming.filesystems)) {
       throw new Error("filesystems must be an object");
     }
-    const rawInclude = (incoming.filesystems as Record<string, unknown>).includeContainerMounts;
+    const rawFs = incoming.filesystems as Record<string, unknown>;
+    const rawInclude = rawFs.includeContainerMounts;
     if (rawInclude !== undefined && typeof rawInclude !== "boolean") {
       throw new Error("filesystems.includeContainerMounts must be a boolean");
     }
+    const rawThreshold = rawFs.sampleChangeThresholdBytes;
+    if (
+      rawThreshold !== undefined &&
+      (typeof rawThreshold !== "number" || !Number.isInteger(rawThreshold))
+    ) {
+      throw new Error("filesystems.sampleChangeThresholdBytes must be an integer");
+    }
+    const rawHeartbeat = rawFs.sampleHeartbeatMinutes;
+    if (
+      rawHeartbeat !== undefined &&
+      (typeof rawHeartbeat !== "number" || !Number.isInteger(rawHeartbeat))
+    ) {
+      throw new Error("filesystems.sampleHeartbeatMinutes must be an integer");
+    }
     next.filesystems = {
       includeContainerMounts: rawInclude ?? next.filesystems.includeContainerMounts,
+      sampleChangeThresholdBytes: rawThreshold ?? next.filesystems.sampleChangeThresholdBytes,
+      sampleHeartbeatMinutes: rawHeartbeat ?? next.filesystems.sampleHeartbeatMinutes,
     };
   }
   next.thresholds = {
@@ -166,6 +193,18 @@ function validateDashboardSettings(settings: DashboardSettings): void {
   validateRange("retentionHours", settings.retentionHours, 1, 8_760);
   validateRange("rollupRetentionDays", settings.rollupRetentionDays, 1, 366);
   validateRange("topProcessCount", settings.topProcessCount, MIN_TOP_PROCESS_COUNT, MAX_TOP_PROCESS_COUNT);
+  validateRange(
+    "filesystems.sampleChangeThresholdBytes",
+    settings.filesystems.sampleChangeThresholdBytes,
+    0,
+    MAX_FS_SAMPLE_CHANGE_THRESHOLD_BYTES,
+  );
+  validateRange(
+    "filesystems.sampleHeartbeatMinutes",
+    settings.filesystems.sampleHeartbeatMinutes,
+    MIN_FS_SAMPLE_HEARTBEAT_MINUTES,
+    MAX_FS_SAMPLE_HEARTBEAT_MINUTES,
+  );
   validateRange("thresholds.cpuWarn", settings.thresholds.cpuWarn, 0, 100);
   validateRange("thresholds.cpuCritical", settings.thresholds.cpuCritical, 0, 100);
   validateRange("thresholds.memoryWarn", settings.thresholds.memoryWarn, 0, 100);
