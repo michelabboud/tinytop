@@ -2,10 +2,13 @@
 
 ## Current Version
 
-- Version: `0.23.0`
+- Version: `0.24.0`
 - Date: 2026-12-04
 - Status: **Track 4 plan (Option C — Windows & macOS full parity)** (`docs/plans/2026-12-04-track-4-windows-macos-plan.md`,
-  authorized 2026-12-04) **IN PROGRESS — Phase 4A (`0.23.0`) complete, Phase 4B (`0.24.0` GPU backends) next.**
+  authorized 2026-12-04) **IN PROGRESS — Phases 4A (`0.23.0`) & 4B (`0.24.0`) complete, Phase 4C (`0.25.0` native service UX) next.**
+  **0.24.0** (Track 4B, ADR 0042) implemented native Windows GPU (DXGI + PDH adapter/VRAM/per-PID busy) and macOS GPU
+  (IOKit `IOAccelerator` / `AGXAccelerator` utilization/memory/temperature) backends reusing already-locked platform
+  crates, wired into `SysinfoCollector`, with cross-platform parser tests and clean Windows/macOS cross-target clippy.
   **0.23.0** (Track 4A) fixed Windows/macOS `common.rs` CPU list rebuild & `200 ms` first-tick window (`B8`/`A-HIGH2`),
   sanitized process command newlines (`B9`), and added Disk I/O, Network I/O, and opt-in Thermals via `sysinfo`
   (zero new crates) with cross-platform unit tests and Windows/macOS cross-target verification.

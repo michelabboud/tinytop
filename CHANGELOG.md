@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.24.0 - 2026-12-04
+
+Track 4, Phase 4B (`docs/plans/2026-12-04-track-4-windows-macos-plan.md`, ADR 0042): native Windows (DXGI + PDH) and macOS (IOKit `IOAccelerator`) GPU telemetry backends.
+
+- **Windows GPU backend (`gpu/windows.rs`).** Implemented `WindowsGpuBackend` using already-locked `windows =0.62.2` (zero new crates in `Cargo.lock`): enumerates hardware adapters via DXGI (`IDXGIFactory1::EnumAdapters1`, skipping software WARP adapters), queries live local VRAM via `IDXGIAdapter3::QueryVideoMemoryInfo`, and reads adapter-level and per-PID GPU engine utilization via RAII-guarded PDH `\GPU Engine(*)\Utilization Percentage` queries.
+- **macOS GPU backend (`gpu/macos.rs`).** Implemented `MacOsGpuBackend` using already-locked `objc2-io-kit =0.3.2` and `objc2-core-foundation =0.3.2` (zero new crates in `Cargo.lock`): enumerates `IOAccelerator` entries (Apple Silicon `AGXAccelerator` and Intel/AMD PCI GPUs) with RAII `IOObjectRelease` guards and extracts `Device Utilization %`, VRAM / unified memory usage, and GPU temperature from `PerformanceStatistics`.
+- **Wired into `SysinfoCollector` (`common.rs`).** Native Windows and macOS collectors now detect and attach GPU adapter telemetry and per-PID GPU % automatically, degrading cleanly to empty on headless VMs.
+- **Cross-platform parser tests (`gpu/parsers.rs`).** Added unit tests covering PDH instance parsing, multi-engine busiest-engine aggregation, Apple Silicon/AMD/Intel vendor normalization, and `PerformanceStatistics` bounds; verified zero-warning cross-target `cargo clippy` on `x86_64-pc-windows-msvc` and `aarch64-apple-darwin`.
+
 ## 0.23.0 - 2026-12-04
 
 Track 4, Phase 4A (`docs/plans/2026-12-04-track-4-windows-macos-plan.md`): cross-platform collector parity for native Windows and macOS (`common.rs`).

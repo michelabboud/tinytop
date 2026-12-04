@@ -6,6 +6,8 @@ use tinytop_types::{GpuSnapshot, SystemSnapshot};
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[allow(dead_code)]
+pub(crate) mod parsers;
 #[cfg(target_os = "windows")]
 mod windows;
 

@@ -1,6 +1,6 @@
 [package]
 name = "tinytop-collectors"
-version = "0.23.0"
+version = "0.24.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -9,8 +9,8 @@ repository.workspace = true
 [features]
 default = ["linux-collector"]
 linux-collector = ["dep:procfs", "dep:rustix"]
-macos-collector = []
-windows-collector = []
+macos-collector = ["dep:objc2-core-foundation", "dep:objc2-io-kit"]
+windows-collector = ["dep:windows"]
 
 [dependencies]
 serde_json.workspace = true
@@ -23,6 +23,30 @@ procfs = { workspace = true, optional = true }
 # Safe statvfs(2) wrapper: reads per-mount inode counts (f_files/f_ffree) without
 # shelling out to `df -i`, preserving the collector's no-subprocess invariant (ADR 0012).
 rustix = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# Already locked via `sysinfo =0.39.5` (ADR 0042): native DXGI + PDH GPU telemetry.
+windows = { version = "=0.62.2", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_Performance",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Already locked via `sysinfo =0.39.5` (ADR 0042): native IOKit IOAccelerator GPU telemetry.
+objc2-core-foundation = { version = "=0.3.2", optional = true, default-features = false, features = [
+    "std",
+    "CFBase",
+    "CFData",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
+objc2-io-kit = { version = "=0.3.2", optional = true, default-features = false, features = [
+    "std",
+    "libc",
+] }
 
 [dev-dependencies]
 sysinfo.workspace = true

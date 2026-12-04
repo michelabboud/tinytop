@@ -14,6 +14,7 @@ use tinytop_types::{
 use crate::{
     CollectorConfig, CollectorError, CollectorResult,
     container_mounts::is_container_runtime_mount,
+    gpu::{self, GpuAdapter, GpuBackend},
     process_rank::rank_processes,
     sysinfo_helpers::{
         compute_rate_per_sec, is_loopback_interface, normalize_component_sensor,
@@ -35,6 +36,9 @@ pub struct SysinfoCollector {
     io_disks: Disks,
     networks: Networks,
     components: Option<Components>,
+    gpu_backend: Option<Box<dyn GpuBackend>>,
+    gpu_initialized: bool,
+    gpu_adapters: Vec<GpuAdapter>,
     initialized: bool,
     last_io_at: Option<Instant>,
     config: CollectorConfig,
@@ -48,6 +52,9 @@ impl Default for SysinfoCollector {
             io_disks: Disks::new(),
             networks: Networks::new(),
             components: None,
+            gpu_backend: None,
+            gpu_initialized: false,
+            gpu_adapters: Vec::new(),
             initialized: false,
             last_io_at: None,
             config: CollectorConfig::default(),
@@ -110,7 +117,7 @@ impl SysinfoCollector {
         let total_swap = self.system.total_swap();
         let used_swap = self.system.used_swap();
 
-        Ok(SystemSnapshot {
+        let mut snapshot = SystemSnapshot {
             timestamp: now_rfc3339()?,
             filesystems_captured_at_ms: Some(slow.captured_at_ms),
             identity: IdentitySnapshot {
@@ -163,7 +170,24 @@ impl SysinfoCollector {
             sensors,
             disk_io,
             network_io,
-        })
+        };
+        self.attach_gpu(&mut snapshot);
+        Ok(snapshot)
+    }
+
+    fn attach_gpu(&mut self, snapshot: &mut SystemSnapshot) {
+        if !self.gpu_initialized {
+            self.gpu_initialized = true;
+            if let Some(mut backend) = gpu::detect_backend() {
+                self.gpu_adapters = backend.detect();
+                self.gpu_backend = Some(backend);
+            }
+        }
+        if let Some(backend) = self.gpu_backend.as_mut() {
+            let samples = backend.sample();
+            let busy = backend.process_busy();
+            gpu::attach_gpu(snapshot, &self.gpu_adapters, &samples, &busy);
+        }
     }
 
     fn refresh(&mut self) -> (Option<DiskIoSnapshot>, Option<NetworkIoSnapshot>) {
