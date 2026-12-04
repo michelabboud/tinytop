@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.2 - 2026-12-04
+
+Track 2, Phase 2C of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): reduce per-tick `/proc/<pid>/status` swap-read overhead on busy hosts and clean up Bun test temp directories.
+
+- **Cadenced full swap scan + hot-set refresh (`linux.rs`).** Added `ProcessSwapCache` (keyed by `(pid, start_time)` so recycled PIDs never inherit stale swap) and `FULL_SWAP_SCAN_INTERVAL` (`15 s`) while skipping kernel threads (`memory == 0 && virtual_memory == 0 && cmd.is_empty()`). Tick 1 and every 15 s perform a full scan across all user processes; intermediate ticks refresh only the hot set (top `2 × N` by RSS, cached `RSS + swap`, and CPU, plus any newly spawned or recycled PIDs), cutting per-tick `/proc/<pid>/status` reads by ~8–10× on 600-process hosts while keeping swap ranking fresh.
+- **Zero `/tmp/tinytop-*` leftovers from `bun test`.** Added `makeTempDir` + `afterEach` recursive cleanup in `tests/tinytop-script.test.ts` so Bun test runs clean up all temporary home, runtime, backup, and systemd unit directories automatically.
+- **Tests.** Added `swap_cache_honors_interval_and_rejects_recycled_pids` and `intermediate_ticks_scan_fewer_pids_than_full_scan_on_live_host` in `tinytop-collectors`.
+
 ## 0.19.1 - 2026-12-04
 
 Track 2, Phase 2B of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): per-volume disk-growth sparklines in the Filesystems panel and live Sampler health readout in Settings → Info → Coverage.

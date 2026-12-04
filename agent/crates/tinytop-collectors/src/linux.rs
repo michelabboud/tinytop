@@ -201,6 +201,32 @@ impl SwapScanStats {
     }
 }
 
+/// Minimum interval between full `/proc/<pid>/status` swap scans across all
+/// user-space processes. Intermediate ticks refresh the hot set (top RSS,
+/// top cached RSS+swap, top CPU, and any newly spawned or recycled PIDs) while
+/// reusing the `(pid, start_time)`-keyed cache for quiet processes.
+pub const FULL_SWAP_SCAN_INTERVAL: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Default)]
+struct ProcessSwapCache {
+    entries: HashMap<u32, (u64, Option<u64>)>,
+    last_full_scan: Option<Instant>,
+}
+
+impl ProcessSwapCache {
+    fn full_scan_due(&self, now: Instant) -> bool {
+        self.last_full_scan
+            .is_none_or(|last| now.saturating_duration_since(last) >= FULL_SWAP_SCAN_INTERVAL)
+    }
+
+    fn cached_swap(&self, pid: u32, start_time: u64) -> Option<Option<u64>> {
+        self.entries
+            .get(&pid)
+            .filter(|(cached_start, _)| *cached_start == start_time)
+            .map(|(_, swap)| *swap)
+    }
+}
+
 /// Decides which over-budget swap reads are worth a warning line.
 ///
 /// It takes the time as a parameter and returns the text instead of writing
@@ -262,6 +288,7 @@ pub struct LinuxCollector {
     thermal_enabled: bool,
     thermal_extra_chips: Vec<String>,
     last_swap_scan: Option<SwapScanStats>,
+    swap_cache: ProcessSwapCache,
     swap_budget_warning: SwapBudgetWarning,
     /// When the process table was last refreshed, on the real clock (not
     /// `clock`, which tests replace): the interval it guards is one `sysinfo`
@@ -294,6 +321,7 @@ impl Default for LinuxCollector {
             thermal_enabled: false,
             thermal_extra_chips: Vec::new(),
             last_swap_scan: None,
+            swap_cache: ProcessSwapCache::default(),
             swap_budget_warning: SwapBudgetWarning::default(),
             last_process_refresh: None,
             #[cfg(test)]
@@ -325,6 +353,7 @@ impl LinuxCollector {
             thermal_enabled: false,
             thermal_extra_chips: Vec::new(),
             last_swap_scan: None,
+            swap_cache: ProcessSwapCache::default(),
             swap_budget_warning: SwapBudgetWarning::default(),
             last_process_refresh: None,
             #[cfg(test)]
@@ -447,6 +476,7 @@ impl LinuxCollector {
             self.previous_proc_stat_text.as_deref(),
             self.config.top_process_count,
             refresh_processes,
+            Some((&mut self.swap_cache, now)),
         )?;
         if refresh_processes {
             // Stamped after the refresh returned, so this reading is never
@@ -642,7 +672,13 @@ pub fn collect_fast_sources(
     previous_proc_stat_text: Option<&str>,
     top_process_count: usize,
 ) -> CollectorResult<LinuxFastSources> {
-    collect_fast_sources_with(system, previous_proc_stat_text, top_process_count, true)
+    collect_fast_sources_with(
+        system,
+        previous_proc_stat_text,
+        top_process_count,
+        true,
+        None,
+    )
 }
 
 /// [`collect_fast_sources`], with the process-table refresh made optional for
@@ -653,6 +689,7 @@ fn collect_fast_sources_with(
     previous_proc_stat_text: Option<&str>,
     top_process_count: usize,
     refresh_processes: bool,
+    swap_cache: Option<(&mut ProcessSwapCache, Instant)>,
 ) -> CollectorResult<LinuxFastSources> {
     let first_proc_stat = match previous_proc_stat_text {
         Some(text) => text.to_string(),
@@ -678,7 +715,8 @@ fn collect_fast_sources_with(
     // Store validation guarantees at least one process; retain the invariant at
     // the collector boundary if a future caller bypasses validated settings.
     let top_process_count = top_process_count.max(1);
-    let (ps_text, swap_scan) = sysinfo_process_text(system, meminfo.mem_total, top_process_count);
+    let (ps_text, swap_scan) =
+        sysinfo_process_text(system, meminfo.mem_total, top_process_count, swap_cache);
     Ok(LinuxFastSources {
         timestamp: OffsetDateTime::now_utc()
             .format(&Rfc3339)
@@ -1467,8 +1505,93 @@ fn sanitize_command_line(value: &str) -> String {
 /// Columns of a tab-separated process line; see [`parse_processes`].
 const PROCESS_TEXT_COLUMNS: usize = 10;
 
-/// Read the swap of every process, rank the whole process table, and write the
-/// set the sample keeps as tab-separated lines for [`parse_processes`].
+fn is_likely_kernel_thread(process: &sysinfo::Process) -> bool {
+    process.memory() == 0 && process.virtual_memory() == 0 && process.cmd().is_empty()
+}
+
+/// Select the PIDs whose `/proc/<pid>/status` should be read on this tick.
+///
+/// Full scans (first tick and once every [`FULL_SWAP_SCAN_INTERVAL`]) scan
+/// every non-kernel user process. Intermediate ticks scan only the hot set
+/// (top `2 * top_process_count` by RSS, by cached RSS+swap, and by CPU) plus
+/// any newly spawned or recycled PID not yet present in `swap_cache`.
+fn select_swap_scan_pids(
+    system: &System,
+    top_process_count: usize,
+    swap_cache: Option<(&ProcessSwapCache, Instant)>,
+) -> (Vec<u32>, bool) {
+    let mut user_processes = Vec::with_capacity(system.processes().len());
+    for (pid, process) in system.processes() {
+        if is_likely_kernel_thread(process) {
+            continue;
+        }
+        user_processes.push((
+            pid.as_u32(),
+            process.start_time(),
+            process.memory(),
+            process.cpu_usage(),
+        ));
+    }
+
+    let Some((cache, now)) = swap_cache else {
+        let all = user_processes.into_iter().map(|(pid, ..)| pid).collect();
+        return (all, true);
+    };
+
+    if cache.full_scan_due(now) {
+        let all = user_processes.into_iter().map(|(pid, ..)| pid).collect();
+        return (all, true);
+    }
+
+    let hot_limit = top_process_count.saturating_mul(2).max(16);
+    let mut selected = std::collections::HashSet::with_capacity(hot_limit * 3);
+
+    // Always scan newly appeared or PID-recycled processes immediately.
+    for &(pid, start_time, _, _) in &user_processes {
+        if cache.cached_swap(pid, start_time).is_none() {
+            selected.insert(pid);
+        }
+    }
+
+    // Top by RSS.
+    let mut by_rss = user_processes
+        .iter()
+        .map(|&(pid, _, rss, _)| (pid, rss))
+        .collect::<Vec<_>>();
+    by_rss.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
+    for (pid, _) in by_rss.into_iter().take(hot_limit) {
+        selected.insert(pid);
+    }
+
+    // Top by cached RSS + swap footprint.
+    let mut by_footprint = user_processes
+        .iter()
+        .map(|&(pid, start_time, rss, _)| {
+            let cached_swap = cache.cached_swap(pid, start_time).flatten().unwrap_or(0);
+            (pid, rss.saturating_add(cached_swap))
+        })
+        .collect::<Vec<_>>();
+    by_footprint.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
+    for (pid, _) in by_footprint.into_iter().take(hot_limit) {
+        selected.insert(pid);
+    }
+
+    // Top by CPU.
+    let mut by_cpu = user_processes
+        .iter()
+        .map(|&(pid, _, _, cpu)| (pid, cpu))
+        .collect::<Vec<_>>();
+    by_cpu.sort_unstable_by(|a, b| b.1.total_cmp(&a.1));
+    for (pid, _) in by_cpu.into_iter().take(hot_limit) {
+        selected.insert(pid);
+    }
+
+    (selected.into_iter().collect(), false)
+}
+
+/// Read the swap of every process (or hot set between full scans), rank the
+/// whole process table, and write the set the sample keeps as tab-separated
+/// lines for [`parse_processes`].
 ///
 /// Ranking happens here, on the values as read (CPU before it is rounded to
 /// one decimal, resident memory in bytes), not on the text.
@@ -1476,11 +1599,47 @@ fn sysinfo_process_text(
     system: &System,
     total_memory: u64,
     top_process_count: usize,
+    swap_cache: Option<(&mut ProcessSwapCache, Instant)>,
 ) -> (String, SwapScanStats) {
-    let (swap_by_pid, swap_scan) = scan_process_swap(
-        Path::new(PROC_ROOT),
-        system.processes().keys().map(|pid| pid.as_u32()),
+    let (pids_to_scan, is_full_scan) = select_swap_scan_pids(
+        system,
+        top_process_count,
+        swap_cache.as_ref().map(|(cache, now)| (&**cache, *now)),
     );
+    let (fresh_swap, swap_scan) =
+        scan_process_swap(Path::new(PROC_ROOT), pids_to_scan.iter().copied());
+
+    let mut swap_by_pid = fresh_swap;
+    if let Some((cache, now)) = swap_cache {
+        let live_pids = system
+            .processes()
+            .keys()
+            .map(|pid| pid.as_u32())
+            .collect::<std::collections::HashSet<_>>();
+        cache.entries.retain(|pid, _| live_pids.contains(pid));
+
+        for &pid in &pids_to_scan {
+            if let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) {
+                let start_time = process.start_time();
+                let swap_val = swap_by_pid.get(&pid).copied();
+                cache.entries.insert(pid, (start_time, swap_val));
+            }
+        }
+        if is_full_scan {
+            cache.last_full_scan = Some(now);
+        }
+
+        // Fill non-scanned user processes from the `(pid, start_time)`-validated cache.
+        for (pid_key, process) in system.processes() {
+            let pid = pid_key.as_u32();
+            if swap_by_pid.contains_key(&pid) || is_likely_kernel_thread(process) {
+                continue;
+            }
+            if let Some(Some(cached_bytes)) = cache.cached_swap(pid, process.start_time()) {
+                swap_by_pid.insert(pid, cached_bytes);
+            }
+        }
+    }
     let candidates = system
         .processes()
         .values()
@@ -2311,5 +2470,57 @@ C:\\My Disk 9p 1000 600 400 60% /mnt/My Drive\n";
         };
         assert_eq!(recovered.filesystems.len(), 1);
         assert_eq!(recovered.filesystems[0].mount, "/mnt/slow");
+    }
+
+    #[test]
+    fn swap_cache_honors_interval_and_rejects_recycled_pids() {
+        let t0 = Instant::now();
+        let mut cache = ProcessSwapCache::default();
+        assert!(cache.full_scan_due(t0));
+
+        cache.entries.insert(42, (1_000, Some(4096)));
+        cache.last_full_scan = Some(t0);
+
+        assert!(!cache.full_scan_due(t0 + Duration::from_secs(5)));
+        assert!(cache.full_scan_due(t0 + FULL_SWAP_SCAN_INTERVAL));
+        assert_eq!(cache.cached_swap(42, 1_000), Some(Some(4096)));
+        // A recycled PID with a different start_time must never inherit cached swap.
+        assert_eq!(cache.cached_swap(42, 2_000), None);
+    }
+
+    #[test]
+    fn intermediate_ticks_scan_fewer_pids_than_full_scan_on_live_host() {
+        let base = Instant::now();
+        let offset = Arc::new(Mutex::new(Duration::ZERO));
+        let clock_offset = Arc::clone(&offset);
+        let mut collector =
+            LinuxCollector::with_clock(move || base + *clock_offset.lock().expect("clock mutex"));
+        collector.configure(CollectorConfig {
+            top_process_count: 5,
+            ..CollectorConfig::default()
+        });
+
+        let _first = collector.collect().expect("first live collect");
+        let first_scan = collector.last_swap_scan().expect("first swap scan");
+
+        // Second tick 2s later (within FULL_SWAP_SCAN_INTERVAL) should use hot-set scan.
+        *offset.lock().expect("clock mutex") = Duration::from_secs(2);
+        let _second = collector.collect().expect("second live collect");
+        let second_scan = collector.last_swap_scan().expect("second swap scan");
+
+        if first_scan.pids_scanned > 80 {
+            assert!(
+                second_scan.pids_scanned < first_scan.pids_scanned,
+                "intermediate tick should scan fewer PIDs ({}) than full scan ({})",
+                second_scan.pids_scanned,
+                first_scan.pids_scanned
+            );
+        }
+
+        // After FULL_SWAP_SCAN_INTERVAL elapses, a full scan runs again.
+        *offset.lock().expect("clock mutex") = FULL_SWAP_SCAN_INTERVAL + Duration::from_secs(2);
+        let _third = collector.collect().expect("third live collect");
+        let third_scan = collector.last_swap_scan().expect("third swap scan");
+        assert!(third_scan.pids_scanned >= second_scan.pids_scanned);
     }
 }

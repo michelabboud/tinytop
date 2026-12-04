@@ -2,10 +2,13 @@
 
 ## Current Version
 
-- Version: `0.19.1`
+- Version: `0.19.2`
 - Date: 2026-12-04
 - Status: **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, approved 2026-12-04)
-  **IN PROGRESS — Track 1 (`0.18.0`–`0.18.3`) deployed live; Track 2 Phases 2A–2B (`0.19.0`–`0.19.1`) complete.**
+  **IN PROGRESS — Track 1 (`0.18.0`–`0.18.3`) deployed live; Track 2 (`0.19.0`–`0.19.2`) complete and deploying live.**
+  **0.19.2** (Track 2C) trimmed per-tick `/proc/<pid>/status` swap-read overhead via a `(pid, start_time)`-keyed
+  `ProcessSwapCache` (full scan every 15 s, hot-set + new-PID refresh on intermediate ticks, skipping kernel threads)
+  and added `afterEach` cleanup of `/tmp/tinytop-*` dirs in `tests/tinytop-script.test.ts`.
   **0.19.1** (Track 2B) added per-volume disk-growth SVG sparklines in the Filesystems panel (from schema v7
   `/api/history/filesystems`) and a live read-only **Sampler health** readout (`Last tick`, `Last maintenance`, `Lag`,
   `Poll interval`) in **Settings → Info → Coverage**.

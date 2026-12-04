@@ -1,11 +1,26 @@
-import { describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const repoRoot = new URL("..", import.meta.url).pathname;
 const scriptPath = join(repoRoot, "tinytop");
 const bashPath = existsSync("/bin/bash") ? "/bin/bash" : "/usr/bin/bash";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 type RunResult = {
   exitCode: number;
@@ -30,7 +45,7 @@ function installCommandStubs(directory: string): void {
 }
 
 async function runTinytop(args: string[], env: Record<string, string | undefined> = {}): Promise<RunResult> {
-  const root = mkdtempSync(join(tmpdir(), "tinytop-home-"));
+  const root = makeTempDir("tinytop-home-");
   const home = root;
   const configHome = join(root, "config");
   const dataHome = join(root, "data");
@@ -198,7 +213,7 @@ describe("tinytop command center", () => {
     const targetPath = join(repoRoot, "agent/target/release/tinytop-agent");
     if (!existsSync(targetPath)) return;
 
-    const home = mkdtempSync(join(tmpdir(), "tinytop-home-"));
+    const home = makeTempDir("tinytop-home-");
     const localBinDir = join(home, ".local/bin");
     mkdirSync(localBinDir, { recursive: true });
     const localPath = join(localBinDir, "tinytop-agent");
@@ -215,7 +230,7 @@ describe("tinytop command center", () => {
   });
 
   test("start auto-selects the Rust collector/dashboard when an agent binary is available", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tinytop-runtime-"));
+    const dir = makeTempDir("tinytop-runtime-");
     const agentPath = join(dir, "tinytop-agent");
     writeFileSync(agentPath, "#!/usr/bin/env bash\nprintf 'agent:%s\\n' \"$*\"\n");
     chmodSync(agentPath, 0o755);
@@ -231,7 +246,7 @@ describe("tinytop command center", () => {
   });
 
   test("start_writes_its_pid_file_only_under_the_test_runtime_dir", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tinytop-runtime-"));
+    const dir = makeTempDir("tinytop-runtime-");
     const agentPath = join(dir, "tinytop-agent");
     writeFileSync(agentPath, "#!/usr/bin/env bash\nprintf 'agent:%s\\n' \"$*\"\n");
     chmodSync(agentPath, 0o755);
@@ -247,7 +262,7 @@ describe("tinytop command center", () => {
   });
 
   test("start honors the legacy Bun runtime override", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tinytop-runtime-"));
+    const dir = makeTempDir("tinytop-runtime-");
     const bunPath = join(dir, "bun");
     writeFileSync(bunPath, "#!/usr/bin/env bash\nprintf 'bun:%s\\n' \"$*\"\n");
     chmodSync(bunPath, 0o755);
@@ -264,7 +279,7 @@ describe("tinytop command center", () => {
   });
 
   test("start honors bun as an alias for the legacy runtime override", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tinytop-runtime-"));
+    const dir = makeTempDir("tinytop-runtime-");
     const bunPath = join(dir, "bun");
     writeFileSync(bunPath, "#!/usr/bin/env bash\nprintf 'bun:%s\\n' \"$*\"\n");
     chmodSync(bunPath, 0o755);
@@ -281,7 +296,7 @@ describe("tinytop command center", () => {
   });
 
   test("status reports the version endpoint when a daemon is running", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tinytop-runtime-"));
+    const dir = makeTempDir("tinytop-runtime-");
     const curlPath = join(dir, "curl");
     writeFileSync(
       curlPath,
@@ -306,7 +321,7 @@ describe("tinytop command center", () => {
   });
 
   test("stop does not kill unrelated installed tinytop-agent processes", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tinytop-runtime-"));
+    const dir = makeTempDir("tinytop-runtime-");
     const pgrepPath = join(dir, "pgrep");
     writeFileSync(
       pgrepPath,
@@ -321,7 +336,7 @@ describe("tinytop command center", () => {
 
     const result = await runTinytop(["stop"], {
       PATH: `${dir}:/usr/bin:/bin`,
-      XDG_RUNTIME_DIR: mkdtempSync(join(tmpdir(), "tinytop-runtime-dir-")),
+      XDG_RUNTIME_DIR: makeTempDir("tinytop-runtime-dir-"),
     });
 
     expect(result.exitCode).toBe(0);
@@ -330,9 +345,9 @@ describe("tinytop command center", () => {
   });
 
   test("stop with an installed unit under the override runs systemctl on that unit only", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tinytop-runtime-"));
-    const home = mkdtempSync(join(tmpdir(), "tinytop-home-"));
-    const unitDir = mkdtempSync(join(tmpdir(), "tinytop-systemd-units-"));
+    const dir = makeTempDir("tinytop-runtime-");
+    const home = makeTempDir("tinytop-home-");
+    const unitDir = makeTempDir("tinytop-systemd-units-");
     const callsPath = join(dir, "systemctl-calls.txt");
     const systemctlPath = join(dir, "systemctl");
     writeFileSync(
@@ -401,7 +416,7 @@ describe("tinytop command center", () => {
   });
 
   test("db backup delegates to tinytop-agent db backup when an agent binary is available", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "tinytop-backup-"));
+    const dir = makeTempDir("tinytop-backup-");
     const dbPath = join(dir, "history.sqlite");
     const backupTarget = join(dir, "snapshot.sqlite");
     const argsLog = join(dir, "agent-args.txt");
