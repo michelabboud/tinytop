@@ -18,6 +18,7 @@ use tinytop_store::{
     settings_transfer::{apply_import, export_document, import_marker, plan_import},
 };
 
+mod alerts;
 mod otel;
 mod writer;
 

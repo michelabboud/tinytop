@@ -1,3 +1,4 @@
+pub mod alert_settings;
 pub mod archive;
 pub mod disk;
 pub mod filesystem_settings;
@@ -34,6 +35,11 @@ use tinytop_types::{
     RuntimeConfidence, RuntimeDetection, RuntimeKind, SensorKind, SwapSnapshot,
 };
 
+pub use crate::alert_settings::{
+    AlertSettings, DEFAULT_ALERT_CONSECUTIVE_TICKS, DEFAULT_ALERT_COOLDOWN_SEC,
+    DEFAULT_ALERT_HEADERS_ENV_VAR, MAX_ALERT_CONSECUTIVE_TICKS, MAX_ALERT_COOLDOWN_SEC,
+    MIN_ALERT_CONSECUTIVE_TICKS, MIN_ALERT_COOLDOWN_SEC, is_valid_webhook_url,
+};
 pub use crate::disk::{
     DiskCheckReport, DiskTransition, FreeBytesProvider, SysinfoFreeBytes, apply_disk_measurement,
     check_disk,
@@ -146,6 +152,8 @@ pub struct DashboardSettings {
     pub thermal: ThermalSettings,
     #[serde(default = "FilesystemSettings::default_for_serde")]
     pub filesystems: FilesystemSettings,
+    #[serde(default = "AlertSettings::default_for_serde")]
+    pub alerts: AlertSettings,
     #[serde(default = "default_target_database_bytes")]
     pub target_database_bytes: i64,
     pub top_process_count: i64,
@@ -199,6 +207,7 @@ impl Default for DashboardSettings {
             otel: OtelSettings::default(),
             thermal: ThermalSettings::default(),
             filesystems: FilesystemSettings::default(),
+            alerts: AlertSettings::default(),
             target_database_bytes: default_target_database_bytes(),
             top_process_count: DEFAULT_TOP_PROCESS_COUNT,
             redaction_default: false,
@@ -245,6 +254,15 @@ impl DashboardSettings {
         let has_retention_ladder = document.get("retentionLadder").is_some();
         let has_otel = document.get("otel").is_some();
         let has_thermal = document.get("thermal").is_some();
+        let has_alerts = match document.get("alerts") {
+            None => false,
+            Some(value) if value.is_object() => true,
+            Some(_) => {
+                return Err(StoreError::Validation(
+                    "alerts must be an object".to_string(),
+                ));
+            }
+        };
         let (has_filesystems, has_fs_threshold, has_fs_heartbeat) =
             match document.get("filesystems") {
                 None => (false, false, false),
@@ -289,6 +307,11 @@ impl DashboardSettings {
         if !has_thermal {
             settings.thermal = persisted
                 .map(|value| value.thermal.clone())
+                .unwrap_or_default();
+        }
+        if !has_alerts {
+            settings.alerts = persisted
+                .map(|value| value.alerts.clone())
                 .unwrap_or_default();
         }
         if !has_filesystems {
@@ -338,6 +361,9 @@ impl DashboardSettings {
         }
         if previous.filesystems != next.filesystems {
             changed.push("filesystems");
+        }
+        if previous.alerts != next.alerts {
+            changed.push("alerts");
         }
         if previous.target_database_bytes != next.target_database_bytes {
             changed.push("targetDatabaseBytes");
@@ -457,6 +483,7 @@ impl DashboardSettings {
         self.otel.validate()?;
         self.thermal.validate()?;
         self.filesystems.validate()?;
+        self.alerts.validate()?;
         Ok(())
     }
 }
@@ -482,6 +509,8 @@ pub struct HistoryCoverage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub otel: Option<HistoryOtelCoverage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerts: Option<HistoryAlertCoverage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<HistoryThermalCoverage>,
     pub migration: Option<JsonValue>,
 }
@@ -495,6 +524,21 @@ pub struct HistoryOtelCoverage {
     pub last_success_ms: Option<i64>,
     pub last_failure_ms: Option<i64>,
     pub failures: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryAlertCoverage {
+    pub enabled: bool,
+    /// `scheme://authority` only; the path and query may carry a secret.
+    pub webhook_target: String,
+    pub consecutive_ticks: i64,
+    pub cooldown_sec: i64,
+    pub last_sent_ms: Option<i64>,
+    pub last_failure_ms: Option<i64>,
+    pub sent_count: u64,
+    pub failure_count: u64,
     pub last_error: Option<String>,
 }
 
@@ -3828,6 +3872,7 @@ impl SqliteHistoryStore {
                 },
             },
             otel: None,
+            alerts: None,
             thermal,
             migration,
         })

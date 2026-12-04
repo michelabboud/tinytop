@@ -54,6 +54,9 @@ import {
   shouldFetchCoverage,
   sortProcessRows,
   thermalCapabilityFrom,
+  alertsCapabilityFrom,
+  validateAlertSettings,
+  describeAlertStatus,
   moveSettingsTab,
   resolveSettingsTab,
   resolveTabInRow,
@@ -204,6 +207,14 @@ const DEFAULT_DAEMON_SETTINGS = {
     sampleChangeThresholdBytes: 1_073_741_824,
     sampleHeartbeatMinutes: 15,
   },
+  alerts: {
+    enabled: false,
+    webhookUrl: "",
+    headersEnvVar: "TINYTOP_ALERT_WEBHOOK_HEADERS",
+    consecutiveTicks: 3,
+    cooldownSec: 300,
+    notifyRecovery: true,
+  },
   targetDatabaseBytes: 128 * 1024 * 1024,
   topProcessCount: DEFAULT_TOP_PROCESS_COUNT,
   redactionDefault: false,
@@ -284,6 +295,7 @@ const state = {
   retentionLadderAvailable: false,
   otelAvailable: false,
   thermalAvailable: false,
+  alertsAvailable: false,
   metricsAvailable: false,
   settingsDocumentAvailable: false,
   activeSettingsTab: "general",
@@ -521,6 +533,16 @@ const elements = {
   thermalSettingsGroup: document.querySelector("#thermal-settings-group"),
   daemonThermalEnabled: document.querySelector("#daemon-thermal-enabled"),
   daemonThermalExtraChips: document.querySelector("#daemon-thermal-extra-chips"),
+  webhookSettingsGroup: document.querySelector("#alerts-settings-group"),
+  daemonAlertsEnabled: document.querySelector("#daemon-alerts-enabled"),
+  daemonAlertsWebhookUrl: document.querySelector("#daemon-alerts-webhook-url"),
+  daemonAlertsHeadersEnvVar: document.querySelector("#daemon-alerts-headers-env-var"),
+  daemonAlertsConsecutiveTicks: document.querySelector("#daemon-alerts-consecutive-ticks"),
+  daemonAlertsCooldownSec: document.querySelector("#daemon-alerts-cooldown-sec"),
+  daemonAlertsNotifyRecovery: document.querySelector("#daemon-alerts-notify-recovery"),
+  webhookTestButton: document.querySelector("#alerts-test-button"),
+  webhookTestStatus: document.querySelector("#alerts-test-status"),
+  webhookStatusLine: document.querySelector("#alerts-status-line"),
   advancedDocumentSettingsGroup: document.querySelector("#advanced-document-settings-group"),
   advancedSettingsUnavailable: document.querySelector("#advanced-settings-unavailable"),
   advancedSettingsDocument: document.querySelector("#advanced-settings-document"),
@@ -665,6 +687,10 @@ function cloneSettings(settings = DEFAULT_DAEMON_SETTINGS) {
       ...DEFAULT_DAEMON_SETTINGS.filesystems,
       ...(settings.filesystems ?? {}),
     },
+    alerts: {
+      ...DEFAULT_DAEMON_SETTINGS.alerts,
+      ...(settings.alerts ?? {}),
+    },
   };
 }
 
@@ -732,9 +758,15 @@ function normalizeSettings(settings) {
     ),
   };
 
+  const alerts = {
+    ...fallback.alerts,
+    ...(settings.alerts && typeof settings.alerts === "object" ? settings.alerts : {}),
+  };
+
   return {
     ...fallback,
     ...settings,
+    alerts,
     targetDatabaseBytes: Number(settings.targetDatabaseBytes ?? fallback.targetDatabaseBytes),
     retentionHours: hasProvidedLadder
       ? retentionLadder.l1.keepDays * 24
@@ -788,6 +820,12 @@ function settingsFormControls() {
     elements.daemonOtelResourceAttributes,
     elements.daemonThermalEnabled,
     elements.daemonThermalExtraChips,
+    elements.daemonAlertsEnabled,
+    elements.daemonAlertsWebhookUrl,
+    elements.daemonAlertsHeadersEnvVar,
+    elements.daemonAlertsConsecutiveTicks,
+    elements.daemonAlertsCooldownSec,
+    elements.daemonAlertsNotifyRecovery,
     elements.daemonDbBudgetMib,
     elements.daemonTopProcessCount,
     elements.daemonIncludeContainerMounts,
@@ -3096,6 +3134,9 @@ function validateDaemonSettings(settings = collectDaemonSettingsFromForm()) {
   if (state.thermalAvailable) {
     errors.push(...validateThermalSettings(settings.thermal));
   }
+  if (state.alertsAvailable) {
+    errors.push(...validateAlertSettings(settings.alerts));
+  }
   for (const [label, warnKey, criticalKey] of [
     ["CPU", "cpuWarn", "cpuCritical"],
     ["RAM", "memoryWarn", "memoryCritical"],
@@ -3256,6 +3297,14 @@ function populateDaemonSettings(settings, { resetBaseline = true } = {}) {
     setCheckboxValue(elements.daemonThermalEnabled, nextSettings.thermal.enabled);
     setControlValue(elements.daemonThermalExtraChips, formatThermalExtraChips(nextSettings.thermal.extraChips));
   }
+  if (state.alertsAvailable) {
+    setCheckboxValue(elements.daemonAlertsEnabled, nextSettings.alerts.enabled);
+    setControlValue(elements.daemonAlertsWebhookUrl, nextSettings.alerts.webhookUrl);
+    setControlValue(elements.daemonAlertsHeadersEnvVar, nextSettings.alerts.headersEnvVar);
+    setControlValue(elements.daemonAlertsConsecutiveTicks, nextSettings.alerts.consecutiveTicks);
+    setControlValue(elements.daemonAlertsCooldownSec, nextSettings.alerts.cooldownSec);
+    setCheckboxValue(elements.daemonAlertsNotifyRecovery, nextSettings.alerts.notifyRecovery);
+  }
   if (state.retentionLadderAvailable) {
     setControlValue(elements.daemonL1KeepDays, nextSettings.retentionLadder.l1.keepDays);
     setControlValue(elements.daemonL2KeepDays, nextSettings.retentionLadder.l2.keepDays);
@@ -3394,6 +3443,16 @@ function daemonSettingsControlManifest() {
       ["Additional hwmon chips", elements.daemonThermalExtraChips],
     );
   }
+  if (state.alertsAvailable) {
+    entries.push(
+      ["Send webhook alerts", elements.daemonAlertsEnabled],
+      ["Webhook URL", elements.daemonAlertsWebhookUrl],
+      ["Alert headers environment variable", elements.daemonAlertsHeadersEnvVar],
+      ["Alert consecutive samples", elements.daemonAlertsConsecutiveTicks],
+      ["Alert cooldown seconds", elements.daemonAlertsCooldownSec],
+      ["Notify on recovery", elements.daemonAlertsNotifyRecovery],
+    );
+  }
   return entries.map(([name, node]) => ({ name, node }));
 }
 
@@ -3434,6 +3493,7 @@ function syncRetentionLadderAvailability() {
   setHidden(elements.daemonRollupRetentionDaysDerived, !state.retentionLadderAvailable);
   setHidden(elements.otelSettingsGroup, !state.otelAvailable);
   setHidden(elements.thermalSettingsGroup, !state.thermalAvailable);
+  setHidden(elements.webhookSettingsGroup, !state.alertsAvailable);
   setHidden(elements.advancedDocumentSettingsGroup, !state.settingsDocumentAvailable);
   setHidden(elements.advancedSettingsUnavailable, state.otelAvailable || state.settingsDocumentAvailable);
   // Either half of Advanced can be absent, so its sub-tabs follow their groups.
@@ -3645,6 +3705,17 @@ function collectDaemonSettingsFromForm() {
       extraChips: parseThermalExtraChips(elements.daemonThermalExtraChips?.value ?? ""),
     };
   }
+  let alerts = cloneSettings(state.daemonSettings).alerts;
+  if (state.alertsAvailable) {
+    alerts = {
+      enabled: Boolean(elements.daemonAlertsEnabled?.checked),
+      webhookUrl: (elements.daemonAlertsWebhookUrl?.value ?? "").trim(),
+      headersEnvVar: (elements.daemonAlertsHeadersEnvVar?.value ?? "").trim(),
+      consecutiveTicks: numberControlValue(elements.daemonAlertsConsecutiveTicks, 3),
+      cooldownSec: numberControlValue(elements.daemonAlertsCooldownSec, 300),
+      notifyRecovery: Boolean(elements.daemonAlertsNotifyRecovery?.checked),
+    };
+  }
   return {
     ...cloneSettings(state.daemonSettings),
     defaultTheme: elements.daemonDefaultTheme?.value ?? "midnight",
@@ -3656,6 +3727,7 @@ function collectDaemonSettingsFromForm() {
     retentionLadder,
     otel,
     thermal,
+    alerts,
     targetDatabaseBytes: numberControlValue(elements.daemonDbBudgetMib, 128) * 1024 * 1024,
     topProcessCount: numberControlValue(elements.daemonTopProcessCount, DEFAULT_TOP_PROCESS_COUNT),
     filesystems: {
@@ -3748,6 +3820,7 @@ async function fetchSettings() {
     state.retentionLadderAvailable = ladderCapabilityFrom(document);
     state.otelAvailable = otelCapabilityFrom(document);
     state.thermalAvailable = thermalCapabilityFrom(document);
+    state.alertsAvailable = alertsCapabilityFrom(document);
     const settings = normalizeSettings(document);
     populateDaemonSettings(settings);
     if (!state.retentionLadderAvailable) {
@@ -3759,6 +3832,7 @@ async function fetchSettings() {
     state.retentionLadderAvailable = ladderCapabilityFrom(null);
     state.otelAvailable = otelCapabilityFrom(null);
     state.thermalAvailable = thermalCapabilityFrom(null);
+    state.alertsAvailable = alertsCapabilityFrom(null);
     const settings = cloneSettings(DEFAULT_DAEMON_SETTINGS);
     populateDaemonSettings(settings);
     setText(elements.historyLadderUnavailable, "Settings unavailable — ladder controls hidden.");
@@ -3913,6 +3987,7 @@ async function applyAdvancedSettingsDocument() {
     state.retentionLadderAvailable = ladderCapabilityFrom(result.settings);
     state.otelAvailable = otelCapabilityFrom(result.settings);
     state.thermalAvailable = thermalCapabilityFrom(result.settings);
+    state.alertsAvailable = alertsCapabilityFrom(result.settings);
     populateDaemonSettings(normalizeSettings(result.settings));
     state.settingsDirty = false;
     renderSettingsDirtyIndicator();
@@ -3943,7 +4018,7 @@ async function saveDaemonSettings() {
     try {
       const plan = await previewSettingsImport({
         tinytopConfigVersion: 1,
-        settings: settingsPutPayload(settings, true, state.otelAvailable, state.thermalAvailable),
+        settings: settingsPutPayload(settings, true, state.otelAvailable, state.thermalAvailable, state.alertsAvailable),
       });
       if (plan.valid === false) {
         renderSettingsValidation(Array.isArray(plan.errors) ? plan.errors : []);
@@ -3989,6 +4064,7 @@ async function saveDaemonSettings() {
           state.retentionLadderAvailable,
           state.otelAvailable,
           state.thermalAvailable,
+          state.alertsAvailable,
         ),
       ),
     });
@@ -4001,6 +4077,7 @@ async function saveDaemonSettings() {
     state.retentionLadderAvailable = ladderCapabilityFrom(savedDocument);
     state.otelAvailable = otelCapabilityFrom(savedDocument);
     state.thermalAvailable = thermalCapabilityFrom(savedDocument);
+    state.alertsAvailable = alertsCapabilityFrom(savedDocument);
     const saved = normalizeSettings(savedDocument);
     populateDaemonSettings(saved);
     state.settingsDirty = false;
@@ -4098,6 +4175,7 @@ async function importSettingsFile(file) {
     state.retentionLadderAvailable = ladderCapabilityFrom(result.settings);
     state.otelAvailable = otelCapabilityFrom(result.settings);
     state.thermalAvailable = thermalCapabilityFrom(result.settings);
+    state.alertsAvailable = alertsCapabilityFrom(result.settings);
     populateDaemonSettings(normalizeSettings(result.settings));
     state.settingsDirty = false;
     renderSettingsDirtyIndicator();
@@ -4316,6 +4394,13 @@ function renderOtelCoverage(otel) {
   setHidden(elements.historyOtelStatus, false);
 }
 
+function renderAlertCoverage(alerts) {
+  if (!elements.webhookStatusLine) return;
+  const text = describeAlertStatus(alerts);
+  setText(elements.webhookStatusLine, text);
+  setHidden(elements.webhookStatusLine, text === "" || !state.alertsAvailable);
+}
+
 function renderThermalCoverage(thermal) {
   if (!elements.historyThermalStatus) return;
   if (!thermal || typeof thermal !== "object" || thermal.enabled !== true) {
@@ -4345,6 +4430,7 @@ function renderHistoryCoverage(coverage) {
   renderArchiveCoverage(coverage?.archive);
   renderOtelCoverage(coverage?.otel);
   renderThermalCoverage(coverage?.thermal);
+  renderAlertCoverage(coverage?.alerts);
   syncInfoServicesEmptyState();
   syncHistoryWindowAvailability(coverage);
 }
@@ -4691,6 +4777,27 @@ elements.resetSettingsButton?.addEventListener("click", () => {
 
 elements.restoreDefaultSettingsButton?.addEventListener("click", () => {
   restoreDefaultSettings();
+});
+
+elements.webhookTestButton?.addEventListener("click", async () => {
+  const button = elements.webhookTestButton;
+  if (button.disabled) return;
+  button.disabled = true;
+  setText(elements.webhookTestStatus, "Sending test alert…");
+  setHidden(elements.webhookTestStatus, false);
+  try {
+    const response = await fetch(apiPath("/api/alerts/test"), { method: "POST", cache: "no-store" });
+    const body = await response.json().catch(() => ({}));
+    if (response.ok && body.ok === true) {
+      setText(elements.webhookTestStatus, `Test alert delivered (HTTP ${body.httpStatus}, ${body.durationMs} ms).`);
+    } else {
+      setText(elements.webhookTestStatus, `Test alert failed: ${body.error ?? `HTTP ${response.status}`}`);
+    }
+  } catch (error) {
+    setText(elements.webhookTestStatus, `Test alert failed: ${error instanceof Error ? error.message : "request failed"}`);
+  } finally {
+    button.disabled = false;
+  }
 });
 
 elements.exportSettingsButton?.addEventListener("click", () => {

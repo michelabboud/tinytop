@@ -489,6 +489,16 @@ export function thermalCapabilityFrom(settingsOrNull) {
   );
 }
 
+export function alertsCapabilityFrom(settingsOrNull) {
+  return Boolean(
+    settingsOrNull &&
+      typeof settingsOrNull === "object" &&
+      settingsOrNull.alerts &&
+      typeof settingsOrNull.alerts === "object" &&
+      !Array.isArray(settingsOrNull.alerts),
+  );
+}
+
 // `info` is last and ALWAYS available: it is read-only status rather than
 // settings, and unlike `metrics`/`thermals` it has no capability to gate on --
 // each of its groups shows an empty-state line instead when the runtime reports
@@ -651,8 +661,10 @@ export function settingsPutPayload(
   retentionLadderAvailable,
   otelAvailable = retentionLadderAvailable,
   thermalAvailable = false,
+  alertsAvailable = false,
 ) {
   const payload = { ...settings };
+  if (!alertsAvailable) delete payload.alerts;
   if (!retentionLadderAvailable) delete payload.retentionLadder;
   if (!otelAvailable) delete payload.otel;
   if (thermalAvailable) {
@@ -699,6 +711,55 @@ export function parseThermalExtraChips(text) {
 
 export function formatThermalExtraChips(extraChips) {
   return Array.isArray(extraChips) ? extraChips.join("\n") : "";
+}
+
+const ALERT_URL_ERROR =
+  "alerts.webhookUrl must be an http:// or https:// URL with a host and without credentials";
+const ALERT_ENV_ERROR = "alerts.headersEnvVar must match ^[A-Z][A-Z0-9_]*$";
+export const ALERT_TICKS_RANGE = Object.freeze([1, 60]);
+export const ALERT_COOLDOWN_RANGE = Object.freeze([30, 86_400]);
+
+export function validateAlertSettings(alerts) {
+  const settings = alerts && typeof alerts === "object" && !Array.isArray(alerts) ? alerts : {};
+  const url = typeof settings.webhookUrl === "string" ? settings.webhookUrl : "";
+  if (settings.enabled === true || url.length > 0) {
+    const match = /^(?:http|https):\/\/([^/?#]*)/u.exec(url);
+    if (!match || !validEndpointAuthority(match[1]) || /\s|\p{Cc}/u.test(url)) {
+      return [ALERT_URL_ERROR];
+    }
+  }
+  if (typeof settings.headersEnvVar !== "string" || !/^[A-Z][A-Z0-9_]*$/u.test(settings.headersEnvVar)) {
+    return [ALERT_ENV_ERROR];
+  }
+  const ticksError = rangeError(
+    "alerts.consecutiveTicks",
+    settings.consecutiveTicks,
+    ALERT_TICKS_RANGE[0],
+    ALERT_TICKS_RANGE[1],
+  );
+  if (ticksError) return [ticksError];
+  const cooldownError = rangeError(
+    "alerts.cooldownSec",
+    settings.cooldownSec,
+    ALERT_COOLDOWN_RANGE[0],
+    ALERT_COOLDOWN_RANGE[1],
+  );
+  if (cooldownError) return [cooldownError];
+  return [];
+}
+
+export function describeAlertStatus(alerts) {
+  if (!alerts || typeof alerts !== "object") return "";
+  if (alerts.enabled !== true) return "Alerts — off";
+  const target = typeof alerts.webhookTarget === "string" && alerts.webhookTarget ? alerts.webhookTarget : "-";
+  let text = `Alerts → ${target} after ${alerts.consecutiveTicks} samples, cooldown ${alerts.cooldownSec} s · sent ${Number(alerts.sentCount ?? 0)} · failures ${Number(alerts.failureCount ?? 0)}`;
+  const lastSent = Number(alerts.lastSentMs);
+  const lastFailure = Number(alerts.lastFailureMs);
+  if (Number.isFinite(lastSent)) text += ` · last sent ${formatOtelTime(lastSent)}`;
+  if (Number.isFinite(lastFailure) && (!Number.isFinite(lastSent) || lastFailure > lastSent) && alerts.lastError) {
+    text += ` · last error: ${alerts.lastError}`;
+  }
+  return text;
 }
 
 const OTEL_PROTOCOL_ERROR = "otel.protocol must be one of http/protobuf";

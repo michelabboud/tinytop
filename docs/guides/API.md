@@ -747,6 +747,24 @@ Response:
 
 `detailIntervalSec` is the filesystem check interval in seconds (`15`–`3,600`); cached filesystem rows are served between checks. `thermal` is absent until thermals have been enabled or sensor rows exist; it reports only enablement, counts, and time bounds, never sensor values.
 
+`alerts` (Rust daemon, since 0.22.0) reports webhook-alert health: `enabled`, `webhookTarget` (only `scheme://host[:port]` — the path and query of the saved URL may carry a secret and are never returned here), `consecutiveTicks`, `cooldownSec`, `sentCount`, `failureCount`, `lastSentMs`, `lastFailureMs` and a sanitized `lastError`.
+
+### POST /api/alerts/test
+
+Rust daemon endpoint (since 0.22.0, ADR 0041). Sends one test message (`"kind": "test"`) to the **saved** `alerts.webhookUrl`, even while `alerts.enabled` is `false`, so a receiver can be verified before alerts are switched on. The request has no body and never accepts a URL. Headers named by `alerts.headersEnvVar` (read from the daemon's environment, format `key=value,key2=value2`, values percent-decoded) are attached; their values are never logged or returned.
+
+```bash
+curl -fsS -X POST http://127.0.0.1:4274/api/alerts/test
+```
+
+| Status | Body |
+| --- | --- |
+| `200` | `{ "ok": true, "httpStatus": 204, "durationMs": 12 }` |
+| `400` | `{ "error": "alerts.webhookUrl must be an http:// or https:// URL ... save a valid URL first" }` |
+| `502` | `{ "ok": false, "error": "webhook returned HTTP 500" }` — the error never contains the URL or a header value |
+
+Delivery has a 3 s connect and 5 s total timeout and does not follow redirects. A critical/recovery message has the same JSON shape: `source`, `kind` (`critical`, `recovery`, `test`), `metric` (`cpu`, `memory`, `disk`, `load`, `pressure`), `value`, `threshold`, `host`, `timestampMs`, `message` and `text` (a copy of `message` for chat-style receivers).
+
 ### CLI: `db stats --json`
 
 `tinytop-agent db stats --json` reports the main database schema and ladder state. Its flattened store fields include `gpuAdapterCount`, `gpuSampleCount`, `sensorCount`, and `sensorSampleCount` alongside the existing raw-sample counts, bounds, `userVersion`, tier, archive, disk, and OTel state. These are presence/count fields only; no sensor value is included. Inspection does not migrate an existing database, so a schema-v3 database reports both GPU counts as `0` and a schema-v4 database reports both sensor counts as `0` while retaining all four fields.

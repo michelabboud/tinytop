@@ -2,10 +2,13 @@
 
 ## Current Version
 
-- Version: `0.21.0`
+- Version: `0.22.0`
 - Date: 2026-12-04
 - Status: **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, approved 2026-12-04)
-  **IN PROGRESS — Tracks 1–2 (`0.18.0`–`0.19.2`) deployed live; Track 3A (`0.20.0`) & 3B (`0.21.0`) complete, Track 3C (`0.22.0`) next.**
+  **IN PROGRESS — Tracks 1–2 (`0.18.0`–`0.19.2`) deployed live; Track 3A–3C (`0.20.0`–`0.22.0`) complete, Track 3 live deploy next.**
+  **0.22.0** (Track 3C, ADR 0041) added optional, off-by-default local webhook alerts: consecutive-tick gating,
+  cooldown, recovery notices, env-var-only secret headers, bounded non-blocking delivery, `POST /api/alerts/test`,
+  an `alerts` coverage block and a Settings → General → Thresholds control group.
   **0.21.0** (Track 3B) added an **Individual / Grouped** process view (`processGroupKey`, `groupProcessesByApp`)
   rolling up CPU %, RAM %, RSS, swap, and GPU % by application with expandable per-PID child rows and preserved
   compatibility with **By CPU** and **By memory** sorting.

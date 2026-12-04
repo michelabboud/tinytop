@@ -610,6 +610,39 @@
                     <input id="daemon-pressure-critical" type="number" min="0" max="100" step="1" />
                   </label>
                 </fieldset>
+                <fieldset class="settings-group daemon-settings-group" id="alerts-settings-group" hidden>
+                  <legend class="settings-legend">Webhook alerts<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-general-alerts" aria-label="About webhook alerts">?</button></legend>
+                  <p class="settings-help-text" id="help-general-alerts" hidden>Off by default. When on, TinyTop POSTs a JSON message to your webhook once a metric has been at or above its critical threshold for the chosen number of consecutive samples, then stays quiet for the cooldown. Secret headers are never stored: put them in the daemon's environment variable named below, as key=value pairs separated by commas. The test button uses the SAVED settings.</p>
+                  <label class="toggle-row">
+                    <input id="daemon-alerts-enabled" type="checkbox" role="switch" />
+                    <span>Send webhook alerts</span>
+                  </label>
+                  <label class="settings-wide-field">
+                    <span>Webhook URL</span>
+                    <input id="daemon-alerts-webhook-url" type="text" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:8080/tinytop" />
+                  </label>
+                  <label>
+                    <span>Headers environment variable</span>
+                    <input id="daemon-alerts-headers-env-var" type="text" autocomplete="off" spellcheck="false" />
+                  </label>
+                  <label>
+                    <span>Consecutive samples</span>
+                    <input id="daemon-alerts-consecutive-ticks" type="number" min="1" max="60" step="1" />
+                  </label>
+                  <label>
+                    <span>Cooldown seconds</span>
+                    <input id="daemon-alerts-cooldown-sec" type="number" min="30" max="86400" step="1" />
+                  </label>
+                  <label class="toggle-row">
+                    <input id="daemon-alerts-notify-recovery" type="checkbox" role="switch" />
+                    <span>Also notify on recovery</span>
+                  </label>
+                  <div class="settings-wide-field">
+                    <button class="mini-button secondary" id="alerts-test-button" type="button">Send test alert</button>
+                    <p class="settings-help settings-runtime-note" id="alerts-test-status" role="status" hidden></p>
+                  </div>
+                  <p class="settings-help settings-runtime-note" id="alerts-status-line" hidden></p>
+                </fieldset>
               </div>
 
               <div class="settings-subtab-panel" id="settings-subpanel-general-display" role="tabpanel" aria-labelledby="settings-subtab-general-display" data-settings-subpanel="display" data-subtab-parent="general" hidden>

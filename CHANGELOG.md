@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.22.0 - 2026-12-04
+
+Track 3, Phase 3C of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, ADR 0041): optional local threshold webhook alerts. **Off by default; no schema change (stays v8).**
+
+- **`alerts` settings block (`tinytop-store/src/alert_settings.rs`).** `enabled` (default `false`), `webhookUrl` (http/https, host required, no embedded credentials), `headersEnvVar` (default `TINYTOP_ALERT_WEBHOOK_HEADERS`), `consecutiveTicks` (1–60, default 3), `cooldownSec` (30–86400, default 300) and `notifyRecovery` (default `true`). Validated on every write path, exported/imported with the rest of the settings document, and an older document without `alerts` keeps the persisted values.
+- **Alert evaluator (`tinytop-agent/src/alerts.rs`).** A pure state machine over CPU, memory, root filesystem, load and PSI pressure using the existing `thresholds.*Critical` values: fires after N consecutive critical samples, repeats only after the cooldown, sends one recovery notice, and treats an unavailable reading as neither a breach nor a recovery.
+- **Bounded, non-blocking delivery.** Webhooks are POSTed from background tasks with a 3 s connect / 5 s total timeout, no redirects and at most 4 deliveries in flight, so a dead receiver can never stall collection. Secret headers come only from the named environment variable; they are marked sensitive, never stored, never exported, and never appear in an error (errors also drop the URL).
+- **`POST /api/alerts/test`** sends a test message to the saved webhook (works while alerts are off); 400 when no valid URL is saved, 502 with a sanitized error when delivery fails. `/api/history/coverage` gains an `alerts` block (redacted `scheme://host` target, sent/failure counts, last error).
+- **Dashboard.** **Settings → General → Thresholds → Webhook alerts** with all six controls registered in the save manifest (ADR 0034), a help text, a **Send test alert** button and a status line. Hidden on the Bun runtime, which has no alerts.
+- **Dependency (rule 1.5).** `reqwest =0.13.4` (`rustls`, no default features) is now a direct dependency of `tinytop-agent`; it was already in `Cargo.lock` through `opentelemetry-otlp`, so the lock file gains no new crate. Vetting is recorded in ADR 0041.
+- **Tests.** State-machine, header-redaction, local-receiver delivery, 500/unreachable and endpoint tests in Rust; `tests/dashboard-alerts.test.ts` in Bun.
+
 ## 0.21.0 - 2026-12-04
 
 Track 3, Phase 3B of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): grouped process view rolling up CPU and memory (RSS + swap) by application with expandable per-PID child rows.

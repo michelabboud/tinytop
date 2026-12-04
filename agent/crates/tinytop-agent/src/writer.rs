@@ -35,6 +35,7 @@ use tokio::{
     task::JoinHandle,
 };
 
+use crate::alerts::{self, AlertRuntime};
 use crate::otel::{
     METRIC_REGISTRY, MetricDescriptor, OtelPipeline, OtelStatus, build_pipeline, disable_pipeline,
     parse_otlp_headers, record_failure, record_success,
@@ -170,6 +171,7 @@ pub(crate) struct AppState {
     daemon: DaemonMetadata,
     embed_frame_ancestors: String,
     otel: Arc<Mutex<OtelStatus>>,
+    alerts: Arc<AlertRuntime>,
     latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
     sampler_health: Arc<std::sync::Mutex<SamplerHealthState>>,
 }
@@ -407,6 +409,7 @@ pub async fn serve(options: ServeOptions) -> Result<(), ServeError> {
         daemon: daemon_metadata(&options),
         embed_frame_ancestors: options.embed_frame_ancestors.clone(),
         otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
+        alerts: Arc::new(AlertRuntime::new()),
         latest_snapshot: Arc::new(latest_snapshot),
         sampler_health: Arc::new(std::sync::Mutex::new(SamplerHealthState::new(
             options.poll_ms,
@@ -483,6 +486,7 @@ fn router(state: AppState) -> Router {
         .route("/api/version", get(version))
         .route("/api/settings", get(get_settings).put(update_settings))
         .route("/api/otel/metrics", get(get_otel_metrics))
+        .route("/api/alerts/test", post(post_alert_test))
         .route("/api/settings/export", get(export_settings))
         .route("/api/settings/import", post(import_settings))
         .route("/api/snapshot", get(latest_snapshot))
@@ -716,7 +720,52 @@ async fn history_coverage(State(state): State<AppState>) -> Result<Response, Ser
         failures: status.failures,
         last_error: status.last_error,
     });
+    coverage.alerts = Some(state.alerts.coverage(&settings.alerts));
     Ok(no_store(Json(coverage)).into_response())
+}
+
+/// Sends one test alert to the SAVED webhook configuration, even while alerts
+/// are disabled, so an operator can verify a receiver before enabling them.
+async fn post_alert_test(State(state): State<AppState>) -> Result<Response, ServeError> {
+    let settings = state.store.get_settings().await?;
+    if !tinytop_store::is_valid_webhook_url(&settings.alerts.webhook_url) {
+        return Err(ServeError::Store(tinytop_store::StoreError::Validation(
+            "alerts.webhookUrl must be an http:// or https:// URL with a host and without credentials; save a valid URL first".to_string(),
+        )));
+    }
+    let now = now_ms()?;
+    let hostname = state
+        .latest_snapshot
+        .borrow()
+        .as_ref()
+        .map(|snapshot| snapshot.identity.hostname.clone())
+        .unwrap_or_else(|| "unknown".to_string());
+    let payload = alerts::alert_payload(&alerts::test_event(now), &hostname);
+    let result = match alerts::load_headers(&settings.alerts.headers_env_var, |name| {
+        std::env::var(name).ok()
+    }) {
+        Ok(headers) => alerts::deliver(&settings.alerts.webhook_url, &headers, &payload).await,
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(outcome) => {
+            state.alerts.record_success(now);
+            Ok(no_store(Json(json!({
+                "ok": true,
+                "httpStatus": outcome.http_status,
+                "durationMs": outcome.duration_ms,
+            })))
+            .into_response())
+        }
+        Err(error) => {
+            state.alerts.record_failure(now, &error);
+            Ok(no_store((
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": error })),
+            ))
+            .into_response())
+        }
+    }
 }
 
 async fn history_points(
@@ -944,6 +993,12 @@ pub(crate) async fn collect_and_store(state: &AppState) -> Result<HistorySample,
     configure_collector_if_changed(state).await;
     let tick_duration_ms = tick_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     state.record_tick_health(captured_at_ms, tick_duration_ms);
+    match state.store.get_settings().await {
+        Ok(settings) => state
+            .alerts
+            .process_snapshot(&settings, &snapshot, captured_at_ms),
+        Err(error) => eprintln!("tinytop: alerts skipped: cannot read settings: {error}"),
+    }
     Ok(sample)
 }
 
@@ -2190,6 +2245,7 @@ pub(crate) mod tests {
             },
             embed_frame_ancestors: "'self'".to_string(),
             otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
+            alerts: Arc::new(AlertRuntime::new()),
             latest_snapshot: Arc::new(latest_snapshot),
             sampler_health: Arc::new(std::sync::Mutex::new(SamplerHealthState::new(
                 u64::try_from(settings.poll_interval_ms).unwrap_or(1_500),
@@ -2853,6 +2909,122 @@ pub(crate) mod tests {
         assert_eq!(body["otel"]["enabled"], false);
         assert_eq!(body["otel"]["failures"], 0);
         assert_eq!(body["otel"]["endpoint"], "http://127.0.0.1:4318/v1/metrics");
+    }
+
+    async fn save_alert_settings(state: &AppState, url: &str, enabled: bool) {
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.alerts.enabled = enabled;
+        settings.alerts.webhook_url = url.to_string();
+        state
+            .store
+            .put_settings(&settings)
+            .await
+            .expect("alert settings should save");
+    }
+
+    #[tokio::test]
+    async fn coverage_reports_a_quiet_alerts_block_by_default() {
+        // Break caught: alert health is missing from coverage, or alerts default to on.
+        let (_fixture, state) = test_state("coverage-alerts-default").await;
+        let (status, body) = request_json(router(state), "/api/history/coverage").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["alerts"]["enabled"], false);
+        assert_eq!(body["alerts"]["sentCount"], 0);
+        assert_eq!(body["alerts"]["failureCount"], 0);
+        assert_eq!(body["alerts"]["webhookTarget"], "");
+    }
+
+    #[tokio::test]
+    async fn put_settings_rejects_a_bad_alert_webhook_with_400() {
+        // Break caught: an invalid webhook URL passes the authoritative PUT boundary.
+        let (_fixture, state) = test_state("put-bad-alert-url").await;
+        let mut payload =
+            serde_json::to_value(state.store.get_settings().await.expect("default settings"))
+                .expect("settings should serialize");
+        payload["alerts"]["enabled"] = json!(true);
+        payload["alerts"]["webhookUrl"] = json!("http://user:pw@127.0.0.1/hook");
+        let (status, body) = put_json(router(state), "/api/settings", payload).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|error| error.starts_with("alerts.webhookUrl"))
+        );
+    }
+
+    #[tokio::test]
+    async fn alert_test_without_a_saved_webhook_is_a_400() {
+        // Break caught: the test button posts somewhere undefined, or 500s.
+        let (_fixture, state) = test_state("alert-test-no-url").await;
+        let (status, body) = post_json(router(state), "/api/alerts/test", json!({})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|error| error.contains("alerts.webhookUrl"))
+        );
+    }
+
+    #[tokio::test]
+    async fn alert_test_delivers_to_the_saved_webhook_and_updates_coverage() {
+        // Break caught: the endpoint does not reach the receiver, or coverage leaks the URL path.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut buffer = vec![0_u8; 8192];
+            let mut total = 0;
+            loop {
+                let read = socket.read(&mut buffer[total..]).await.expect("read");
+                total += read;
+                let text = String::from_utf8_lossy(&buffer[..total]).to_string();
+                if text.contains("\"kind\":\"test\"") || read == 0 {
+                    break;
+                }
+            }
+            socket
+                .write_all(
+                    b"HTTP/1.1 204 No Content\r\nconnection: close\r\ncontent-length: 0\r\n\r\n",
+                )
+                .await
+                .expect("write");
+            String::from_utf8_lossy(&buffer[..total]).to_string()
+        });
+        let (_fixture, state) = test_state("alert-test-delivers").await;
+        save_alert_settings(&state, &format!("http://{address}/secret-topic"), false).await;
+
+        let app = router(state);
+        let (status, body) = post_json(app.clone(), "/api/alerts/test", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["httpStatus"], 204);
+        let received = server.await.expect("server task");
+        assert!(received.starts_with("POST /secret-topic"));
+
+        let (_, coverage) = request_json(app, "/api/history/coverage").await;
+        assert_eq!(coverage["alerts"]["sentCount"], 1);
+        assert_eq!(
+            coverage["alerts"]["webhookTarget"],
+            format!("http://{address}")
+        );
+        assert!(!coverage.to_string().contains("secret-topic"));
+    }
+
+    #[tokio::test]
+    async fn alert_test_reports_an_unreachable_webhook_as_502_and_counts_it() {
+        // Break caught: a dead receiver is reported as success, hangs, or echoes the URL.
+        let (_fixture, state) = test_state("alert-test-unreachable").await;
+        save_alert_settings(&state, "http://127.0.0.1:1/secret-topic", false).await;
+        let app = router(state);
+        let (status, body) = post_json(app.clone(), "/api/alerts/test", json!({})).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+        assert_eq!(body["ok"], false);
+        assert!(!body.to_string().contains("secret-topic"));
+        let (_, coverage) = request_json(app, "/api/history/coverage").await;
+        assert_eq!(coverage["alerts"]["failureCount"], 1);
     }
 
     #[tokio::test]
