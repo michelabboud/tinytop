@@ -2,10 +2,15 @@
 
 ## Current Version
 
-- Version: `0.18.3`
+- Version: `0.19.0`
 - Date: 2026-12-04
 - Status: **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, approved 2026-12-04)
-  **IN PROGRESS — Track 1 (`0.18.0`–`0.18.3`) COMPLETE; deploying `0.18.3` to live daemon before starting Track 2.**
+  **IN PROGRESS — Track 1 (`0.18.0`–`0.18.3`) deployed live; Track 2 Phase 2A (`0.19.0`) complete.**
+  **0.19.0** (Track 2A) collapsed WSL/Docker/read-only system mounts by default behind `Show system mounts (N)` in the
+  Filesystems panel (`ladder-rules.js`, `app.js`, `index.html`, `tests/dashboard-filesystems.test.ts`).
+  **0.18.3 live deploy (2026-12-04):** installed release binary `0.18.3` to `tinytop.service` (backed up `0.17.0` to
+  `~/.local/share/tinytop/deploy-2026-12-04/tinytop-agent-0.17.0`), verified live on `127.0.0.1:4274`
+  (`lastTickDurationMs: 24`, `lagMs: 0`, JSON 404, and clean `TinyTop Rust daemon stopped cleanly.` on `systemctl restart`).
   **0.18.3** (Track 1D) committed `metric_samples` + `metric_rollups_1m` atomically inside one transaction (`B4`),
   serialized rollup promotion with `insert_snapshot` via `WriterGate` + atomic bucket/watermark upsert (`B3`), and
   added `processSampleRows`, `fsVolumeSampleRows`, and `fsMountEventRows` to `WouldDelete` and dashboard import previews (`B5`).

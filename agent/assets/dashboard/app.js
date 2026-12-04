@@ -39,6 +39,7 @@ import {
   otelCapabilityFrom,
   parseResourceAttributes,
   parseThermalExtraChips,
+  partitionFilesystems,
   pressureMaximum,
   processCounterText,
   processViewFor,
@@ -117,26 +118,6 @@ const HISTORY_SERIES_KEYS = new Set(HISTORY_METRICS.map((metric) => metric.key))
 const PROCESS_SORT_KEYS = new Set(["rank", "pid", "cpu", "memory", "rss", "swap", "gpu"]);
 const PROCESS_VIEW_KEYS = new Set(PROCESS_VIEWS);
 const PROCESS_DENSITIES = new Set(["comfortable", "compact"]);
-const SYSTEM_FILESYSTEM_TYPES = new Set([
-  "autofs",
-  "binfmt_misc",
-  "bpf",
-  "cgroup",
-  "cgroup2",
-  "configfs",
-  "debugfs",
-  "devpts",
-  "devtmpfs",
-  "efivarfs",
-  "fusectl",
-  "mqueue",
-  "proc",
-  "pstore",
-  "securityfs",
-  "sysfs",
-  "tmpfs",
-  "tracefs",
-]);
 
 function normalizeThemeRequest(value) {
   if (!value) return null;
@@ -403,6 +384,7 @@ const elements = {
   filesystemCapturedAt: document.querySelector("#filesystem-captured-at"),
   filesystemList: document.querySelector("#filesystem-list"),
   filesystemShowSystem: document.querySelector("#filesystem-show-system"),
+  filesystemShowSystemLabel: document.querySelector("#filesystem-show-system-label"),
   rootFilesystemCard: document.querySelector("#root-filesystem-card"),
   rootFilesystemName: document.querySelector("#root-filesystem-name"),
   rootFilesystemUsage: document.querySelector("#root-filesystem-usage"),
@@ -2129,19 +2111,6 @@ function thresholdText(candidate) {
   return `warn ${formatPercent(candidate.warn)} / critical ${formatPercent(candidate.critical)}`;
 }
 
-function isSystemFilesystem(fs) {
-  if (!fs || fs.mount === "/") return false;
-  if (SYSTEM_FILESYSTEM_TYPES.has(String(fs.type))) return true;
-  const mount = String(fs.mount);
-  return mount.startsWith("/proc") || mount.startsWith("/sys") || mount.startsWith("/dev");
-}
-
-function filterFilesystems(filesystems) {
-  const source = Array.isArray(filesystems) ? filesystems : [];
-  if (state.filesystemShowSystem) return source;
-  return source.filter((fs) => !isSystemFilesystem(fs));
-}
-
 function createBar(value, status) {
   const bar = document.createElement("div");
   bar.className = "bar";
@@ -2173,9 +2142,19 @@ function renderRootFilesystem(fs) {
   }
 }
 
+function filterFilesystems(filesystems) {
+  return partitionFilesystems(filesystems, state.filesystemShowSystem);
+}
+
 function renderFilesystems(filesystems) {
-  const visible = filterFilesystems(filesystems).slice(0, 12);
-  setText(elements.filesystemCount, `${visible.length} / ${filesystems.length} mounts`);
+  const { visible: allVisible, hiddenCount, totalCount } = filterFilesystems(filesystems);
+  const limit = state.filesystemShowSystem ? 24 : 12;
+  const visible = allVisible.slice(0, limit);
+  setText(
+    elements.filesystemShowSystemLabel,
+    hiddenCount > 0 ? `Show system mounts (${hiddenCount})` : "Show system mounts",
+  );
+  setText(elements.filesystemCount, `${visible.length} / ${totalCount} mounts`);
   if (!elements.filesystemList) return;
 
   elements.filesystemList.replaceChildren(

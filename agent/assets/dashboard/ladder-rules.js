@@ -1072,3 +1072,75 @@ export function evaluateSampleStaleness(snapshot, pollIntervalMs, nowMs = Date.n
     message: parts.join(" "),
   };
 }
+
+export const SYSTEM_FILESYSTEM_TYPES = new Set([
+  "autofs",
+  "binfmt_misc",
+  "bpf",
+  "cgroup",
+  "cgroup2",
+  "configfs",
+  "debugfs",
+  "devpts",
+  "devtmpfs",
+  "efivarfs",
+  "fuse.portal",
+  "fusectl",
+  "mqueue",
+  "proc",
+  "pstore",
+  "securityfs",
+  "squashfs",
+  "sysfs",
+  "tmpfs",
+  "tracefs",
+]);
+
+const SYSTEM_MOUNT_ROOTS = [
+  "/proc",
+  "/sys",
+  "/dev",
+  "/run",
+  "/snap",
+  "/mnt/wslg",
+  "/mnt/wsl",
+  "/usr/lib/wsl",
+  "/usr/lib/modules",
+  "/Docker",
+];
+
+function matchesMountRoot(mount, root) {
+  return mount === root || mount.startsWith(`${root}/`);
+}
+
+export function isSystemFilesystem(fs) {
+  if (!fs) return false;
+  const mount = String(fs.mount ?? "");
+  if (mount === "/") return false;
+  const type = String(fs.type ?? "");
+  if (SYSTEM_FILESYSTEM_TYPES.has(type)) return true;
+  if (SYSTEM_MOUNT_ROOTS.some((root) => matchesMountRoot(mount, root))) return true;
+  if (mount.startsWith("/usr/src/linux-headers-")) return true;
+  if (type === "overlay") return true;
+  const sizeBytes = Number(fs.sizeBytes);
+  if (Number.isFinite(sizeBytes) && sizeBytes === 0) return true;
+  return false;
+}
+
+export function partitionFilesystems(filesystems, showSystem = false) {
+  const source = Array.isArray(filesystems) ? filesystems : [];
+  let hiddenCount = 0;
+  const userMounts = [];
+  for (const fs of source) {
+    if (isSystemFilesystem(fs)) {
+      hiddenCount += 1;
+    } else {
+      userMounts.push(fs);
+    }
+  }
+  return {
+    visible: showSystem ? source : userMounts,
+    hiddenCount,
+    totalCount: source.length,
+  };
+}

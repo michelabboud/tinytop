@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.0 - 2026-12-04
+
+Track 2, Phase 2A of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): collapse WSL, Docker, and read-only system internal mounts by default in the Filesystems panel.
+
+- **WSL & system mount collapsing (`isSystemFilesystem`, `partitionFilesystems`).** Moved system-mount classification into `agent/assets/dashboard/ladder-rules.js` and extended it to collapse WSL/Docker/kernel internal mounts (`/mnt/wslg/*`, `/mnt/wsl/*`, `/usr/lib/wsl/*`, `/usr/lib/modules/*`, `/usr/src/linux-headers-*`, `/Docker/*`, `/run/*`, `/snap/*`, `squashfs`, `fuse.portal`, `overlay` internals, and zero-byte pseudo mounts) by default while always preserving `/` and real user mounts (`/mnt/c`, `/mnt/d`, etc.).
+- **Dynamic toggle count (`Show system mounts (N)`).** Updated `#filesystem-show-system-label` in the Filesystems panel to display the exact count of hidden system mounts (`Show system mounts (9)` on a typical WSL2 host) and raised the expanded display limit to 24 mounts when toggled on.
+- **Tests.** Added `tests/dashboard-filesystems.test.ts` covering the full 12-mount live WSL2 fixture, root preservation, component-bounded prefix checks, and HTML toggle hooks.
+
 ## 0.18.3 - 2026-12-04
 
 Track 1, Phase 1D of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): SQLite store atomicity, serialized rollup promotion, and complete dry-run deletion reporting.
