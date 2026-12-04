@@ -5,7 +5,7 @@
 - Version: `0.17.0`
 - Date: 2026-12-04
 - Status: **history store stall and 19 GB growth plan** (`docs/plans/2026-12-01-history-store-stall-plan.md`,
-  approved 2026-12-01) IN PROGRESS — **T1–T4 complete (`0.16.0` → `0.17.0`); T5 deploy & live DB repair next**.
+  approved 2026-12-01) **COMPLETE (T1–T5 done, deployed at `0.17.0`)**.
   **0.16.0** (T1, ADR 0038) excluded container-runtime mounts by default via opt-in `filesystems.includeContainerMounts`
   in both runtimes. **0.16.1** (T2) moved history maintenance off the sampler onto a dedicated budgeted background
   task with 5,000-row batched deletes and set `MissedTickBehavior::Delay` on the collection loop. **0.16.2** (T3)
@@ -15,7 +15,13 @@
   `fs_mount_events`, per-mount isolation for `tmpfs`/`ramfs`/`overlay`), configurable `filesystems.sampleChangeThresholdBytes`
   (default 1 GiB) and `filesystems.sampleHeartbeatMinutes` (default 15 min) in `Settings → History → Disk`, and
   atomic v6→v7 migration with a verified `.pre-v6.sqlite` backup.
-  Next: T5 — build release binary, stop `tinytop.service`, quarantine the 19.43 GB DB by rename, seed a fresh v7 DB from the small tables, install `0.17.0`, and verify live.
+  **T5 deploy & repair (2026-12-04):** stopped `tinytop.service` (old `0.15.2` binary backed up to
+  `~/.local/share/tinytop/deploy-2026-12-04/tinytop-agent-0.15.2`), moved the 19.43 GB v6 database (+ WAL/SHM) by
+  instant rename into `~/.quarantine/inbox/2026-12-04_tinytop_history-v6-19gb-repair_01/payload/` with `MANIFEST.md`
+  and `INDEX.md` entry, seeded a fresh v7 database (125 MB, `integrity=ok`, `fk_errors=0`) from all 15 small tables
+  (23,989 1m / 25,427 5m / 2,279 1h rollups, 2,109 metric samples, 444,937 minute + 12,600 fast process rows,
+  settings, and 76 events), installed `0.17.0`, restarted `tinytop.service`, and verified live on `127.0.0.1:4274`
+  (`lastTickDurationMs: 76`, `lagMs: 0`, 12 mounts / 11 volumes / 11 `fs_volume_samples`).
 - Completed prior plan (0.15.2, 2026-10-09): the **memory-ranked processes plan** (`docs/plans/2026-10-09-memory-ranked-processes-plan.md`,
   approved 2026-10-09) is built and reviewed. What it delivered, in order: **0.12.1** raised the
   default process count from 8 to 12 and named the constant; **0.13.0** (task 1) made a sample the
