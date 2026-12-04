@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.28.0 - 2026-12-05
+
+Pure-Rust **`tinytop`** single-binary CLI, archived legacy Bun runtime, native cross-platform service management, built-in `--llm-guide`, and fleet-style ANSI/plain help.
+
+- **Single `tinytop` binary & retired shell wrappers.** Renamed the release binary from `tinytop-agent` to `tinytop` (`tinytop.exe` on Windows) across `Cargo.toml`, GitHub Actions release assets (`tinytop-linux-x86_64`, `tinytop-macos-aarch64`, `tinytop-macos-x86_64`, `tinytop-windows-x86_64.exe`), `install.sh` (with backwards-compatible fallback to `tinytop-agent-*` for `<= v0.27.0`), Homebrew, and Scoop. Retired the `./tinytop`, `tinytop.ps1`, and `tinytop.cmd` shell wrappers.
+- **Native cross-platform service & status commands (`agent/crates/tinytop-agent/src/service.rs`).** Added `tinytop service render|install|uninstall|start|stop|restart|status|logs` (aliases: `systemd`, `launchd`, `task`) for Linux `systemd --user`, macOS `launchd` LaunchAgent, and Windows zero-admin per-user Scheduled Task, plus `tinytop status|doctor [--json]`.
+- **Built-in `--llm-guide [--full] [--json]` (`agent/crates/tinytop-agent/src/llm_guide.rs`).** Embedded compact and full AI-agent manuals directly in the binary with live daemon/SQLite state inspection at invocation time.
+- **Fleet-style ANSI/plain CLI help & global flags (`agent/crates/tinytop-agent/src/help.rs`).** Added the ANSI Shadow `TINYTOP` gradient banner and human-colored sectioned help at interactive TTYs, automatic zero-ANSI plain output for pipes, bots/agents (`CLAUDECODE`, `GEMINI_CLI`, `CURSOR_AGENT`, `CODEX_CI`, `CI`), `NO_COLOR`, and `TERM=dumb`, plus global `--color <auto|always|never>`, `--no-ansi-colors` (`--no-color`, `--no-colors`), `--machine`, `--help --json`, `tinytop <command> --help`, `--version --json`, and bare `tinytop` quick-start banner.
+- **Legacy Bun runtime archived.** Preserved the legacy Bun runtime verbatim on `origin/legacy/bun` (from `v0.27.0`) and removed `src/`, `legacy/`, `bun.lock`, `tsconfig.json`, and Bun-only tests from `main`, migrating dashboard/packaging/workflow tests to zero-dependency `node --test`.
+
 ## 0.27.0 - 2026-12-05
 
 Native **Model Context Protocol (MCP `2026-07-28`)** support, standalone POSIX `install.sh`, smart port-conflict resolution, and redesigned cross-platform documentation.
