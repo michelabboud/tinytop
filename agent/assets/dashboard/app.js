@@ -3908,6 +3908,15 @@ async function loadAdvancedSettingsDocument() {
 }
 
 async function validateAdvancedSettingsDocument() {
+  const integrity = settingsIntegrityErrors(
+    brokenSettingsControls([{ name: "Advanced settings document", node: elements.advancedSettingsDocument }]),
+  );
+  if (integrity.length > 0) {
+    invalidateAdvancedDocumentValidation();
+    renderSettingsValidation(integrity);
+    renderSettingsStatus("Nothing was validated: reload the dashboard.");
+    return;
+  }
   const text = elements.advancedSettingsDocument?.value ?? "";
   invalidateAdvancedDocumentValidation();
   let document;
@@ -3954,6 +3963,15 @@ async function validateAdvancedSettingsDocument() {
 }
 
 async function applyAdvancedSettingsDocument() {
+  const integrity = settingsIntegrityErrors(
+    brokenSettingsControls([{ name: "Advanced settings document", node: elements.advancedSettingsDocument }]),
+  );
+  if (integrity.length > 0) {
+    invalidateAdvancedDocumentValidation();
+    renderSettingsValidation(integrity);
+    renderSettingsStatus("Nothing was saved: reload the dashboard.");
+    return;
+  }
   const text = elements.advancedSettingsDocument?.value ?? "";
   if (!advancedDocumentApplyAllowed(text, state.advancedValidatedText, state.advancedValidationSucceeded)) {
     invalidateAdvancedDocumentValidation();

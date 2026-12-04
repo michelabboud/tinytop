@@ -3,10 +3,12 @@ import { readFileSync } from "node:fs";
 import {
   advancedDocumentApplyAllowed,
   availableSettingsTabs,
+  brokenSettingsControls,
   disabledMetricsFromSelection,
   groupMetricRegistry,
   moveSettingsTab,
   resolveSettingsTab,
+  settingsIntegrityErrors,
   settingsPutPayload,
 } from "../agent/assets/dashboard/ladder-rules.js";
 
@@ -341,7 +343,7 @@ describe("Advanced raw document", () => {
 
   test("server failure stays disabled while server success renders changed keys and enables Apply", async () => {
     const elements = {
-      advancedSettingsDocument: { value: "{\"tinytopConfigVersion\":1}" },
+      advancedSettingsDocument: { value: "{\"tinytopConfigVersion\":1}", isConnected: true },
       applyAdvancedSettingsButton: { disabled: true },
     };
     const state = { advancedValidatedText: null as string | null, advancedValidationSucceeded: false };
@@ -361,6 +363,8 @@ describe("Advanced raw document", () => {
       "previewSettingsImport",
       "isValidImportPlan",
       "advancedDocumentApplyAllowed",
+      "brokenSettingsControls",
+      "settingsIntegrityErrors",
       `${extractFunction(app, "validateAdvancedSettingsDocument")}; return validateAdvancedSettingsDocument;`,
     )(
       elements,
@@ -371,6 +375,8 @@ describe("Advanced raw document", () => {
       async () => plan,
       () => true,
       advancedDocumentApplyAllowed,
+      brokenSettingsControls,
+      settingsIntegrityErrors,
     ) as () => Promise<void>;
 
     elements.advancedSettingsDocument.value = "{";

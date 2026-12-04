@@ -1,7 +1,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$TinyTopFallbackVersion = "0.26.0"
+$TinyTopFallbackVersion = "0.26.1"
 $TinyTopVersionPath = Join-Path $PSScriptRoot "VERSION"
 $TinyTopVersion = if (Test-Path -LiteralPath $TinyTopVersionPath) {
   (Get-Content -LiteralPath $TinyTopVersionPath -Raw).Trim()
@@ -167,15 +167,37 @@ function Get-TinyTopRunnableAgent {
 function Install-TinyTopRustBinary {
   New-TinyTopDirectories
   $url = Get-TinyTopReleaseUrl
+  $checksumUrl = "$url.sha256"
   $destination = Get-TinyTopAgentPath
+  $tempPath = "$destination.tmp"
+  $checksumPath = "$destination.sha256"
   Write-Host "Downloading TinyTop Rust collector binary:"
   Write-Host "  $url"
   try {
-    Invoke-WebRequest -Uri $url -OutFile $destination
+    Invoke-WebRequest -Uri $url -OutFile $tempPath
+    Write-Host "Downloading and verifying SHA-256 checksum:"
+    Write-Host "  $checksumUrl"
+    Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumPath
+
+    $checksumLine = (Get-Content -LiteralPath $checksumPath -TotalCount 1).Trim()
+    $expected = ($checksumLine -split "\s+")[0].ToLowerInvariant()
+    if ($expected -notmatch "^[0-9a-f]{64}$") {
+      throw "Invalid SHA-256 checksum format in $checksumUrl. Refusing to install."
+    }
+
+    $actual = (Get-FileHash -LiteralPath $tempPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) {
+      throw "SHA-256 checksum mismatch for $url (expected $expected, got $actual). Refusing to install."
+    }
+
+    Move-Item -LiteralPath $tempPath -Destination $destination -Force
+    Write-Host "Verified SHA-256 ($actual) and installed TinyTop Rust collector binary: $destination"
   } catch {
-    throw "Could not download a prebuilt TinyTop Rust collector binary for this platform. Install Rust and run .\tinytop.ps1 rust build. $($_.Exception.Message)"
+    throw "Could not download or verify a prebuilt TinyTop Rust collector binary for this platform. Install Rust and run .\tinytop.ps1 rust build. $($_.Exception.Message)"
+  } finally {
+    Remove-Item -LiteralPath $tempPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $checksumPath -Force -ErrorAction SilentlyContinue
   }
-  Write-Host "Installed TinyTop Rust collector binary: $destination"
 }
 
 function Invoke-TinyTopRustBuild {

@@ -5,7 +5,7 @@ INSTALL_BUN_COMMAND='curl -fsSL https://bun.com/install | bash'
 INSTALL_RUST_COMMAND='curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh'
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-TINYTOP_FALLBACK_VERSION="0.26.0"
+TINYTOP_FALLBACK_VERSION="0.26.1"
 if [[ -f "$ROOT_DIR/VERSION" ]]; then
   TINYTOP_VERSION="$(<"$ROOT_DIR/VERSION")"
   TINYTOP_VERSION="${TINYTOP_VERSION#"${TINYTOP_VERSION%%[![:space:]]*}"}"
@@ -417,28 +417,62 @@ cmd_install_rust() {
   esac
 }
 
+sha256_file() {
+  local path="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$path" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$path" | awk '{print tolower($1)}'
+  else
+    die "sha256sum or shasum is required to verify the downloaded TinyTop binary."
+  fi
+}
+
 cmd_rust_install_binary() {
   local curl_bin
   curl_bin="$(curl_path)"
   [[ -n "$curl_bin" ]] || die "curl is required to install the TinyTop Rust collector release binary."
 
-  local destination temp url
+  local destination temp checksum_temp url checksum_url expected actual
   destination="$(rust_agent_local_bin)"
   url="${1:-$(rust_release_download_url)}"
+  checksum_url="${url}.sha256"
   temp="$(mktemp)"
+  checksum_temp="$(mktemp)"
   mkdir -p "$(dirname "$destination")"
 
   info "Downloading TinyTop Rust collector binary:"
   say "  $url"
   if ! "$curl_bin" -fL "$url" -o "$temp"; then
-    rm -f "$temp"
+    rm -f "$temp" "$checksum_temp"
     die "Could not download a prebuilt TinyTop Rust collector binary for this platform.
 Fallback: install Rust and run ./tinytop rust build"
   fi
 
+  info "Downloading and verifying SHA-256 checksum:"
+  say "  $checksum_url"
+  if ! "$curl_bin" -fL "$checksum_url" -o "$checksum_temp"; then
+    rm -f "$temp" "$checksum_temp"
+    die "Could not download the SHA-256 checksum sidecar ($checksum_url). Refusing to install an unverified binary.
+Fallback: install Rust and run ./tinytop rust build"
+  fi
+
+  expected="$(awk 'NR==1 { gsub(/\r/, "", $1); print tolower($1) }' "$checksum_temp")"
+  if [[ ! "$expected" =~ ^[0-9a-f]{64}$ ]]; then
+    rm -f "$temp" "$checksum_temp"
+    die "Invalid SHA-256 checksum format in $checksum_url. Refusing to install."
+  fi
+
+  actual="$(sha256_file "$temp")"
+  if [[ "$actual" != "$expected" ]]; then
+    rm -f "$temp" "$checksum_temp"
+    die "SHA-256 checksum mismatch for $url (expected $expected, got $actual). Refusing to install."
+  fi
+
+  rm -f "$checksum_temp"
   chmod 0755 "$temp"
   mv "$temp" "$destination"
-  ok "Installed TinyTop Rust collector binary: $destination"
+  ok "Verified SHA-256 ($actual) and installed TinyTop Rust collector binary: $destination"
 }
 
 rust_build_args() {

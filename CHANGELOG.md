@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.26.1 - 2026-12-04
+
+Security & correctness hardening closing the last four remaining Rust High review findings (`F-H1`, `E-HIGH`, `C-HIGH bind`, `C-HIGH embed`).
+
+- **SHA-256 verification on binary installs (`F-H1`).** `./tinytop rust install-binary` and `.\tinytop.ps1 rust install-binary` now download the `.sha256` sidecar, validate 64-hex format, and verify the downloaded binary's SHA-256 digest before installing — failing closed and removing temporary files on mismatch or missing sidecar.
+- **ADR 0034 save-guard on Advanced JSON editor (`E-HIGH`).** Both `validateAdvancedSettingsDocument` and `applyAdvancedSettingsDocument` in `agent/assets/dashboard/app.js` now check `brokenSettingsControls` (`isConnected === true`) before reading `.value` or posting to `/api/settings/import`.
+- **Loopback enforcement & `localhost`/IPv6 bind resolution (`C-HIGH bind`).** `resolve_bind_addr` in `tinytop-agent` now accepts `localhost`, IPv4, and bracketed/unbracketed IPv6 (`::1`, `[::1]`) and refuses non-loopback binds (`0.0.0.0`, `::`, LAN IPs) unless the operator explicitly passes `--allow-remote` or sets `TINYTOP_ALLOW_REMOTE=1`.
+- **Embedded dashboard rebuild tracking & SHA-256 stamp (`C-HIGH embed`).** Added pure-stdlib `agent/crates/tinytop-agent/build.rs` emitting `cargo:rerun-if-changed` for every embedded dashboard asset and publishing `dashboardAssetsSha256` on `GET /api/version` & `GET /version`.
+- **Tests.** Added `tests/tinytop-install-checksum.test.ts` (end-to-end local HTTP server match/mismatch/404 tests), detached-editor tests in `tests/dashboard-settings-integrity.test.ts`, PowerShell checksum assertions in `tests/tinytop-powershell.test.ts`, and Rust unit tests for `resolve_bind_addr`, `--allow-remote`, and `dashboardAssetsSha256`.
+
 ## 0.26.0 - 2026-12-04
 
 Track 4, Phase 4D (`docs/plans/2026-12-04-track-4-windows-macos-plan.md`): Homebrew & Scoop packaging, cross-platform documentation, and native 4-platform CI build verification.

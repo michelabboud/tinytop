@@ -1143,6 +1143,13 @@ where
     } else {
         writer::DashboardAssets::Disabled
     };
+    let mut allow_remote = matches!(
+        lookup("TINYTOP_ALLOW_REMOTE")
+            .as_deref()
+            .map(|v| v.trim().to_ascii_lowercase())
+            .as_deref(),
+        Some("1" | "true" | "yes")
+    );
 
     let mut index = 0;
     while index < args.len() {
@@ -1177,6 +1184,10 @@ where
                 dashboard_assets = writer::DashboardAssets::Disabled;
                 index += 1;
             }
+            "--allow-remote" => {
+                allow_remote = true;
+                index += 1;
+            }
             other => return Err(format!("unknown serve option: {other}").into()),
         }
     }
@@ -1184,6 +1195,10 @@ where
         Some(url) => url,
         None => default_sqlite_url_from_env(&lookup, os)?,
     };
+
+    // Validate host/loopback policy up front so invalid or unintended non-loopback
+    // binds fail immediately before opening the database.
+    writer::resolve_bind_addr(&host, port, allow_remote)?;
 
     Ok(writer::ServeOptions {
         host,
@@ -1193,6 +1208,7 @@ where
         dashboard_assets,
         embed_frame_ancestors: lookup("TINYTOP_EMBED_FRAME_ANCESTORS")
             .unwrap_or_else(|| "'self'".to_string()),
+        allow_remote,
     })
 }
 
@@ -1377,8 +1393,8 @@ Usage:
   tinytop-agent db archive export-now [--sqlite <database-url>]
   tinytop-agent config export [--out <file>] [--sqlite <database-url>]
   tinytop-agent config import <file> [--dry-run] [--sqlite <database-url>]
-  tinytop-agent serve [--host <host>] [--port <port>] [--sqlite <database-url>] [--poll-ms <ms>] [--public-dir <path>]
-  tinytop-agent serve-writer [--host <host>] [--port <port>] [--sqlite <database-url>] [--poll-ms <ms>]
+  tinytop-agent serve [--host <host>] [--port <port>] [--sqlite <database-url>] [--poll-ms <ms>] [--public-dir <path>] [--allow-remote]
+  tinytop-agent serve-writer [--host <host>] [--port <port>] [--sqlite <database-url>] [--poll-ms <ms>] [--allow-remote]
   tinytop-agent help
 
 Examples:
@@ -2074,6 +2090,57 @@ mod tests {
         .expect("valid PORT and HISTORY_POLL_MS should parse");
         assert_eq!(opts.port, 4310);
         assert_eq!(opts.poll_ms, 2000);
+    }
+
+    #[test]
+    fn parse_serve_options_enforces_loopback_unless_allow_remote_is_set() {
+        let mut base = HashMap::new();
+        base.insert("HOME", "/home/michel");
+
+        let err = parse_serve_options_from_env(
+            &["--host".to_string(), "0.0.0.0".to_string()],
+            ServeDefaults::dashboard(),
+            env_lookup(base.clone()),
+            "linux",
+        )
+        .expect_err("0.0.0.0 must be refused without --allow-remote");
+        assert!(err.to_string().contains("--allow-remote"));
+
+        let opts = parse_serve_options_from_env(
+            &[
+                "--host".to_string(),
+                "0.0.0.0".to_string(),
+                "--allow-remote".to_string(),
+            ],
+            ServeDefaults::dashboard(),
+            env_lookup(base.clone()),
+            "linux",
+        )
+        .expect("--allow-remote must permit 0.0.0.0");
+        assert!(opts.allow_remote);
+        assert_eq!(opts.host, "0.0.0.0");
+
+        let mut env_remote = base.clone();
+        env_remote.insert("HOST", "::");
+        env_remote.insert("TINYTOP_ALLOW_REMOTE", "1");
+        let opts = parse_serve_options_from_env(
+            &[],
+            ServeDefaults::dashboard(),
+            env_lookup(env_remote),
+            "linux",
+        )
+        .expect("TINYTOP_ALLOW_REMOTE=1 must permit ::");
+        assert!(opts.allow_remote);
+
+        let opts = parse_serve_options_from_env(
+            &["--host".to_string(), "localhost".to_string()],
+            ServeDefaults::dashboard(),
+            env_lookup(base),
+            "linux",
+        )
+        .expect("localhost must be accepted without --allow-remote");
+        assert_eq!(opts.host, "localhost");
+        assert!(!opts.allow_remote);
     }
 
     #[test]

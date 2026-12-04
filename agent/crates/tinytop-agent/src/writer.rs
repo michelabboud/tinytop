@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     io,
-    net::SocketAddr,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -99,6 +99,40 @@ pub struct ServeOptions {
     pub poll_ms: u64,
     pub dashboard_assets: DashboardAssets,
     pub embed_frame_ancestors: String,
+    pub allow_remote: bool,
+}
+
+const EMBEDDED_DASHBOARD_ASSETS_SHA256: &str = env!("TINYTOP_DASHBOARD_ASSETS_SHA256");
+
+/// Resolve `--host` / `HOST` into a `SocketAddr`, accepting `localhost`, IPv4,
+/// and bracketed/unbracketed IPv6 literals, and refusing non-loopback binds
+/// unless `allow_remote` is explicitly enabled (`C-HIGH bind`).
+pub fn resolve_bind_addr(host: &str, port: u16, allow_remote: bool) -> Result<SocketAddr, String> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return Err("bind host must not be empty".to_string());
+    }
+    let ip: IpAddr = if trimmed.eq_ignore_ascii_case("localhost") {
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    } else {
+        let bare = trimmed
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or(trimmed);
+        bare.parse::<IpAddr>().map_err(|_| {
+            format!(
+                "invalid bind host {host:?}: expected 'localhost', an IPv4 address (e.g. 127.0.0.1), or an IPv6 address (e.g. ::1)"
+            )
+        })?
+    };
+
+    if !ip.is_loopback() && !allow_remote {
+        return Err(format!(
+            "refusing to bind non-loopback address {ip}: TinyTop has no authentication; pass --allow-remote or set TINYTOP_ALLOW_REMOTE=1 to expose it intentionally"
+        ));
+    }
+
+    Ok(SocketAddr::new(ip, port))
 }
 
 #[derive(Debug, Clone)]
@@ -341,6 +375,11 @@ struct VersionResponse {
     runtime: &'static str,
     component: &'static str,
     dashboard: &'static str,
+    #[serde(
+        rename = "dashboardAssetsSha256",
+        skip_serializing_if = "Option::is_none"
+    )]
+    dashboard_assets_sha256: Option<&'static str>,
     capabilities: Vec<&'static str>,
     daemon: DaemonMetadata,
     sampler: SamplerHealth,
@@ -451,7 +490,8 @@ pub async fn serve(options: ServeOptions) -> Result<(), ServeError> {
 
     let store_for_shutdown = state.store.clone();
     let app = router(state);
-    let address: SocketAddr = format!("{}:{}", options.host, options.port).parse()?;
+    let address = resolve_bind_addr(&options.host, options.port, options.allow_remote)
+        .map_err(ServeError::InvalidBind)?;
     let listener = TcpListener::bind(address).await?;
     let local_address = listener.local_addr()?;
 
@@ -550,6 +590,10 @@ async fn health(State(state): State<AppState>) -> Response {
 
 async fn version(State(state): State<AppState>) -> Response {
     let sampler = state.sampler_health_snapshot();
+    let dashboard_assets_sha256 = match state.dashboard_assets {
+        DashboardAssets::Embedded => Some(EMBEDDED_DASHBOARD_ASSETS_SHA256),
+        DashboardAssets::Directory(_) | DashboardAssets::Disabled => None,
+    };
     no_store(Json(VersionResponse {
         status: "ok",
         app: "tinytop",
@@ -557,6 +601,7 @@ async fn version(State(state): State<AppState>) -> Response {
         runtime: "rust",
         component: "collector-dashboard-daemon",
         dashboard: dashboard_asset_label(&state.dashboard_assets),
+        dashboard_assets_sha256,
         capabilities: capabilities_for_dashboard(&state.dashboard_assets),
         daemon: state.daemon,
         sampler,
@@ -1963,6 +2008,7 @@ pub enum ServeError {
     TimeOverflow,
     NoSnapshotYet,
     NotFound(String),
+    InvalidBind(String),
 }
 
 impl ServeError {
@@ -1991,6 +2037,7 @@ impl std::fmt::Display for ServeError {
             Self::TimeOverflow => write!(formatter, "current time does not fit in milliseconds"),
             Self::NoSnapshotYet => write!(formatter, "no snapshot yet"),
             Self::NotFound(message) => write!(formatter, "{message}"),
+            Self::InvalidBind(message) => write!(formatter, "{message}"),
         }
     }
 }
@@ -2003,7 +2050,9 @@ impl std::error::Error for ServeError {
             Self::Io(error) => Some(error),
             Self::AddrParse(error) => Some(error),
             Self::Time(error) => Some(error),
-            Self::TimeOverflow | Self::NoSnapshotYet | Self::NotFound(_) => None,
+            Self::TimeOverflow | Self::NoSnapshotYet | Self::NotFound(_) | Self::InvalidBind(_) => {
+                None
+            }
         }
     }
 }
@@ -2895,6 +2944,59 @@ pub(crate) mod tests {
         assert!(
             body["migration"].is_null(),
             "fresh database migration must be null: {body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn version_reports_embedded_dashboard_assets_sha256() {
+        let (_fixture, mut state) = test_state("version-assets-sha256").await;
+        state.dashboard_assets = DashboardAssets::Disabled;
+        let (status, body) = request_json(router(state.clone()), "/api/version").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.get("dashboardAssetsSha256").is_none());
+
+        state.dashboard_assets = DashboardAssets::Embedded;
+        let (status, body) = request_json(router(state), "/api/version").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let digest = body["dashboardAssetsSha256"]
+            .as_str()
+            .expect("embedded dashboard must expose dashboardAssetsSha256");
+        assert_eq!(digest.len(), 64);
+        assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn resolve_bind_addr_handles_localhost_ipv6_and_enforces_loopback_default() {
+        assert_eq!(
+            resolve_bind_addr("127.0.0.1", 4274, false).unwrap(),
+            "127.0.0.1:4274".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolve_bind_addr("localhost", 4274, false).unwrap(),
+            "127.0.0.1:4274".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolve_bind_addr("::1", 4274, false).unwrap(),
+            "[::1]:4274".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolve_bind_addr("[::1]", 4274, false).unwrap(),
+            "[::1]:4274".parse::<SocketAddr>().unwrap()
+        );
+
+        for non_loopback in ["0.0.0.0", "::", "192.168.1.10"] {
+            let err = resolve_bind_addr(non_loopback, 4274, false)
+                .expect_err("non-loopback bind must be refused by default");
+            assert!(err.contains("--allow-remote"));
+        }
+
+        assert_eq!(
+            resolve_bind_addr("0.0.0.0", 4274, true).unwrap(),
+            "0.0.0.0:4274".parse::<SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            resolve_bind_addr("::", 4274, true).unwrap(),
+            "[::]:4274".parse::<SocketAddr>().unwrap()
         );
     }
 

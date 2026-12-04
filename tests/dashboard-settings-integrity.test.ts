@@ -204,4 +204,71 @@ describe("an unreadable form never reaches the network", () => {
     expect(calls).toEqual([]);
     expect(statuses).toEqual(["Fix validation errors before saving."]);
   });
+
+  test("applyAdvancedSettingsDocument refuses a detached editor before touching fetch (E-HIGH)", async () => {
+    const calls: string[] = [];
+    const validations: string[][] = [];
+    const statuses: string[] = [];
+    const apply = new Function(
+      "settingsIntegrityErrors",
+      "brokenSettingsControls",
+      "elements",
+      "state",
+      "invalidateAdvancedDocumentValidation",
+      "renderSettingsValidation",
+      "renderSettingsStatus",
+      "advancedDocumentApplyAllowed",
+      "fetch",
+      `${extractFunction(app, "applyAdvancedSettingsDocument")}; return applyAdvancedSettingsDocument;`,
+    )(
+      settingsIntegrityErrors,
+      brokenSettingsControls,
+      { advancedSettingsDocument: detached, applyAdvancedSettingsButton: { disabled: false } },
+      { advancedValidatedText: "stale", advancedValidationSucceeded: true },
+      () => {},
+      (errors: string[]) => validations.push(errors),
+      (message: string) => statuses.push(message),
+      () => true,
+      (url: string) => {
+        calls.push(url);
+        throw new Error("detached advanced document must never reach the network");
+      },
+    ) as () => Promise<void>;
+
+    await apply();
+    expect(calls).toEqual([]);
+    expect(validations).toHaveLength(1);
+    expect(validations[0][0]).toContain("Advanced settings document");
+    expect(statuses).toEqual(["Nothing was saved: reload the dashboard."]);
+  });
+
+  test("validateAdvancedSettingsDocument refuses a detached editor before parsing or previewing (E-HIGH)", async () => {
+    const validations: string[][] = [];
+    const statuses: string[] = [];
+    const validateDoc = new Function(
+      "settingsIntegrityErrors",
+      "brokenSettingsControls",
+      "elements",
+      "invalidateAdvancedDocumentValidation",
+      "renderSettingsValidation",
+      "renderSettingsStatus",
+      "previewSettingsImport",
+      `${extractFunction(app, "validateAdvancedSettingsDocument")}; return validateAdvancedSettingsDocument;`,
+    )(
+      settingsIntegrityErrors,
+      brokenSettingsControls,
+      { advancedSettingsDocument: detached },
+      () => {},
+      (errors: string[]) => validations.push(errors),
+      (message: string) => statuses.push(message),
+      () => {
+        throw new Error("detached advanced document must not call previewSettingsImport");
+      },
+    ) as () => Promise<void>;
+
+    await validateDoc();
+    expect(validations).toHaveLength(1);
+    expect(validations[0][0]).toContain("Advanced settings document");
+    expect(statuses).toEqual(["Nothing was validated: reload the dashboard."]);
+  });
 });

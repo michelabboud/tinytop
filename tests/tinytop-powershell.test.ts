@@ -82,6 +82,15 @@ describe("Windows PowerShell command center", () => {
     expect(wrapper).toContain("tinytop.ps1");
   });
 
+  test("verifies the downloaded binary against its .sha256 sidecar before installing (F-H1)", () => {
+    const script = readPowerShellScript();
+
+    expect(script).toContain('$checksumUrl = "$url.sha256"');
+    expect(script).toContain("Get-FileHash -LiteralPath $tempPath -Algorithm SHA256");
+    expect(script).toContain("SHA-256 checksum mismatch");
+    expect(script).toContain("Move-Item -LiteralPath $tempPath -Destination $destination -Force");
+  });
+
   test("does not mention systemd as the Windows service mechanism", () => {
     const script = readPowerShellScript();
 
