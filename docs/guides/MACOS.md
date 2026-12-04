@@ -11,7 +11,17 @@ TinyTop ships a native Rust daemon (`tinytop-agent`) for Apple Silicon (`aarch64
 
 ## Install & Run
 
-### Option 1: Prebuilt binary or local Rust build + `launchd` LaunchAgent
+### Option 1: One-line installer (recommended, no `git clone` needed)
+
+Downloads the right Apple Silicon (`aarch64`) or Intel (`x86_64`) binary from GitHub Releases, verifies its `.sha256` checksum, clears quarantine, and installs the `launchd` LaunchAgent:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh -s -- --service
+```
+
+Open `http://127.0.0.1:4274`. (Omit `-s -- --service` to install `~/.local/bin/tinytop-agent` only.)
+
+### Option 2: Prebuilt binary or local Rust build from the repository + `launchd` LaunchAgent
 
 ```bash
 git clone https://github.com/michelabboud/tinytop.git
@@ -29,7 +39,7 @@ If macOS Gatekeeper quarantines a downloaded unsigned release binary, clear the 
 xattr -d com.apple.quarantine ~/.local/bin/tinytop-agent
 ```
 
-### Option 2: Homebrew formula
+### Option 3: Homebrew formula
 
 A ready-to-use Homebrew formula lives at [`packaging/homebrew/tinytop.rb`](../../packaging/homebrew/tinytop.rb):
 

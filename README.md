@@ -32,7 +32,25 @@ TinyTop ships prebuilt, SHA-256 verified Rust binaries for every major desktop p
 
 > **Using Windows + WSL2 together?** Native Windows defaults to port `4275` and WSL/Linux defaults to `4274`, so you can run both side by side without port collisions.
 
-### Linux & WSL2
+### Linux, WSL2 & macOS — One-Line Installer
+
+Works on **Linux (`x86_64`)**, **WSL2**, and **macOS (Apple Silicon & Intel)** with automatic SHA-256 verification and no `git clone` needed:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh
+```
+
+Want TinyTop to also **start immediately and auto-start at login** (`systemd --user` on Linux/WSL, `launchd` LaunchAgent on macOS)?
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh -s -- --service
+```
+
+Then open **http://127.0.0.1:4274** in your browser.
+
+*(Pin a specific release with `sh -s -- --version v0.26.1` or inspect the script directly at [install.sh](install.sh).)*
+
+### Linux & WSL2 (From Repository)
 
 ```bash
 git clone https://github.com/michelabboud/tinytop.git
@@ -42,13 +60,18 @@ cd tinytop
 ./tinytop systemd start
 ```
 
-Open **http://127.0.0.1:4274** in your browser.
+Open **http://127.0.0.1:4274** in your browser. *(Prefer foreground mode? Run `./tinytop start`.)*
 
-*(Prefer to run it in the foreground without `systemd`? Run `./tinytop start`.)*
+### macOS (Apple Silicon & Intel — Homebrew or Repo)
 
-### macOS (Apple Silicon & Intel)
+**Homebrew:**
 
-**Option 1 — Repository helper + native `launchd` LaunchAgent:**
+```bash
+brew install --formula ./packaging/homebrew/tinytop.rb
+brew services start tinytop
+```
+
+**Or from the repository (`launchd` LaunchAgent):**
 
 ```bash
 git clone https://github.com/michelabboud/tinytop.git
@@ -57,19 +80,7 @@ cd tinytop
 ./tinytop launchd install --now        # starts now & runs automatically at login
 ```
 
-Open **http://127.0.0.1:4274**.
-
-> If macOS Gatekeeper flags an unsigned downloaded binary on first launch, clear the quarantine attribute once:
-> ```bash
-> xattr -d com.apple.quarantine ~/.local/bin/tinytop-agent
-> ```
-
-**Option 2 — Homebrew:**
-
-```bash
-brew install --formula ./packaging/homebrew/tinytop.rb
-brew services start tinytop
-```
+Open **http://127.0.0.1:4274**. *(If macOS Gatekeeper flags an unsigned binary, `install.sh` clears quarantine automatically; for manual installs, run `xattr -d com.apple.quarantine ~/.local/bin/tinytop-agent`.)*
 
 See [docs/guides/MACOS.md](docs/guides/MACOS.md) for all `launchd` commands and log paths.
 

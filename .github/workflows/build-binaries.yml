@@ -210,16 +210,20 @@ jobs:
           HOME="$QA_HOME" TINYTOP_LAUNCHD_DIR="$QA_HOME/LaunchAgents" ./tinytop --plain launchd uninstall
           HOME="$QA_HOME" TINYTOP_LAUNCHD_DIR="$QA_HOME/LaunchAgents" ./tinytop --plain launchd status | grep -q "(not installed)"
 
-          # Verify macOS install-binary SHA-256 verification path (`shasum -a 256`)
+          # Verify macOS install-binary AND standalone POSIX install.sh SHA-256 paths (`shasum -a 256`)
           mkdir -p "$QA_HOME/serve"
-          cp "${{ matrix.binary_path }}" "$QA_HOME/serve/tinytop-agent"
-          (cd "$QA_HOME/serve" && shasum -a 256 tinytop-agent > tinytop-agent.sha256)
+          cp "${{ matrix.binary_path }}" "$QA_HOME/serve/${{ matrix.asset_name }}"
+          (cd "$QA_HOME/serve" && shasum -a 256 "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256")
           python3 -m http.server 18474 --bind 127.0.0.1 --directory "$QA_HOME/serve" >/dev/null 2>&1 &
           HTTP_PID=$!
           trap 'kill $HTTP_PID 2>/dev/null || true; rm -rf "$QA_HOME"' EXIT
           sleep 1
-          HOME="$QA_HOME" ./tinytop --plain rust install-binary "http://127.0.0.1:18474/tinytop-agent"
+          HOME="$QA_HOME" ./tinytop --plain rust install-binary "http://127.0.0.1:18474/${{ matrix.asset_name }}"
           test -x "$QA_HOME/.local/bin/tinytop-agent"
+          HOME="$QA_HOME/sh-home" TINYTOP_DOWNLOAD_BASE_URL="http://127.0.0.1:18474" \
+            sh ./install.sh --service --no-start
+          test -x "$QA_HOME/sh-home/.local/bin/tinytop-agent"
+          plutil -lint "$QA_HOME/sh-home/Library/LaunchAgents/io.tinytop.agent.plist"
 
       - name: Linux setup and systemd QA (systemd render/install, SHA-256 install)
         if: ${{ matrix.platform == 'linux' }}
@@ -232,14 +236,18 @@ jobs:
           HOME="$QA_HOME" ./tinytop --plain doctor
           HOME="$QA_HOME" TINYTOP_SYSTEMD_UNIT_DIR="$QA_HOME/units" ./tinytop --plain systemd render --rust | grep -q "TINYTOP_HISTORY_DB"
           mkdir -p "$QA_HOME/serve"
-          cp "${{ matrix.binary_path }}" "$QA_HOME/serve/tinytop-agent"
-          (cd "$QA_HOME/serve" && sha256sum tinytop-agent > tinytop-agent.sha256)
+          cp "${{ matrix.binary_path }}" "$QA_HOME/serve/${{ matrix.asset_name }}"
+          (cd "$QA_HOME/serve" && sha256sum "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256")
           python3 -m http.server 18474 --bind 127.0.0.1 --directory "$QA_HOME/serve" >/dev/null 2>&1 &
           HTTP_PID=$!
           trap 'kill $HTTP_PID 2>/dev/null || true; rm -rf "$QA_HOME"' EXIT
           sleep 1
-          HOME="$QA_HOME" ./tinytop --plain rust install-binary "http://127.0.0.1:18474/tinytop-agent"
+          HOME="$QA_HOME" ./tinytop --plain rust install-binary "http://127.0.0.1:18474/${{ matrix.asset_name }}"
           test -x "$QA_HOME/.local/bin/tinytop-agent"
+          HOME="$QA_HOME/sh-home" TINYTOP_DOWNLOAD_BASE_URL="http://127.0.0.1:18474" \
+            sh ./install.sh --service --no-start
+          test -x "$QA_HOME/sh-home/.local/bin/tinytop-agent"
+          grep -q "ExecStart=" "$QA_HOME/sh-home/.config/systemd/user/tinytop.service"
 
       - name: Package binary and checksum
         shell: bash

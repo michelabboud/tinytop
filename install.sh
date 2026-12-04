@@ -1,0 +1,441 @@
+#!/bin/sh
+# TinyTop standalone installer for Linux, WSL, and macOS (Apple Silicon & Intel).
+#
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh -s -- --service
+#
+# Options (pass via `sh -s -- <options>` or environment variables):
+#   --version <ver>     Install a specific release (e.g. v0.26.1 or 0.26.1). Default: latest
+#   --dir <path>        Binary install directory. Default: $HOME/.local/bin (or TINYTOP_INSTALL_DIR)
+#   --service           Also install & start a user-level background service (systemd on Linux, launchd on macOS)
+#   --no-start          With --service, write the service definition without starting it
+#   --host <host>       Default bind host for --service. Default: 127.0.0.1
+#   --port <port>       Default bind port for --service. Default: 4274
+#   -h, --help          Show this help message
+#
+# Environment overrides:
+#   TINYTOP_VERSION           Same as --version
+#   TINYTOP_INSTALL_DIR       Same as --dir
+#   TINYTOP_INSTALL_SERVICE   Set to 1 to enable --service
+#   TINYTOP_DOWNLOAD_BASE_URL Override release asset base URL (for mirrors or testing)
+#   TINYTOP_OS / TINYTOP_ARCH Override uname OS/arch detection (for testing)
+
+set -eu
+
+REPO="michelabboud/tinytop"
+BINARY_NAME="tinytop-agent"
+INSTALL_DIR="${TINYTOP_INSTALL_DIR:-${HOME:-}/.local/bin}"
+VERSION="${TINYTOP_VERSION:-}"
+INSTALL_SERVICE="${TINYTOP_INSTALL_SERVICE:-0}"
+START_SERVICE="1"
+BIND_HOST="${HOST:-127.0.0.1}"
+BIND_PORT="${PORT:-4274}"
+TMP_DIR=""
+
+say() {
+  printf '%s\n' "$*"
+}
+
+warn() {
+  printf 'Warning: %s\n' "$*" >&2
+}
+
+die() {
+  printf 'Error: %s\n' "$*" >&2
+  exit 1
+}
+
+cleanup() {
+  if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+
+usage() {
+  cat <<'EOF'
+TinyTop Installer (Linux, WSL & macOS)
+
+Usage:
+  curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh -s -- --service
+
+Options:
+  --version <ver>   Install a specific release (e.g. v0.26.1 or 0.26.1; default: latest)
+  --dir <path>      Install directory (default: ~/.local/bin)
+  --service         Install and start user background service (systemd on Linux, launchd on macOS)
+  --no-start        With --service, write service config without starting it
+  --host <host>     Bind host for --service (default: 127.0.0.1)
+  --port <port>     Bind port for --service (default: 4274)
+  -h, --help        Show this help message
+EOF
+}
+
+parse_args() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --version)
+        [ "$#" -ge 2 ] || die "--version requires a value"
+        VERSION="$2"
+        shift 2
+        ;;
+      --version=*)
+        VERSION="${1#*=}"
+        shift
+        ;;
+      --dir)
+        [ "$#" -ge 2 ] || die "--dir requires a value"
+        INSTALL_DIR="$2"
+        shift 2
+        ;;
+      --dir=*)
+        INSTALL_DIR="${1#*=}"
+        shift
+        ;;
+      --service)
+        INSTALL_SERVICE="1"
+        shift
+        ;;
+      --no-start)
+        START_SERVICE="0"
+        shift
+        ;;
+      --host)
+        [ "$#" -ge 2 ] || die "--host requires a value"
+        BIND_HOST="$2"
+        shift 2
+        ;;
+      --host=*)
+        BIND_HOST="${1#*=}"
+        shift
+        ;;
+      --port)
+        [ "$#" -ge 2 ] || die "--port requires a value"
+        BIND_PORT="$2"
+        shift 2
+        ;;
+      --port=*)
+        BIND_PORT="${1#*=}"
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      *)
+        die "Unknown option: $1 (use --help for usage)"
+        ;;
+    esac
+  done
+}
+
+detect_platform() {
+  os_raw="${TINYTOP_OS:-$(uname -s)}"
+  arch_raw="${TINYTOP_ARCH:-$(uname -m)}"
+
+  case "$os_raw" in
+    Linux|linux)
+      TARGET_OS="linux"
+      ;;
+    Darwin|darwin|macos)
+      TARGET_OS="macos"
+      ;;
+    MINGW*|MSYS*|CYGWIN*|Windows_NT)
+      die "Detected Windows ($os_raw). Use Scoop (scoop install packaging/scoop/tinytop.json) or .\\tinytop.cmd rust install-binary instead."
+      ;;
+    *)
+      die "Unsupported operating system: $os_raw"
+      ;;
+  esac
+
+  case "$arch_raw" in
+    x86_64|amd64)
+      TARGET_ARCH="x86_64"
+      ;;
+    arm64|aarch64)
+      TARGET_ARCH="aarch64"
+      ;;
+    *)
+      die "Unsupported CPU architecture: $arch_raw"
+      ;;
+  esac
+
+  case "${TARGET_OS}-${TARGET_ARCH}" in
+    linux-x86_64)
+      ASSET_NAME="tinytop-agent-linux-x86_64"
+      ;;
+    macos-aarch64)
+      ASSET_NAME="tinytop-agent-macos-aarch64"
+      ;;
+    macos-x86_64)
+      ASSET_NAME="tinytop-agent-macos-x86_64"
+      ;;
+    linux-aarch64)
+      die "Prebuilt Linux arm64 binaries are not published yet. Build locally with Rust: cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent"
+      ;;
+    *)
+      die "No prebuilt release binary for ${TARGET_OS}-${TARGET_ARCH}"
+      ;;
+  esac
+}
+
+download_file() {
+  url="$1"
+  dest="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --retry 2 --connect-timeout 15 -o "$dest" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$dest" "$url"
+  else
+    die "Neither curl nor wget is installed. Please install curl and rerun."
+  fi
+}
+
+compute_sha256() {
+  file="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$file" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$file" | awk '{print tolower($1)}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$file" | awk '{print tolower($NF)}'
+  else
+    die "No SHA-256 tool found (need sha256sum, shasum, or openssl). Refusing to install unverified binary."
+  fi
+}
+
+verify_sha256() {
+  bin_file="$1"
+  sha_file="$2"
+  expected="$(awk 'NR==1 {print tolower($1)}' "$sha_file")"
+  case "$expected" in
+    *[!0-9a-f]*|"")
+      die "Invalid SHA-256 checksum format in checksum file. Refusing to install."
+      ;;
+  esac
+  if [ "${#expected}" -ne 64 ]; then
+    die "Invalid SHA-256 checksum length (${#expected}, expected 64). Refusing to install."
+  fi
+
+  actual="$(compute_sha256 "$bin_file")"
+  if [ "$actual" != "$expected" ]; then
+    die "SHA-256 checksum mismatch (expected $expected, got $actual). Refusing to install."
+  fi
+  VERIFIED_SHA256="$actual"
+}
+
+xml_escape() {
+  val="$1"
+  case "$val" in
+    *"
+"*)
+      die "Service configuration values must not contain newline characters."
+      ;;
+  esac
+  printf '%s\n' "$val" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
+}
+
+history_db_path() {
+  if [ -n "${TINYTOP_HISTORY_DB:-}" ]; then
+    printf '%s\n' "$TINYTOP_HISTORY_DB"
+  else
+    printf '%s/tinytop/history.sqlite\n' "${XDG_DATA_HOME:-$HOME/.local/share}"
+  fi
+}
+
+install_linux_systemd() {
+  dest_bin="$1"
+  unit_dir="${TINYTOP_SYSTEMD_UNIT_DIR:-$HOME/.config/systemd/user}"
+  unit_path="$unit_dir/tinytop.service"
+  db_path="$(history_db_path)"
+
+  mkdir -p "$unit_dir" "$(dirname "$db_path")"
+  cat > "$unit_path" <<EOF
+[Unit]
+Description=TinyTop Rust Collector and Dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=HOST=${BIND_HOST}
+Environment=PORT=${BIND_PORT}
+Environment=TINYTOP_HISTORY_DB=${db_path}
+ExecStart=${dest_bin} serve --host ${BIND_HOST} --port ${BIND_PORT} --sqlite ${db_path}
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+EOF
+
+  say "Installed systemd user service: $unit_path"
+
+  if [ "$START_SERVICE" = "1" ]; then
+    if command -v systemctl >/dev/null 2>&1; then
+      if systemctl --user daemon-reload && systemctl --user enable --now tinytop.service; then
+        say "Started TinyTop via systemd --user (http://${BIND_HOST}:${BIND_PORT})"
+      else
+        warn "Could not start systemd --user automatically. Run: systemctl --user daemon-reload && systemctl --user enable --now tinytop.service"
+      fi
+    else
+      warn "systemctl not found. Start manually with: ${dest_bin} serve --host ${BIND_HOST} --port ${BIND_PORT}"
+    fi
+  fi
+}
+
+install_macos_launchd() {
+  dest_bin="$1"
+  launchd_dir="${TINYTOP_LAUNCHD_DIR:-$HOME/Library/LaunchAgents}"
+  log_dir="${TINYTOP_LOG_DIR:-$HOME/Library/Logs/TinyTop}"
+  plist_path="$launchd_dir/io.tinytop.agent.plist"
+  db_path="$(history_db_path)"
+
+  esc_bin="$(xml_escape "$dest_bin")"
+  esc_host="$(xml_escape "$BIND_HOST")"
+  esc_port="$(xml_escape "$BIND_PORT")"
+  esc_db="$(xml_escape "$db_path")"
+  esc_out="$(xml_escape "$log_dir/tinytop.out.log")"
+  esc_err="$(xml_escape "$log_dir/tinytop.err.log")"
+
+  mkdir -p "$launchd_dir" "$log_dir" "$(dirname "$db_path")"
+  cat > "$plist_path" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>io.tinytop.agent</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${esc_bin}</string>
+    <string>serve</string>
+    <string>--host</string>
+    <string>${esc_host}</string>
+    <string>--port</string>
+    <string>${esc_port}</string>
+    <string>--sqlite</string>
+    <string>${esc_db}</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOST</key>
+    <string>${esc_host}</string>
+    <key>PORT</key>
+    <string>${esc_port}</string>
+    <key>TINYTOP_HISTORY_DB</key>
+    <string>${esc_db}</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${esc_out}</string>
+  <key>StandardErrorPath</key>
+  <string>${esc_err}</string>
+</dict>
+</plist>
+EOF
+
+  say "Installed macOS LaunchAgent: $plist_path"
+
+  if [ "$START_SERVICE" = "1" ]; then
+    if command -v launchctl >/dev/null 2>&1; then
+      domain="gui/$(id -u)"
+      launchctl bootout "$domain" "$plist_path" >/dev/null 2>&1 || true
+      if launchctl bootstrap "$domain" "$plist_path"; then
+        say "Started TinyTop LaunchAgent (http://${BIND_HOST}:${BIND_PORT})"
+      else
+        warn "Could not load LaunchAgent automatically. Run: launchctl bootstrap $domain \"$plist_path\""
+      fi
+    else
+      warn "launchctl not found. Start manually with: ${dest_bin} serve --host ${BIND_HOST} --port ${BIND_PORT}"
+    fi
+  fi
+}
+
+main() {
+  parse_args "$@"
+
+  [ -n "${HOME:-}" ] || die "HOME is not set; pass --dir <path> explicitly."
+  detect_platform
+
+  if [ -n "${TINYTOP_DOWNLOAD_BASE_URL:-}" ]; then
+    base_url="${TINYTOP_DOWNLOAD_BASE_URL%/}"
+  elif [ -n "$VERSION" ]; then
+    case "$VERSION" in
+      v*) tag="$VERSION" ;;
+      *) tag="v$VERSION" ;;
+    esac
+    base_url="https://github.com/${REPO}/releases/download/${tag}"
+  else
+    base_url="https://github.com/${REPO}/releases/latest/download"
+  fi
+
+  bin_url="${base_url}/${ASSET_NAME}"
+  sha_url="${bin_url}.sha256"
+
+  TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tinytop-install.XXXXXX")"
+  trap cleanup EXIT INT TERM
+
+  say "TinyTop installer (${TARGET_OS}/${TARGET_ARCH})"
+  say "Downloading ${bin_url}..."
+  download_file "$bin_url" "${TMP_DIR}/${ASSET_NAME}" || die "Failed to download ${bin_url}"
+
+  say "Verifying SHA-256 checksum..."
+  download_file "$sha_url" "${TMP_DIR}/${ASSET_NAME}.sha256" || die "Failed to download ${sha_url}"
+  verify_sha256 "${TMP_DIR}/${ASSET_NAME}" "${TMP_DIR}/${ASSET_NAME}.sha256"
+
+  mkdir -p "$INSTALL_DIR"
+  dest_bin="${INSTALL_DIR}/${BINARY_NAME}"
+  chmod 755 "${TMP_DIR}/${ASSET_NAME}"
+  mv -f "${TMP_DIR}/${ASSET_NAME}" "$dest_bin"
+
+  if [ "$TARGET_OS" = "macos" ] && command -v xattr >/dev/null 2>&1; then
+    xattr -d com.apple.quarantine "$dest_bin" >/dev/null 2>&1 || true
+  fi
+
+  say "Verified SHA-256 (${VERIFIED_SHA256})"
+  say "Installed TinyTop to: ${dest_bin}"
+
+  if [ "$INSTALL_SERVICE" = "1" ]; then
+    if [ "$TARGET_OS" = "linux" ]; then
+      install_linux_systemd "$dest_bin"
+    elif [ "$TARGET_OS" = "macos" ]; then
+      install_macos_launchd "$dest_bin"
+    fi
+  fi
+
+  case ":${PATH:-}:" in
+    *":${INSTALL_DIR}:"*)
+      in_path="1"
+      ;;
+    *)
+      in_path="0"
+      ;;
+  esac
+
+  say ""
+  if [ "$INSTALL_SERVICE" != "1" ]; then
+    say "Start TinyTop now:"
+    if [ "$in_path" = "1" ]; then
+      say "  tinytop-agent serve"
+    else
+      say "  ${dest_bin} serve"
+    fi
+    say ""
+    say "Or install as a login background service:"
+    say "  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh -s -- --service"
+    say ""
+  fi
+  say "Dashboard URL: http://${BIND_HOST}:${BIND_PORT}"
+
+  if [ "$in_path" != "1" ]; then
+    say ""
+    say "Tip: Add ${INSTALL_DIR} to your PATH so you can run 'tinytop-agent' from anywhere:"
+    say "  export PATH=\"${INSTALL_DIR}:\$PATH\""
+  fi
+}
+
+main "$@"

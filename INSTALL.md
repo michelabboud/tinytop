@@ -4,6 +4,22 @@ This guide covers local installation, configuration, startup, verification, upgr
 
 ## Recommended Install
 
+### One-Line Installer (Linux, WSL2 & macOS)
+
+Install the latest SHA-256 verified Rust binary directly from GitHub Releases without cloning the repository:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh
+```
+
+To also install and start the user-level background service (`systemd --user` on Linux/WSL, `launchd` LaunchAgent on macOS):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh -s -- --service
+```
+
+### Repository Command Center
+
 Use the root command center first:
 
 ```bash
