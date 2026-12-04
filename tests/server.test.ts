@@ -257,6 +257,48 @@ describe("createFetchHandler", () => {
     const response = await handler(new Request("http://127.0.0.1:4274/api/nope"));
 
     expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "API route not found" });
+  });
+
+  test("serves /favicon.svg as image/svg+xml (B10)", async () => {
+    const publicDir = new URL("../agent/assets/dashboard", import.meta.url).pathname;
+    const handler = createFetchHandler({
+      publicDir,
+      collect: async () => ({ snapshot, currentProcStatText: "cpu 1 0 1 8" }),
+    });
+
+    const response = await handler(new Request("http://127.0.0.1:4274/favicon.svg"));
+    const body = await response.text();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("image/svg+xml");
+    expect(body).toContain("<svg");
+  });
+
+  test("returns JSON 404 for unknown static paths, JSON 405 for unsupported methods, and JSON 413 for oversized settings bodies", async () => {
+    const handler = createFetchHandler({
+      publicDir: "/missing",
+      collect: async () => ({ snapshot, currentProcStatText: "cpu 1 0 1 8" }),
+    });
+
+    const notFound = await handler(new Request("http://127.0.0.1:4274/does-not-exist"));
+    expect(notFound.status).toBe(404);
+    expect(await notFound.json()).toEqual({ error: "Not found" });
+
+    const wrongMethod = await handler(new Request("http://127.0.0.1:4274/api/settings", { method: "DELETE" }));
+    expect(wrongMethod.status).toBe(405);
+    expect(await wrongMethod.json()).toHaveProperty("error");
+
+    const oversized = JSON.stringify({ pad: "x".repeat(300 * 1024) });
+    const tooLarge = await handler(
+      new Request("http://127.0.0.1:4274/api/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: oversized,
+      }),
+    );
+    expect(tooLarge.status).toBe(413);
+    expect(await tooLarge.json()).toHaveProperty("error");
   });
 });
 

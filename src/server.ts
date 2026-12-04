@@ -7,6 +7,7 @@ const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 4274;
 const DEFAULT_WRITER_HOST = "127.0.0.1";
 const DEFAULT_WRITER_PORT = 4276;
+const MAX_REQUEST_BODY_BYTES = 256 * 1024;
 const PUBLIC_DIR = new URL("../agent/assets/dashboard", import.meta.url).pathname;
 const ECHARTS_VENDOR = new URL("../agent/assets/dashboard/vendor/echarts.min.js", import.meta.url).pathname;
 
@@ -43,10 +44,32 @@ function staticFileName(pathname: string): string | null {
   if (pathname === "/") return "index.html";
   if (pathname === "/embed") return "index.html";
   if (pathname === "/index.html") return "index.html";
+  if (pathname === "/favicon.svg") return "favicon.svg";
   if (pathname === "/styles.css") return "styles.css";
   if (pathname === "/app.js") return "app.js";
   if (pathname === "/ladder-rules.js") return "ladder-rules.js";
   return null;
+}
+
+class RequestBodyTooLargeError extends Error {
+  constructor() {
+    super(`Request body exceeds the ${MAX_REQUEST_BODY_BYTES}-byte limit`);
+  }
+}
+
+async function readJsonBodyWithLimit(request: Request, maxBytes = MAX_REQUEST_BODY_BYTES): Promise<unknown> {
+  const declared = request.headers.get("content-length");
+  if (declared !== null) {
+    const parsed = Number(declared);
+    if (Number.isFinite(parsed) && parsed > maxBytes) {
+      throw new RequestBodyTooLargeError();
+    }
+  }
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if (bytes.byteLength > maxBytes) {
+    throw new RequestBodyTooLargeError();
+  }
+  return JSON.parse(new TextDecoder().decode(bytes));
 }
 
 function staticFilePath(pathname: string, publicDir: string): string | null {
@@ -206,13 +229,16 @@ export function createFetchHandler(options: FetchHandlerOptions): (request: Requ
 
       if (request.method === "PUT") {
         try {
-          dashboardSettings = normalizeDashboardSettings(await request.json());
+          dashboardSettings = normalizeDashboardSettings(await readJsonBodyWithLimit(request));
           return Response.json(cloneDashboardSettings(dashboardSettings), {
             headers: {
               "cache-control": "no-store",
             },
           });
         } catch (error) {
+          if (error instanceof RequestBodyTooLargeError) {
+            return jsonError(error.message, 413);
+          }
           const message = error instanceof Error ? error.message : "settings update failed";
           return jsonError(message, 400);
         }
@@ -305,7 +331,7 @@ export function createFetchHandler(options: FetchHandlerOptions): (request: Requ
 
     const filePath = staticFilePath(url.pathname, options.publicDir);
     if (!filePath) {
-      return new Response("Not found", { status: 404 });
+      return jsonError("Not found", 404);
     }
 
     return new Response(Bun.file(filePath), {

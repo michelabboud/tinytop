@@ -2,14 +2,17 @@
 
 ## Current Version
 
-- Version: `0.18.0`
+- Version: `0.18.1`
 - Date: 2026-12-04
 - Status: **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, approved 2026-12-04)
-  **IN PROGRESS — Track 1, Phase 1A (`0.18.0`) complete.**
+  **IN PROGRESS — Track 1, Phases 1A–1B (`0.18.0`–`0.18.1`) complete.**
+  **0.18.1** (Track 1B) added graceful `SIGTERM`/`SIGINT` shutdown draining all five background loops, flushing OTel,
+  and closing/checkpointing SQLite WAL cleanly; added JSON 404/405 fallbacks and 256 KiB request body limits (JSON 413)
+  in Rust and Bun; and added `/favicon.svg` to Bun's static allowlist (`B10`).
   **0.18.0** (Track 1A) added `XDG_DATA_HOME` DB path parity in Rust (`B1`), systemd unit environment propagation (`B2`),
   WAL-safe online `db backup` via SQLite `VACUUM INTO` + integrity verification (`F-H3`), and strict `PORT` /
   `HISTORY_WRITER_PORT` / `HISTORY_POLL_MS` validation (`B11`).
-  Next up: Track 1B (`0.18.1` — graceful `SIGTERM` shutdown, JSON 404/405 + body limits, Bun `/favicon.svg`).
+  Next up: Track 1C (`0.18.2` — Linux collector accuracy: guest CPU double-count `B6`, space-in-mount `B7`, newline-in-cmd `B9`, `statvfs` timeout `A-HIGH3`).
 - Completed prior plan (`0.17.0`, 2026-12-04): **history store stall and 19 GB growth plan** (`docs/plans/2026-12-01-history-store-stall-plan.md`,
   approved 2026-12-01) **COMPLETE (T1–T5 done, deployed at `0.17.0`)**.
   **0.16.0** (T1, ADR 0038) excluded container-runtime mounts by default via opt-in `filesystems.includeContainerMounts`

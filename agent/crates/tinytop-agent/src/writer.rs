@@ -9,7 +9,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Query, RawQuery, State},
+    extract::{DefaultBodyLimit, Query, RawQuery, State, rejection::JsonRejection},
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -47,6 +47,8 @@ const OTEL_SETTINGS_ERROR_RETRY_SECS: u64 = 60;
 const OTEL_EXPORT_TIMEOUT_SECS: u64 = 10;
 const MAINTENANCE_INTERVAL_SECS: u64 = 30;
 const SLOW_MAINTENANCE_LOG_MS: u64 = 100;
+const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
+const SHUTDOWN_DRAIN_TIMEOUT_SECS: u64 = 5;
 
 #[derive(Default)]
 struct OtelSchedule {
@@ -426,17 +428,25 @@ pub async fn serve(options: ServeOptions) -> Result<(), ServeError> {
             }),
         )
         .await?;
-    let _collection_task = spawn_collection_loop(state.clone(), options.poll_ms);
-    let _maintenance_task = spawn_maintenance_loop(
-        state.clone(),
-        Duration::from_secs(MAINTENANCE_INTERVAL_SECS),
-        tinytop_store::maintenance::DEFAULT_MAINTENANCE_BUDGET,
-    );
-    let _cold_export_task = spawn_cold_export_loop(state.clone());
-    let _disk_check_task = spawn_disk_check_loop(state.clone());
-    let _otel_export_task =
-        spawn_otel_export_loop(state.clone(), Duration::from_secs(OTEL_TICK_SECS));
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let background_tasks = vec![
+        spawn_collection_loop_with_shutdown(state.clone(), options.poll_ms, shutdown_rx.clone()),
+        spawn_maintenance_loop_with_shutdown(
+            state.clone(),
+            Duration::from_secs(MAINTENANCE_INTERVAL_SECS),
+            tinytop_store::maintenance::DEFAULT_MAINTENANCE_BUDGET,
+            shutdown_rx.clone(),
+        ),
+        spawn_cold_export_loop_with_shutdown(state.clone(), shutdown_rx.clone()),
+        spawn_disk_check_loop_with_shutdown(state.clone(), shutdown_rx.clone()),
+        spawn_otel_export_loop_with_shutdown(
+            state.clone(),
+            Duration::from_secs(OTEL_TICK_SECS),
+            shutdown_rx,
+        ),
+    ];
 
+    let store_for_shutdown = state.store.clone();
     let app = router(state);
     let address: SocketAddr = format!("{}:{}", options.host, options.port).parse()?;
     let listener = TcpListener::bind(address).await?;
@@ -445,10 +455,21 @@ pub async fn serve(options: ServeOptions) -> Result<(), ServeError> {
     println!("TinyTop Rust daemon listening on http://{local_address}");
     println!("History database: {}", options.sqlite_url);
 
-    axum::serve(listener, app)
+    let serve_result = axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
-        .await?;
+        .await;
 
+    let _ = shutdown_tx.send(true);
+    drain_background_tasks(
+        background_tasks,
+        Duration::from_secs(SHUTDOWN_DRAIN_TIMEOUT_SECS),
+    )
+    .await;
+    let close_result = store_for_shutdown.close().await;
+
+    serve_result?;
+    close_result?;
+    println!("TinyTop Rust daemon stopped cleanly.");
     Ok(())
 }
 
@@ -480,7 +501,37 @@ fn router(state: AppState) -> Router {
         .route("/app.js", get(static_file))
         .route("/vendor/echarts.min.js", get(static_file))
         .route("/ladder-rules.js", get(static_file))
+        .fallback(route_not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+        .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
+}
+
+async fn route_not_found() -> Response {
+    no_store((
+        StatusCode::NOT_FOUND,
+        Json(ErrorResponse {
+            error: "Not found".to_string(),
+        }),
+    ))
+}
+
+async fn method_not_allowed() -> Response {
+    no_store((
+        StatusCode::METHOD_NOT_ALLOWED,
+        Json(ErrorResponse {
+            error: "Method not allowed".to_string(),
+        }),
+    ))
+}
+
+fn json_rejection_response(rejection: JsonRejection) -> Response {
+    no_store((
+        rejection.status(),
+        Json(ErrorResponse {
+            error: rejection.body_text(),
+        }),
+    ))
 }
 
 async fn health(State(state): State<AppState>) -> Response {
@@ -577,8 +628,12 @@ async fn export_settings(State(state): State<AppState>) -> Result<Response, Serv
 async fn import_settings(
     State(state): State<AppState>,
     Query(query): Query<ImportQuery>,
-    Json(document): Json<JsonValue>,
+    payload: Result<Json<JsonValue>, JsonRejection>,
 ) -> Result<Response, ServeError> {
+    let Json(document) = match payload {
+        Ok(payload) => payload,
+        Err(rejection) => return Ok(json_rejection_response(rejection)),
+    };
     let now = now_ms()?;
     if query.dry_run {
         let plan = plan_import(&state.store, &document, now).await?;
@@ -601,8 +656,12 @@ async fn import_settings(
 
 async fn update_settings(
     State(state): State<AppState>,
-    Json(payload): Json<JsonValue>,
+    payload: Result<Json<JsonValue>, JsonRejection>,
 ) -> Result<Response, ServeError> {
+    let Json(payload) = match payload {
+        Ok(payload) => payload,
+        Err(rejection) => return Ok(json_rejection_response(rejection)),
+    };
     let write = state.store.put_settings_document(&payload).await?;
     maintain_history(&state, &write.saved).await?;
     let changed = DashboardSettings::changed_keys(&write.previous, &write.saved);
@@ -931,133 +990,162 @@ async fn configure_collector_if_changed(state: &AppState) {
     *applied = Some(desired);
 }
 
+async fn wait_or_shutdown<F: std::future::Future>(
+    fut: F,
+    shutdown: &mut watch::Receiver<bool>,
+) -> bool {
+    if *shutdown.borrow() {
+        return true;
+    }
+    tokio::select! {
+        _ = fut => *shutdown.borrow(),
+        changed = shutdown.changed() => changed.is_err() || *shutdown.borrow(),
+    }
+}
+
+async fn drain_background_tasks(tasks: Vec<JoinHandle<()>>, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    for mut handle in tasks {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            handle.abort();
+            let _ = handle.await;
+            continue;
+        }
+        if tokio::time::timeout(remaining, &mut handle).await.is_err() {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn spawn_otel_export_loop(state: AppState, tick: Duration) -> JoinHandle<()> {
+    let (keep_alive, shutdown) = watch::channel(false);
     tokio::spawn(async move {
-        let latest_snapshot = state.latest_snapshot.subscribe();
-        let mut pipeline: Option<OtelPipeline> = None;
-        let mut schedule = OtelSchedule::default();
-        let mut last_warn_ms: Option<i64> = None;
+        let _keep_alive = keep_alive;
+        run_otel_export_loop(state, tick, shutdown).await;
+    })
+}
 
-        // Lock invariant: no `.await`, pipeline shutdown, or store call may run
-        // while a `state.otel` status guard is alive.
-        loop {
-            let iteration_started = Instant::now();
-            let mut settings = match state.store.get_settings().await {
-                Ok(settings) => settings.otel,
-                Err(error) => {
-                    eprintln!("otel export skipped: cannot read settings: {error}");
-                    tokio::time::sleep(Duration::from_secs(OTEL_SETTINGS_ERROR_RETRY_SECS)).await;
-                    continue;
-                }
-            };
-            // The store validates 5..=3600 on every read. This belt-and-braces clamp
-            // keeps sleep arithmetic inside that range; the warning is reachable only
-            // if a future change breaks the validated-read invariant.
-            let stored_interval_sec = settings.interval_sec;
-            let interval_sec = used_otel_interval_sec(stored_interval_sec);
-            if interval_sec != stored_interval_sec {
-                eprintln!(
-                    "otel export interval out of range: stored {stored_interval_sec} seconds; using {interval_sec} seconds (validated range 5..=3600)"
-                );
-            }
-            settings.interval_sec = interval_sec;
+fn spawn_otel_export_loop_with_shutdown(
+    state: AppState,
+    tick: Duration,
+    shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(run_otel_export_loop(state, tick, shutdown))
+}
 
-            let settings_changed = schedule.observe(&settings);
-            if settings_changed && let Some(existing) = pipeline.take() {
-                existing.shutdown_best_effort(Duration::from_secs(OTEL_EXPORT_TIMEOUT_SECS));
-            }
+async fn run_otel_export_loop(
+    state: AppState,
+    tick: Duration,
+    mut shutdown: watch::Receiver<bool>,
+) {
+    let latest_snapshot = state.latest_snapshot.subscribe();
+    let mut pipeline: Option<OtelPipeline> = None;
+    let mut schedule = OtelSchedule::default();
+    let mut last_warn_ms: Option<i64> = None;
 
-            if !settings.enabled {
-                if let Some(existing) = pipeline.take() {
-                    existing.shutdown_best_effort(Duration::from_secs(OTEL_EXPORT_TIMEOUT_SECS));
-                }
+    // Lock invariant: no `.await`, pipeline shutdown, or store call may run
+    // while a `state.otel` status guard is alive.
+    loop {
+        if *shutdown.borrow() {
+            break;
+        }
+        let iteration_started = Instant::now();
+        let mut settings = match state.store.get_settings().await {
+            Ok(settings) => settings.otel,
+            Err(error) => {
+                eprintln!("otel export skipped: cannot read settings: {error}");
+                if wait_or_shutdown(
+                    tokio::time::sleep(Duration::from_secs(OTEL_SETTINGS_ERROR_RETRY_SECS)),
+                    &mut shutdown,
+                )
+                .await
                 {
-                    let mut status = state.otel.lock().await;
-                    disable_pipeline(&mut status, &settings);
+                    break;
                 }
-                tokio::time::sleep(tick).await;
                 continue;
             }
+        };
+        // The store validates 5..=3600 on every read. This belt-and-braces clamp
+        // keeps sleep arithmetic inside that range; the warning is reachable only
+        // if a future change breaks the validated-read invariant.
+        let stored_interval_sec = settings.interval_sec;
+        let interval_sec = used_otel_interval_sec(stored_interval_sec);
+        if interval_sec != stored_interval_sec {
+            eprintln!(
+                "otel export interval out of range: stored {stored_interval_sec} seconds; using {interval_sec} seconds (validated range 5..=3600)"
+            );
+        }
+        settings.interval_sec = interval_sec;
 
+        let settings_changed = schedule.observe(&settings);
+        if settings_changed && let Some(existing) = pipeline.take() {
+            existing.shutdown_best_effort(Duration::from_secs(OTEL_EXPORT_TIMEOUT_SECS));
+        }
+
+        if !settings.enabled {
+            if let Some(existing) = pipeline.take() {
+                existing.shutdown_best_effort(Duration::from_secs(OTEL_EXPORT_TIMEOUT_SECS));
+            }
             {
                 let mut status = state.otel.lock().await;
-                status.enabled = true;
-                status.endpoint.clone_from(&settings.endpoint);
-                status.interval_sec = settings.interval_sec;
+                disable_pipeline(&mut status, &settings);
             }
-
-            let now = match now_ms() {
-                Ok(now) => now,
-                Err(error) => {
-                    eprintln!("otel export skipped: cannot read clock: {error}");
-                    tokio::time::sleep(tick).await;
-                    continue;
-                }
-            };
-            let due = schedule.is_due(now, settings.interval_sec);
-
-            if pipeline.is_none() && due {
-                let snapshot = latest_snapshot.borrow().clone();
-                if let Some(snapshot) = snapshot {
-                    schedule.mark_attempt(now);
-                    let build_result = std::env::var(&settings.headers_env_var)
-                        .ok()
-                        .as_deref()
-                        .map_or_else(
-                            || parse_otlp_headers(None),
-                            |value| parse_otlp_headers(Some(value)),
-                        )
-                        .and_then(|headers| {
-                            build_pipeline(
-                                &settings,
-                                headers,
-                                &snapshot.identity.hostname,
-                                Duration::from_secs(OTEL_EXPORT_TIMEOUT_SECS),
-                            )
-                        });
-                    match build_result {
-                        Ok(built) => {
-                            pipeline = Some(built);
-                            schedule.make_immediately_due();
-                        }
-                        Err(error) => {
-                            let warning_due = {
-                                let mut status = state.otel.lock().await;
-                                record_failure(&mut status, &mut last_warn_ms, now, &error)
-                            };
-                            if warning_due {
-                                eprintln!("otel export failed: {}: {error}", settings.endpoint);
-                            }
-                        }
-                    }
-                }
+            if wait_or_shutdown(tokio::time::sleep(tick), &mut shutdown).await {
+                break;
             }
+            continue;
+        }
 
-            let now = now_ms().unwrap_or(now);
-            let due = schedule.is_due(now, settings.interval_sec);
+        {
+            let mut status = state.otel.lock().await;
+            status.enabled = true;
+            status.endpoint.clone_from(&settings.endpoint);
+            status.interval_sec = settings.interval_sec;
+        }
+
+        let now = match now_ms() {
+            Ok(now) => now,
+            Err(error) => {
+                eprintln!("otel export skipped: cannot read clock: {error}");
+                if wait_or_shutdown(tokio::time::sleep(tick), &mut shutdown).await {
+                    break;
+                }
+                continue;
+            }
+        };
+        let due = schedule.is_due(now, settings.interval_sec);
+
+        if pipeline.is_none() && due {
             let snapshot = latest_snapshot.borrow().clone();
-            if due
-                && let Some(current) = pipeline.as_ref()
-                && let Some(snapshot) = snapshot
-            {
-                let attempt_started_ms = now;
-                schedule.mark_attempt(attempt_started_ms);
-                let result = current.collect_and_export(&snapshot, &settings).await;
-                let completed_ms = now_ms().unwrap_or(attempt_started_ms);
-                match result {
-                    Ok(()) => {
-                        let recovered = {
-                            let mut status = state.otel.lock().await;
-                            record_success(&mut status, completed_ms)
-                        };
-                        if recovered {
-                            eprintln!("otel export recovered: {}", settings.endpoint);
-                        }
+            if let Some(snapshot) = snapshot {
+                schedule.mark_attempt(now);
+                let build_result = std::env::var(&settings.headers_env_var)
+                    .ok()
+                    .as_deref()
+                    .map_or_else(
+                        || parse_otlp_headers(None),
+                        |value| parse_otlp_headers(Some(value)),
+                    )
+                    .and_then(|headers| {
+                        build_pipeline(
+                            &settings,
+                            headers,
+                            &snapshot.identity.hostname,
+                            Duration::from_secs(OTEL_EXPORT_TIMEOUT_SECS),
+                        )
+                    });
+                match build_result {
+                    Ok(built) => {
+                        pipeline = Some(built);
+                        schedule.make_immediately_due();
                     }
                     Err(error) => {
                         let warning_due = {
                             let mut status = state.otel.lock().await;
-                            record_failure(&mut status, &mut last_warn_ms, completed_ms, &error)
+                            record_failure(&mut status, &mut last_warn_ms, now, &error)
                         };
                         if warning_due {
                             eprintln!("otel export failed: {}: {error}", settings.endpoint);
@@ -1065,10 +1153,54 @@ pub(crate) fn spawn_otel_export_loop(state: AppState, tick: Duration) -> JoinHan
                     }
                 }
             }
-
-            tokio::time::sleep(next_tick_delay(tick, iteration_started.elapsed())).await;
         }
-    })
+
+        let now = now_ms().unwrap_or(now);
+        let due = schedule.is_due(now, settings.interval_sec);
+        let snapshot = latest_snapshot.borrow().clone();
+        if due
+            && let Some(current) = pipeline.as_ref()
+            && let Some(snapshot) = snapshot
+        {
+            let attempt_started_ms = now;
+            schedule.mark_attempt(attempt_started_ms);
+            let result = current.collect_and_export(&snapshot, &settings).await;
+            let completed_ms = now_ms().unwrap_or(attempt_started_ms);
+            match result {
+                Ok(()) => {
+                    let recovered = {
+                        let mut status = state.otel.lock().await;
+                        record_success(&mut status, completed_ms)
+                    };
+                    if recovered {
+                        eprintln!("otel export recovered: {}", settings.endpoint);
+                    }
+                }
+                Err(error) => {
+                    let warning_due = {
+                        let mut status = state.otel.lock().await;
+                        record_failure(&mut status, &mut last_warn_ms, completed_ms, &error)
+                    };
+                    if warning_due {
+                        eprintln!("otel export failed: {}: {error}", settings.endpoint);
+                    }
+                }
+            }
+        }
+
+        if wait_or_shutdown(
+            tokio::time::sleep(next_tick_delay(tick, iteration_started.elapsed())),
+            &mut shutdown,
+        )
+        .await
+        {
+            break;
+        }
+    }
+
+    if let Some(existing) = pipeline.take() {
+        existing.shutdown_best_effort(Duration::from_secs(OTEL_EXPORT_TIMEOUT_SECS));
+    }
 }
 
 fn log_maintenance_report(report: &tinytop_store::maintenance::MaintenanceReport) {
@@ -1145,14 +1277,23 @@ async fn run_scheduled_maintenance(state: &AppState, budget: Duration) -> Result
     maintain_history_with_budget(state, &settings, budget).await
 }
 
-fn spawn_maintenance_loop(
+fn spawn_maintenance_loop_with_shutdown(
     state: AppState,
     interval_duration: Duration,
     budget: Duration,
+    mut shutdown: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
-    spawn_maintenance_loop_with(interval_duration, true, move || {
-        let state = state.clone();
-        async move {
+    let interval_duration = interval_duration.max(Duration::from_millis(10));
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(interval_duration);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        if wait_or_shutdown(interval.tick(), &mut shutdown).await {
+            return;
+        }
+        loop {
+            if wait_or_shutdown(interval.tick(), &mut shutdown).await {
+                break;
+            }
             if let Err(error) = run_scheduled_maintenance(&state, budget).await {
                 eprintln!("scheduled maintenance failed: {error}");
             }
@@ -1160,6 +1301,7 @@ fn spawn_maintenance_loop(
     })
 }
 
+#[cfg(test)]
 fn spawn_maintenance_loop_with<F, Fut>(
     interval_duration: Duration,
     skip_initial_tick: bool,
@@ -1183,28 +1325,55 @@ where
     })
 }
 
+#[cfg(test)]
 fn spawn_collection_loop(state: AppState, poll_ms: u64) -> JoinHandle<()> {
-    let interval_ms = poll_ms.max(250);
+    let (keep_alive, shutdown) = watch::channel(false);
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(interval_ms));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            interval.tick().await;
-            if let Err(error) = collect_and_store(&state).await {
-                eprintln!("scheduled collection failed: {error}");
-            }
-        }
+        let _keep_alive = keep_alive;
+        run_collection_loop(state, poll_ms, shutdown).await;
     })
 }
 
-fn spawn_disk_check_loop(state: AppState) -> JoinHandle<()> {
+fn spawn_collection_loop_with_shutdown(
+    state: AppState,
+    poll_ms: u64,
+    shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(run_collection_loop(state, poll_ms, shutdown))
+}
+
+async fn run_collection_loop(state: AppState, poll_ms: u64, mut shutdown: watch::Receiver<bool>) {
+    let interval_ms = poll_ms.max(250);
+    let mut interval = tokio::time::interval(Duration::from_millis(interval_ms));
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        if wait_or_shutdown(interval.tick(), &mut shutdown).await {
+            break;
+        }
+        if let Err(error) = collect_and_store(&state).await {
+            eprintln!("scheduled collection failed: {error}");
+        }
+    }
+}
+
+fn spawn_disk_check_loop_with_shutdown(
+    state: AppState,
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
         loop {
+            if *shutdown.borrow() {
+                break;
+            }
             let settings = match state.store.get_settings().await {
                 Ok(settings) => settings,
                 Err(error) => {
                     eprintln!("disk check skipped: cannot read settings: {error}");
-                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    if wait_or_shutdown(tokio::time::sleep(Duration::from_secs(60)), &mut shutdown)
+                        .await
+                    {
+                        break;
+                    }
                     continue;
                 }
             };
@@ -1256,18 +1425,32 @@ fn spawn_disk_check_loop(state: AppState) -> JoinHandle<()> {
                     "disk check interval out of range: stored {stored_interval_minutes} minutes; using {interval_minutes} minutes (validated range 5..=1440)"
                 );
             }
-            tokio::time::sleep(Duration::from_secs(interval_minutes as u64 * 60)).await;
+            if wait_or_shutdown(
+                tokio::time::sleep(Duration::from_secs(interval_minutes as u64 * 60)),
+                &mut shutdown,
+            )
+            .await
+            {
+                break;
+            }
         }
     })
 }
 
-fn spawn_cold_export_loop(state: AppState) -> JoinHandle<()> {
+fn spawn_cold_export_loop_with_shutdown(
+    state: AppState,
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(60)).await;
+        if wait_or_shutdown(tokio::time::sleep(Duration::from_secs(60)), &mut shutdown).await {
+            return;
+        }
         let mut interval = tokio::time::interval(Duration::from_secs(3_600));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            interval.tick().await;
+            if wait_or_shutdown(interval.tick(), &mut shutdown).await {
+                break;
+            }
             let settings = match state.store.get_settings().await {
                 Ok(settings) => settings,
                 Err(error) => {
@@ -1676,8 +1859,31 @@ fn now_ms() -> Result<i64, ServeError> {
 }
 
 async fn shutdown_signal() {
-    if let Err(error) = tokio::signal::ctrl_c().await {
-        eprintln!("failed to listen for shutdown signal: {error}");
+    let ctrl_c = async {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            eprintln!("failed to listen for Ctrl+C shutdown signal: {error}");
+        }
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(error) => {
+                eprintln!("failed to listen for SIGTERM shutdown signal: {error}");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
     }
 }
 
@@ -4141,5 +4347,104 @@ pub(crate) mod tests {
         assert_eq!(results.1.0, StatusCode::OK);
         assert_eq!(results.2.0, StatusCode::OK);
         assert_eq!(results.3.0, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn unknown_route_and_wrong_method_return_json_404_and_405() {
+        let (_fixture, state) = test_state("json-404-405").await;
+        let app = router(state);
+
+        let not_found_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/does-not-exist")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(not_found_response.status(), StatusCode::NOT_FOUND);
+        assert!(
+            not_found_response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .contains("application/json")
+        );
+        let not_found_bytes = not_found_response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let not_found_json: JsonValue =
+            serde_json::from_slice(&not_found_bytes).expect("404 body should be JSON");
+        assert_eq!(not_found_json["error"], "Not found");
+
+        let wrong_method_response = app
+            .oneshot(
+                Request::builder()
+                    .method("DELETE")
+                    .uri("/api/settings")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(
+            wrong_method_response.status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        assert!(
+            wrong_method_response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default()
+                .contains("application/json")
+        );
+        let wrong_method_bytes = wrong_method_response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let wrong_method_json: JsonValue =
+            serde_json::from_slice(&wrong_method_bytes).expect("405 body should be JSON");
+        assert_eq!(wrong_method_json["error"], "Method not allowed");
+    }
+
+    #[tokio::test]
+    async fn oversized_settings_body_returns_json_413() {
+        let (_fixture, state) = test_state("oversized-body-413").await;
+        let app = router(state);
+        let huge_payload = format!(
+            r#"{{"pad":"{}"}}"#,
+            "x".repeat(MAX_REQUEST_BODY_BYTES + 1024)
+        );
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/settings")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(huge_payload))
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let body_bytes = response
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
+        let body_json: JsonValue =
+            serde_json::from_slice(&body_bytes).expect("413 body should be JSON");
+        assert!(body_json["error"].is_string());
     }
 }

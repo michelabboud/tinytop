@@ -569,3 +569,85 @@ fn stop_child(child: &mut Child) {
     child.kill().ok();
     child.wait().ok();
 }
+
+#[cfg(unix)]
+#[test]
+fn serve_handles_sigterm_gracefully_and_checkpoints_wal() {
+    let port = reserve_port();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "tinytop-sigterm-test-{}-{stamp}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("temp dir");
+    let db_path = dir.join("history.sqlite");
+    let db_url = format!("sqlite://{}", db_path.display());
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+        .args([
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--sqlite",
+            &db_url,
+            "--poll-ms",
+            "100000",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("tinytop-agent serve should start");
+
+    let ready = wait_for_server(port);
+    if let Err(err) = ready {
+        stop_child(&mut child);
+        fs::remove_dir_all(&dir).ok();
+        panic!("server did not become healthy before SIGTERM: {err}");
+    }
+
+    let pid = child.id().to_string();
+    let kill_status = Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("kill -TERM should run");
+    assert!(kill_status.success(), "kill -TERM should succeed");
+
+    let deadline = Instant::now() + Duration::from_secs(6);
+    let exit_status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            stop_child(&mut child);
+            fs::remove_dir_all(&dir).ok();
+            panic!("tinytop-agent serve did not exit cleanly within 6s of SIGTERM");
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+
+    assert!(
+        exit_status.success(),
+        "SIGTERM should trigger clean exit code 0, got {:?}",
+        exit_status
+    );
+
+    // Verify SQLite file is healthy after clean shutdown.
+    let check_output = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+        .args(["db", "check", "--sqlite", &db_url])
+        .output()
+        .expect("db check should run");
+    assert!(
+        check_output.status.success(),
+        "db check failed after SIGTERM shutdown: {}",
+        String::from_utf8_lossy(&check_output.stderr)
+    );
+    let check_stdout = String::from_utf8_lossy(&check_output.stdout);
+    assert!(check_stdout.contains(r#""result": "ok""#));
+
+    fs::remove_dir_all(&dir).ok();
+}

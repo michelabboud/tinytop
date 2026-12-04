@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.18.1 - 2026-12-04
+
+Track 1, Phase 1B of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): graceful `SIGTERM` / `SIGINT` shutdown with WAL checkpointing, consistent JSON 404/405/413 HTTP hardening across Rust and Bun, and `/favicon.svg` on Bun.
+
+- **Graceful `SIGTERM` & `SIGINT` shutdown (`C-HIGH shutdown`).** `tinytop-agent serve` now handles both `SIGINT` and Unix `SIGTERM` cleanly: stops accepting new HTTP connections and drains in-flight requests, signals and drains all five background loops (collection, maintenance, cold archive, disk check, and OTel with best-effort pipeline shutdown) within a 5 s bound, and explicitly closes `SqliteHistoryStore` (checkpointing the WAL and closing both pools before exiting 0).
+- **JSON 404/405 fallbacks & explicit 256 KiB body size limits (`C-HIGH body`).** Added `DefaultBodyLimit::max(256 KiB)`, JSON `404`/`405` fallbacks, and JSON rejection mapping (`413` / `400` / `415`) on Rust (`writer.rs`), plus matching 256 KiB body enforcement (`413`) and JSON `404`/`405` responses on Bun (`src/server.ts`).
+- **Bun `/favicon.svg` parity (`B10`).** Added `/favicon.svg` to the Bun static asset allowlist in `src/server.ts` so the legacy Bun dashboard serves the SVG favicon cleanly instead of 404ing.
+- **Tests.** Added `serve_handles_sigterm_gracefully_and_checkpoints_wal` (`serve_contract.rs`), `unknown_route_and_wrong_method_return_json_404_and_405` and `oversized_settings_body_returns_json_413` (`writer.rs`), and Bun `/favicon.svg` + JSON 404/405/413 tests (`tests/server.test.ts`).
+
 ## 0.18.0 - 2026-12-04
 
 Track 1, Phase 1A of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): DB path parity, systemd environment propagation, WAL-safe online backups, and strict port/poll environment validation.
