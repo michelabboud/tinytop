@@ -347,6 +347,16 @@ reports `startedAtUnparsed`; those display-only values are stored as NULL while
 their process rows are retained. Any row-count mismatch or other failure rolls
 the transaction back, so the database file remains at its previous schema.
 
+Upgrading a populated schema v6 database to `0.17.0` (schema v7, ADR 0039) first
+checks free-space headroom (at least 1.2× database size), refuses to overwrite an
+existing `<database>.pre-v6.sqlite`, creates a standalone backup via `VACUUM INTO`,
+and verifies the backup (`PRAGMA integrity_check = ok`, `user_version = 6`, matching
+`fs_samples` row count) before migrating `fs_samples` into volume-deduplicated
+`fs_volumes`, `fs_mounts`, `fs_volume_samples`, and volume-linked `fs_mount_events`
+inside one `BEGIN IMMEDIATE` transaction. If an existing v6 file is multi-gigabyte
+from historical Docker bind-mount growth, retiring it to quarantine and seeding a
+fresh v7 database from the small tables avoids copying gigabytes of duplicate rows.
+
 **Refused schema migration.** `holds snapshot JSON that does not decode` means
 that a retained history payload cannot be decoded by this version. The database
 is untouched and the daemon exits with status 1. Payloads written by the legacy

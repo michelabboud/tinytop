@@ -104,7 +104,7 @@ discovers allowed hwmon sensors on the slow tick and reads their values on every
 fast tick. Stable identities are interned in `sensor_dim`, while raw values are
 stored in `sensor_samples` and pruned at the L1 horizon.
 
-The daemon task set includes collection/history maintenance, disk checking, cold archive export, and the OTel exporter. Collection publishes each freshly collected snapshot on a Tokio `watch` channel before attempting SQLite persistence; the exporter task samples the most recent value at export time, applies configured resource attributes and environment-provided headers, and never delays collection when persistence or an export fails. After persistence and maintenance, `collect_and_store` re-configures the collector only when `topProcessCount`, `detailIntervalSec`, or either thermal setting changed, so a saved setting applies on the next collection tick.
+The daemon task set includes collection (`MissedTickBehavior::Delay`), a dedicated background maintenance task (`30 s` interval, `2 s` wall-clock budget, 5,000-row batched deletes so maintenance never blocks sampling), disk checking, cold archive export, and the OTel exporter. Collection publishes each freshly collected snapshot on a Tokio `watch` channel before attempting SQLite persistence; both `/api/version` (`/version`) and `/api/snapshot` (`/snapshot/latest`) attach live `sampler` health (`lastTickDurationMs`, `lastMaintenanceDurationMs`, `lastSampleAtMs`, `pollIntervalMs`, `lagMs`). The exporter task samples the most recent value at export time, applies configured resource attributes and environment-provided headers, and never delays collection when persistence or an export fails. `SqliteHistoryStore` maintains a single serialized writer pool (`10 s` acquire timeout) and a separate 4-connection read-only pool (`read_only(true)`, `PRAGMA query_only = ON`, `3 s` acquire timeout) for API reads so dashboard routes do not queue behind writes or maintenance. Container-runtime mounts are excluded by default (`filesystems.includeContainerMounts = false`, ADR 0038) before `statvfs` inode reads; changing `topProcessCount`, `detailIntervalSec`, `filesystems.includeContainerMounts`, or either thermal setting re-configures the collector immediately (ADR 0031).
 
 The collector crate exposes `NativeCollector` behind target and Cargo feature gates:
 
@@ -161,15 +161,16 @@ serves every rung; completed buckets freeze after their grace window, and each
 enabled coarser tier is promoted before its finer source may be pruned. The
 retention horizons and L3/L4 toggles come from `retentionLadder` settings.
 
-The current schema version is `user_version = 6`; a fresh database is created
+The current schema version is `user_version = 7`; a fresh database is created
 directly at it, and every older version migrates forward one step at a time,
 each step in its own transaction. A database newer than the binary is refused.
 
 Existing populated v0 databases migrate to SQLite `user_version = 1` only after
 `VACUUM INTO` has created the complete, non-overwriting
-`<database>.pre-v0.sqlite` pre-image. Migration then changes the schema in one
-transaction; the pre-image remains until an operator explicitly removes it with
-the guarded CLI.
+`<database>.pre-v0.sqlite` pre-image. Likewise, populated file-backed v6
+databases create and verify `<database>.pre-v6.sqlite` (`PRAGMA integrity_check`,
+`user_version = 6`, matching `fs_samples` row count) before running the atomic
+`BEGIN IMMEDIATE` v6 → v7 filesystem normalization transaction (ADR 0039).
 
 The additive read surface keeps `/api/history` for typed, assembled raw snapshots,
 uses `/api/history/points?source=auto` to choose the finest enabled tier that
@@ -289,7 +290,7 @@ CREATE INDEX IF NOT EXISTS idx_app_events_occurred_type
   ON app_events (occurred_at_ms DESC, marker_type);
 ```
 
-The current v6 implementation stores typed graph/query columns, per-row assembly scalars, interned host identity, and on-change filesystem/presence rows for every raw history sample. `host_identity` is unique over the eight stable identity strings; `fs_mount_events` preserves mount appearance and disappearance independently of value changes. Schema v4's interned GPU identity and process-time layout remain unchanged; v5 adds `sensor_dim` and `sensor_samples` without rebuilding an existing table. Schema v6 ([ADR 0036](docs/adr/0036-schema-v6-two-process-ranks-on-one-row-and-per-process-swap.md)) adds nullable `swap_bytes`, `cpu_rank` and `memory_rank` to both process tables in place: a sample is the top N processes by CPU followed by the memory-only members of the top N by resident-plus-swap memory, so it holds N to 2N rows; `rank` is the row's ordinal within the sample (the primary key with `captured_at_ms`), and the two rank columns carry each list's zero-based position, `NULL` when the process is not in that list. Rows written before v6 have `cpu_rank = rank` and no memory rank or swap. A capture in which no row has either rank — one a pre-0.14 daemon wrote into an already migrated file, or one stored from a snapshot that carried no ranks — is read back as a CPU list, each row with `cpu_rank` equal to its `rank`; a capture with at least one rank is returned as stored, and nothing is written back ([ADR 0037](docs/adr/0037-a-capture-with-no-ranks-is-read-as-a-cpu-list.md)). The per-minute table is a copy of the tick that was due, never a fold of the minute. The store also keeps daemon defaults in `app_settings`, L2/L3/L4 aggregate buckets, typed process detail rows, maintenance/migration state, and timeline events; `/api/history/coverage` reports the resulting ladder and disk/archive state.
+The current v7 implementation stores typed graph/query columns, per-row assembly scalars, interned host identity, and volume-deduplicated filesystem history ([ADR 0039](docs/adr/0039-schema-v7-volume-deduplicated-filesystem-history.md)) for every raw history sample. `host_identity` is unique over the eight stable identity strings. Legacy `fs_samples` is replaced by `fs_volumes` (one row per backing volume, with `mount_scope = mount` isolating `tmpfs`/`ramfs`/`overlay` per mount), `fs_mounts` (`WITHOUT ROWID`), `fs_volume_samples` (`WITHOUT ROWID`, gated by configurable `filesystems.sampleChangeThresholdBytes` default 1 GiB and `filesystems.sampleHeartbeatMinutes` default 15 min), and volume-linked `fs_mount_events` (`WITHOUT ROWID`, preserving exact point-in-time mount presence and volume-attachment transitions). Schema v4's interned GPU identity and process-time layout remain unchanged; v5 adds `sensor_dim` and `sensor_samples` without rebuilding an existing table. Schema v6 ([ADR 0036](docs/adr/0036-schema-v6-two-process-ranks-on-one-row-and-per-process-swap.md)) adds nullable `swap_bytes`, `cpu_rank` and `memory_rank` to both process tables in place: a sample is the top N processes by CPU followed by the memory-only members of the top N by resident-plus-swap memory, so it holds N to 2N rows; `rank` is the row's ordinal within the sample (the primary key with `captured_at_ms`), and the two rank columns carry each list's zero-based position, `NULL` when the process is not in that list. Rows written before v6 have `cpu_rank = rank` and no memory rank or swap. A capture in which no row has either rank — one a pre-0.14 daemon wrote into an already migrated file, or one stored from a snapshot that carried no ranks — is read back as a CPU list, each row with `cpu_rank` equal to its `rank`; a capture with at least one rank is returned as stored, and nothing is written back ([ADR 0037](docs/adr/0037-a-capture-with-no-ranks-is-read-as-a-cpu-list.md)). The per-minute table is a copy of the tick that was due, never a fold of the minute. The store also keeps daemon defaults in `app_settings`, L2/L3/L4 aggregate buckets, typed process detail rows, maintenance/migration state, and timeline events; `/api/history/coverage` reports the resulting ladder and disk/archive state.
 
 Rust retention is the four-tier ladder described in [Tiered History Ladder](#tiered-history-ladder): each sample refreshes L2, completed buckets promote to enabled coarser tiers before finer rows are pruned, and `retentionHours` / `rollupRetentionDays` are derived compatibility mirrors of L1/L2. The legacy Bun split path still keeps raw rows until manual archive/reset.
 
@@ -318,6 +319,10 @@ SQLite-backed daemon defaults:
 - `rollupRetentionDays`
 - `targetDatabaseBytes`
 - `topProcessCount`
+- `filesystems` (`includeContainerMounts`, `sampleChangeThresholdBytes`, `sampleHeartbeatMinutes`)
+- `retentionLadder`
+- `otel`
+- `thermal`
 - `redactionDefault`
 - `thresholds`
 - `enabledSections`
@@ -383,3 +388,7 @@ Architecture decision records live in [docs/adr/README.md](docs/adr/README.md).
 - [0009 - Additive History Points And Markers API](docs/adr/0009-additive-history-points-and-markers-api.md)
 - [0010 - Feature-Gated Native Platform Collectors](docs/adr/0010-feature-gated-native-platform-collectors.md)
 - [0011 - PowerShell-First Windows Command Center](docs/adr/0011-powershell-first-windows-command-center.md)
+- [0036 - Schema v6 Two Process Ranks and Per-Process Swap](docs/adr/0036-schema-v6-two-process-ranks-on-one-row-and-per-process-swap.md)
+- [0037 - Unranked Captures Read as CPU Lists](docs/adr/0037-a-capture-with-no-ranks-is-read-as-a-cpu-list.md)
+- [0038 - Container-Runtime Mounts Excluded by Default](docs/adr/0038-container-runtime-mounts-excluded-by-default.md)
+- [0039 - Schema v7 Volume-Deduplicated Filesystem History](docs/adr/0039-schema-v7-volume-deduplicated-filesystem-history.md)

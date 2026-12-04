@@ -234,30 +234,50 @@ CREATE TABLE IF NOT EXISTS history_state (
   updated_at_ms INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS fs_samples (
-  captured_at_ms INTEGER NOT NULL,
-  mount TEXT NOT NULL,
+CREATE TABLE IF NOT EXISTS fs_volumes (
+  volume_id INTEGER PRIMARY KEY,
   filesystem TEXT NOT NULL,
   fs_type TEXT NOT NULL,
   size_bytes INTEGER NOT NULL,
+  mount_scope TEXT NOT NULL DEFAULT '',
+  UNIQUE (filesystem, fs_type, size_bytes, mount_scope)
+);
+
+CREATE TABLE IF NOT EXISTS fs_mounts (
+  mount TEXT PRIMARY KEY,
+  volume_id INTEGER NOT NULL REFERENCES fs_volumes(volume_id),
+  present INTEGER NOT NULL CHECK (present IN (0, 1))
+) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_fs_mounts_volume
+  ON fs_mounts (volume_id);
+
+CREATE TABLE IF NOT EXISTS fs_volume_samples (
+  volume_id INTEGER NOT NULL REFERENCES fs_volumes(volume_id),
+  captured_at_ms INTEGER NOT NULL,
   used_bytes INTEGER NOT NULL,
   available_bytes INTEGER NOT NULL,
   used_percent REAL NOT NULL,
   inode_used_percent REAL,
   inode_used INTEGER,
   inode_total INTEGER,
-  PRIMARY KEY (captured_at_ms, mount)
-);
+  PRIMARY KEY (volume_id, captured_at_ms)
+) WITHOUT ROWID;
 
-CREATE INDEX IF NOT EXISTS idx_fs_samples_mount_time
-  ON fs_samples (mount, captured_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_fs_volume_samples_time
+  ON fs_volume_samples (captured_at_ms DESC);
 
 CREATE TABLE IF NOT EXISTS fs_mount_events (
   captured_at_ms INTEGER NOT NULL,
   mount TEXT NOT NULL,
+  volume_id INTEGER REFERENCES fs_volumes(volume_id),
   present INTEGER NOT NULL CHECK (present IN (0, 1)),
+  CHECK ((present = 0 AND volume_id IS NULL) OR (present = 1 AND volume_id IS NOT NULL)),
   PRIMARY KEY (mount, captured_at_ms)
 ) WITHOUT ROWID;
+
+CREATE INDEX IF NOT EXISTS idx_fs_mount_events_volume
+  ON fs_mount_events (volume_id);
 
 CREATE TABLE IF NOT EXISTS process_samples (
   captured_at_ms INTEGER NOT NULL,
@@ -357,12 +377,25 @@ CREATE TABLE IF NOT EXISTS app_events (
 CREATE INDEX IF NOT EXISTS idx_app_events_occurred_type
   ON app_events (occurred_at_ms DESC, marker_type);
 
-PRAGMA user_version = 6;
+PRAGMA user_version = 7;
 ```
 
-The value written into `fs_samples.captured_at_ms` is the enumeration key
-`fs_key_ms`: the snapshot's `filesystemsCapturedAtMs`, or the sample's
-`captured_at_ms` when the snapshot has no filesystem stamp.
+The value written into `fs_volume_samples.captured_at_ms` and
+`fs_mount_events.captured_at_ms` is the enumeration key `fs_key_ms`: the
+snapshot's `filesystemsCapturedAtMs`, or the sample's `captured_at_ms` when
+the snapshot has no filesystem stamp. Block and network mounts share a single
+`volume_id` when `(filesystem, fs_type, size_bytes)` match (`mount_scope = ''`),
+while `tmpfs`, `ramfs`, and `overlay` isolate per mount (`mount_scope = mount`).
+A new `fs_volume_samples` row is written on first observation, when
+`|used_bytes - prev.used_bytes| >= filesystems.sampleChangeThresholdBytes`
+(default 1 GiB; `0` stores every change), or when
+`filesystems.sampleHeartbeatMinutes` (default 15 min) has elapsed.
+
+`SqliteHistoryStore` opens a 1-connection writer pool (`10 s` acquire timeout)
+and a separate 4-connection read-only pool (`read_only(true)`,
+`PRAGMA query_only = ON`, `3 s` acquire timeout) for file-backed WAL databases,
+and scheduled maintenance runs on its own background task (`30 s` interval,
+`2 s` wall-clock budget, 5,000-row batched deletes) off the sampling tick.
 
 `process_samples_fast` is the per-tick process history table. Its `command_id`
 references the dictionary, so repeated command text is stored once. Schema v4
@@ -374,8 +407,8 @@ table by that key.
 ## Schema Versions And Migration
 
 `SqliteHistoryStore::connect` applies the SQLite pragmas, reads
-`PRAGMA user_version`, and ensures schema v6 before it runs the older runtime
-name canonicalization. A new or empty database is built directly at v6. A v6
+`PRAGMA user_version`, and ensures schema v7 before it runs the older runtime
+name canonicalization. A new or empty database is built directly at v7. A v7
 database only receives idempotent `CREATE ... IF NOT EXISTS` checks.
 
 A v1 database migrates to v2 in one transaction. Before any write, the store
@@ -504,12 +537,25 @@ that mixes ranked and unranked rows is not repaired. Nothing is written back to
 the table. The rule covers the process rows of `/api/history` samples (per-tick
 and per-minute), `/api/history/processes`, and the sample returned by an insert.
 
+Schema v7 (ADR 0039) replaces legacy per-mount `fs_samples` with normalized
+`fs_volumes`, `fs_mounts`, `fs_volume_samples` (`WITHOUT ROWID`), and
+volume-linked `fs_mount_events`. Before touching a populated file-backed v6
+database, TinyTop checks free-space headroom, refuses to overwrite an existing
+`<database>.pre-v6.sqlite`, writes a standalone backup via `VACUUM INTO`, and
+verifies it on a read-only connection (`PRAGMA integrity_check = ok`,
+`user_version = 6`, matching `fs_samples` row count). The schema rebuild then
+runs inside one `BEGIN IMMEDIATE` transaction (re-reading `user_version` under
+the lock as in ADR 0037), validates the v6 shapes of `fs_samples` and
+`fs_mount_events`, interns volumes (isolating `tmpfs`, `ramfs`, and `overlay`
+per mount), migrates samples and mount/volume transition events, drops
+`fs_samples`, writes a `schemaMigrated` marker, and sets `user_version = 7`.
+
 The v0 path still performs its existing pre-image/VACUUM migration first and
-then chains into v1→v2→v3→v4→v5→v6; every later version follows the same
-remaining chain, each step in its own transaction, so a v5 file runs only the
-v5→v6 transaction. Unsupported schema versions are refused with
+then chains into v1→v2→v3→v4→v5→v6→v7; every later version follows the same
+remaining chain, each step in its own transaction, so a v6 file runs only the
+v6→v7 transaction. Unsupported schema versions are refused with
 `unsupported SQLite schema version <version> at <path> (supported version is
-6)`. The v0 pre-image is never overwritten, replaced, or deleted automatically.
+7)`. The v0 pre-image is never overwritten, replaced, or deleted automatically.
 `tinytop-agent db pre-image status` inspects its canonical path and main-database
 state; `tinytop-agent db pre-image remove --yes` removes only that exact file and
 refuses unless the main database has completed schema v1 and passes integrity checking.

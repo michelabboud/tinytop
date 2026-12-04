@@ -6,23 +6,116 @@ A standalone local dashboard for live WSL/Linux workstation status. The default 
 
 ## Current Status
 
-- Version: `0.7.1`
+- Version: `0.17.0`
 - Runtime: Rust collector/dashboard daemon for persistent installs; Bun remains available for development and fallback
 - Windows entrypoint: `.\tinytop.cmd` or process-scoped `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` before `.\tinytop.ps1`
 - Dashboard UI: Linux/WSL `http://127.0.0.1:4274`; native Windows defaults to `http://127.0.0.1:4275` to avoid loopback collisions with WSL
 - Embeddable dashboard: `http://127.0.0.1:4274/embed?theme=dark` for iframe host panels, gated by `TINYTOP_EMBED_FRAME_ANCESTORS`
 - Legacy collector API: `http://127.0.0.1:4276`
 - Default SQLite database: Linux/WSL `~/.local/share/tinytop/history.sqlite`; Windows `%LOCALAPPDATA%\TinyTop\state\history.sqlite`
-- SQLite retention: Rust daemon uses configurable L1 raw → L2 one-minute → L3 five-minute → L4 hourly horizons; L3/L4 are toggleable and L4 may be kept forever
-- History API: raw snapshots remain available through `/api/history`; four-tier chart points, typed filesystem/process detail, coverage, and timeline markers have additive Rust endpoints
+- SQLite schema & storage: Schema v7 (`user_version = 7`, ADR 0039) with a 4-connection read-only API pool alongside the single writer connection, dedicated budgeted background maintenance (5,000-row batched deletes), configurable L1 raw → L2 one-minute → L3 five-minute → L4 hourly retention ladder, volume-deduplicated filesystem history (`fs_volumes` / `fs_mounts` / `fs_volume_samples`), and dual By CPU / By memory process lists with per-process swap
+- Container mounts: Excluded by default (`filesystems.includeContainerMounts = false`, ADR 0038) to prevent container bind-mount explosions; opt-in under **Settings → General → Daemon**, with configurable change threshold (1 GiB default) and heartbeat (15 min default) under **Settings → History → Disk**
+- Sampler health: `/api/version` and `/api/snapshot` expose live `sampler` telemetry (`lastTickDurationMs`, `lastMaintenanceDurationMs`, `lastSampleAtMs`, `pollIntervalMs`, `lagMs`), and the dashboard surfaces a visible staleness alert if sampling falls behind
+- History API: raw snapshots remain available through `/api/history`; four-tier chart points, typed filesystem/process/GPU detail, coverage, and timeline markers have additive Rust endpoints
 - Runtime identity: `./tinytop status` and `GET /api/version`
-- Settings: browser-local display preferences plus SQLite-backed daemon defaults at `GET`/`PUT /api/settings`
+- Settings: browser-local display preferences plus SQLite-backed daemon defaults at `GET`/`PUT /api/settings`, with tabbed **General · History · Metrics · Thermals · Advanced · Info** panels and config export/import
 - Dashboard assets: `agent/assets/dashboard/` is the single source served from disk by Bun and embedded by Rust, including the SVG favicon at `/favicon.svg`
 - Network exposure: loopback only by default
 
-## Screenshot
+## Live Screenshots (`v0.17.0`)
 
-![TinyTop live dashboard](docs/assets/tinytop-dashboard-v0.1.33.png)
+Captured directly from the live `tinytop-agent v0.17.0` daemon running on `http://127.0.0.1:4274` (Ubuntu 24.04 on WSL2, 28 cores):
+
+![TinyTop v0.17.0 live dashboard](docs/assets/tinytop-dashboard-v0.17.0.png)
+
+Full scrolled view showing gauges, ECharts history with timeline scrubber, filesystem capacity/inodes, and kernel pressure:
+
+![TinyTop v0.17.0 full dashboard view](docs/assets/tinytop-dashboard-full-v0.17.0.png)
+
+## Real `/api/snapshot` Output (`v0.17.0`)
+
+Trimmed real response captured from `curl http://127.0.0.1:4274/api/snapshot` on `v0.17.0` (showing dual CPU/memory process ranks, per-process swap, kernel PSI pressure, and live `sampler` health):
+
+```json
+{
+  "timestamp": "2026-12-04T05:03:02.245067498Z",
+  "filesystemsCapturedAtMs": 1796360576636,
+  "identity": {
+    "hostname": "WizAI",
+    "platform": "linux",
+    "arch": "x86_64",
+    "distro": "Linux (Ubuntu 24.04)",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "runtime": {
+      "kind": "WSL",
+      "confidence": "high",
+      "reason": "kernel release/version contains Microsoft WSL markers"
+    },
+    "uptimeSeconds": 1440637
+  },
+  "cpu": { "usagePercent": 19.7, "cores": 28 },
+  "memory": {
+    "totalBytes": 101246300160,
+    "availableBytes": 55870427136,
+    "usedBytes": 45375873024,
+    "usedPercent": 44.8
+  },
+  "swap": {
+    "totalBytes": 34359738368,
+    "freeBytes": 9531506688,
+    "usedBytes": 24828231680,
+    "usedPercent": 72.3
+  },
+  "load": {
+    "one": 23.28,
+    "five": 22.55,
+    "fifteen": 19.99,
+    "runnable": 5,
+    "totalThreads": 10583,
+    "lastPid": 2236671
+  },
+  "pressure": {
+    "cpu": { "some": { "avg10": 2.39, "avg60": 4.42, "avg300": 3.63 } },
+    "memory": { "some": { "avg10": 0.09 }, "full": { "avg10": 0.08 } },
+    "io": { "some": { "avg10": 9.34 }, "full": { "avg10": 8.6 } }
+  },
+  "filesystems": [
+    {
+      "filesystem": "/dev/sdd",
+      "type": "ext4",
+      "sizeBytes": 1081101176832,
+      "usedBytes": 920197251072,
+      "availableBytes": 106300899328,
+      "usedPercent": 89.6,
+      "mount": "/",
+      "inodeUsedPercent": 3.4,
+      "inodeUsed": 2281401,
+      "inodeTotal": 67108864
+    }
+  ],
+  "processes": [
+    {
+      "pid": 1432601,
+      "command": "agy",
+      "cpuPercent": 54.9,
+      "memoryPercent": 0.5,
+      "rssBytes": 495607808,
+      "parentPid": 1432404,
+      "startedAt": "2026-12-03T22:06:47Z",
+      "swapBytes": 28180480,
+      "cpuRank": 1,
+      "memoryRank": 7
+    }
+  ],
+  "sampler": {
+    "lastTickDurationMs": 51,
+    "lastMaintenanceDurationMs": 12,
+    "lastSampleAtMs": 1796360582245,
+    "pollIntervalMs": 1500,
+    "lagMs": 0
+  }
+}
+```
 
 
 ## Install And Run
