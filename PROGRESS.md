@@ -5,7 +5,12 @@
 - Version: `0.22.0`
 - Date: 2026-12-04
 - Status: **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, approved 2026-12-04)
-  **IN PROGRESS — Tracks 1–2 (`0.18.0`–`0.19.2`) deployed live; Track 3A–3C (`0.20.0`–`0.22.0`) complete, Track 3 live deploy next.**
+  **TRACKS 1–3 COMPLETE & DEPLOYED LIVE AT `0.22.0`; PAUSED AT TRACK 4 (WINDOWS/MACOS) TALK-FIRST GATE.**
+  **0.22.0 live deploy (2026-12-04):** built release binary in staging dir, backed up `0.19.2` to
+  `~/.local/share/tinytop/deploy-2026-12-04/tinytop-agent-0.19.2`, stopped `tinytop.service` cleanly
+  (`TinyTop Rust daemon stopped cleanly.`), installed `0.22.0`, started `tinytop.service`, verified in-place
+  `schema v7 → v8` migration (`userVersion: 8`), live `diskIo` & `networkIo` metrics, `alerts` coverage block,
+  `lastTickDurationMs: 85`, `lagMs: 0`, and all embedded UI hooks on `http://127.0.0.1:4274`.
   **0.22.0** (Track 3C, ADR 0041) added optional, off-by-default local webhook alerts: consecutive-tick gating,
   cooldown, recovery notices, env-var-only secret headers, bounded non-blocking delivery, `POST /api/alerts/test`,
   an `alerts` coverage block and a Settings → General → Thresholds control group.

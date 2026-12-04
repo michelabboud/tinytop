@@ -1,6 +1,6 @@
 # TinyTop Evolution Plan — Tracks 1–3 & Track 4 Readiness Gate
 
-- **Status:** approved 2026-12-04 (Michel: "all approved", Track 4 gated on talk first), running
+- **Status:** Tracks 1–3 COMPLETE & deployed live at `0.22.0` (2026-12-04); paused at Track 4 talk-first gate
 - **Written / approved / last updated:** 2026-12-04 / 2026-12-04 / 2026-12-04
 - **Dev mode:** mvp (default for a project without a `Dev mode:` line in `CLAUDE.md`)
 - **Execution order:** Sequential, one phase at a time, each phase verified with `bun run check`, version-bumped, committed, tagged `checkpoint/<VERSION>`, and pushed before moving to the next. **Hard stop before Track 4** to review the Windows & macOS feasibility audit with Michel before any Track 4 implementation.
