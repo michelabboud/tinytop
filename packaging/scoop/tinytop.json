@@ -1,0 +1,29 @@
+{
+  "version": "0.26.0",
+  "description": "Standalone local workstation monitoring dashboard and Rust telemetry daemon",
+  "homepage": "https://github.com/michelabboud/tinytop",
+  "license": "Apache-2.0",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/michelabboud/tinytop/releases/download/v0.26.0/tinytop-agent-windows-x86_64.exe#/tinytop-agent.exe"
+    }
+  },
+  "bin": "tinytop-agent.exe",
+  "checkver": {
+    "github": "https://github.com/michelabboud/tinytop"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/michelabboud/tinytop/releases/download/v$version/tinytop-agent-windows-x86_64.exe#/tinytop-agent.exe",
+        "hash": {
+          "url": "$url.sha256"
+        }
+      }
+    }
+  },
+  "notes": [
+    "Run 'tinytop-agent serve --host 127.0.0.1 --port 4275' or use '.\\tinytop.cmd service install' from the repository to register a zero-admin per-user startup task.",
+    "Default Windows dashboard URL: http://127.0.0.1:4275 (avoids loopback collisions with WSL on 4274)."
+  ]
+}

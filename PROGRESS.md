@@ -2,10 +2,12 @@
 
 ## Current Version
 
-- Version: `0.25.0`
+- Version: `0.26.0`
 - Date: 2026-12-04
 - Status: **Track 4 plan (Option C — Windows & macOS full parity)** (`docs/plans/2026-12-04-track-4-windows-macos-plan.md`,
-  authorized 2026-12-04) **IN PROGRESS — Phases 4A–4C (`0.23.0`–`0.25.0`) complete, Phase 4D (`0.26.0` packaging & native 4-platform CI builds) next.**
+  authorized 2026-12-04) **COMPLETE (`0.23.0`–`0.26.0`) — verifying native 4-platform builds via GitHub Actions.**
+  **0.26.0** (Track 4D) added Homebrew (`packaging/homebrew/tinytop.rb`) and Scoop (`packaging/scoop/tinytop.json`)
+  packaging manifests, `docs/guides/MACOS.md`, refreshed `README.md`, and `tests/packaging-manifests.test.ts`.
   **0.25.0** (Track 4C, ADR 0043) replaced broken Windows SCM `New-Service` with a zero-admin per-user Scheduled Task
   in `tinytop.ps1` and added full macOS `launchd` LaunchAgent support (`./tinytop launchd render|install|uninstall|start|stop|restart|status|logs`).
   **0.24.0** (Track 4B, ADR 0042) implemented native Windows GPU (DXGI + PDH adapter/VRAM/per-PID busy) and macOS GPU

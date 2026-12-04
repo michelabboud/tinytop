@@ -2,20 +2,25 @@
 
 ![TinyTop dashboard hero](docs/assets/tinytop-hero.png)
 
-A standalone local dashboard for live WSL/Linux workstation status. The default persistent runtime is a single Rust daemon that serves the dashboard, collects host telemetry, stores recent history in SQLite, and renders a dense browser UI with Apache ECharts.
+A standalone local dashboard for live Linux, WSL, Windows, and macOS workstation status. The default persistent runtime is a single Rust daemon that serves the dashboard, collects host telemetry (including Disk/Network I/O, GPU, and opt-in thermals), stores multi-tier history in SQLite, optionally dispatches threshold webhooks or OTLP metrics, and renders a dense browser UI with Apache ECharts.
 
 ## Current Status
 
-- Version: `0.17.0`
-- Runtime: Rust collector/dashboard daemon for persistent installs; Bun remains available for development and fallback
-- Windows entrypoint: `.\tinytop.cmd` or process-scoped `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` before `.\tinytop.ps1`
-- Dashboard UI: Linux/WSL `http://127.0.0.1:4274`; native Windows defaults to `http://127.0.0.1:4275` to avoid loopback collisions with WSL
+- Version: `0.26.0`
+- Runtime: Rust collector/dashboard daemon for Linux/WSL, Windows (`x86_64`), and macOS (`aarch64` & `x86_64`); Bun remains available for Linux/WSL development and fallback
+- Platform entrypoints:
+  - Linux/WSL: `./tinytop` (`systemd --user` service)
+  - macOS: `./tinytop` (`launchd` LaunchAgent via `./tinytop launchd install --now`) or [`packaging/homebrew/tinytop.rb`](packaging/homebrew/tinytop.rb) — see [`docs/guides/MACOS.md`](docs/guides/MACOS.md)
+  - Windows: `.\tinytop.cmd` / `.\tinytop.ps1` (zero-admin per-user Scheduled Task via `.\tinytop.cmd service install`, ADR 0043) or [`packaging/scoop/tinytop.json`](packaging/scoop/tinytop.json) — see [`docs/guides/WINDOWS.md`](docs/guides/WINDOWS.md)
+- Dashboard UI: Linux/WSL/macOS `http://127.0.0.1:4274`; native Windows defaults to `http://127.0.0.1:4275` to avoid loopback collisions with WSL
 - Embeddable dashboard: `http://127.0.0.1:4274/embed?theme=dark` for iframe host panels, gated by `TINYTOP_EMBED_FRAME_ANCESTORS`
 - Legacy collector API: `http://127.0.0.1:4276`
-- Default SQLite database: Linux/WSL `~/.local/share/tinytop/history.sqlite`; Windows `%LOCALAPPDATA%\TinyTop\state\history.sqlite`
-- SQLite schema & storage: Schema v7 (`user_version = 7`, ADR 0039) with a 4-connection read-only API pool alongside the single writer connection, dedicated budgeted background maintenance (5,000-row batched deletes), configurable L1 raw → L2 one-minute → L3 five-minute → L4 hourly retention ladder, volume-deduplicated filesystem history (`fs_volumes` / `fs_mounts` / `fs_volume_samples`), and dual By CPU / By memory process lists with per-process swap
-- Container mounts: Excluded by default (`filesystems.includeContainerMounts = false`, ADR 0038) to prevent container bind-mount explosions; opt-in under **Settings → General → Daemon**, with configurable change threshold (1 GiB default) and heartbeat (15 min default) under **Settings → History → Disk**
-- Sampler health: `/api/version` and `/api/snapshot` expose live `sampler` telemetry (`lastTickDurationMs`, `lastMaintenanceDurationMs`, `lastSampleAtMs`, `pollIntervalMs`, `lagMs`), and the dashboard surfaces a visible staleness alert if sampling falls behind
+- Default SQLite database: Linux/WSL/macOS `~/.local/share/tinytop/history.sqlite` (honors `XDG_DATA_HOME`); Windows `%LOCALAPPDATA%\TinyTop\state\history.sqlite`
+- SQLite schema & storage: Schema v8 (`user_version = 8`, ADR 0039/0040) with a 4-connection read-only API pool alongside the single writer connection, dedicated budgeted background maintenance (5,000-row batched deletes), configurable L1 raw → L2 1m → L3 5m → L4 1h retention ladder, volume-deduplicated filesystem history with per-volume growth sparklines, Disk I/O (`io_samples`) & Network I/O (`net_samples`), dual By CPU / By memory + Grouped-by-app process views, and online WAL-safe `db backup` (`VACUUM INTO`)
+- Native hardware telemetry: Linux DRM/fdinfo GPU + hwmon thermals, Windows DXGI + PDH GPU (adapter + per-PID busy) + WMI thermals (ADR 0042), macOS IOKit `IOAccelerator` GPU + SMC/HID thermals (ADR 0042)
+- Optional webhook alerts & OTLP export: Both off by default (`alerts.enabled = false`, `otel.enabled = false`); webhook alerts support consecutive-tick gating, cooldown, recovery notices, env-var-only secret headers, and `POST /api/alerts/test` (ADR 0041)
+- Container & system mounts: Container-runtime mounts excluded by default (`filesystems.includeContainerMounts = false`, ADR 0038), and read-only WSL/Docker/system internal mounts collapsed behind `Show system mounts (N)` in the Filesystems panel
+- Sampler health: `/api/version` and `/api/snapshot` expose live `sampler` telemetry (`lastTickDurationMs`, `lastMaintenanceDurationMs`, `lastSampleAtMs`, `pollIntervalMs`, `lagMs`), displayed in **Settings → Info → Coverage** with a visible staleness banner if sampling falls behind
 - History API: raw snapshots remain available through `/api/history`; four-tier chart points, typed filesystem/process/GPU detail, coverage, and timeline markers have additive Rust endpoints
 - Runtime identity: `./tinytop status` and `GET /api/version`
 - Settings: browser-local display preferences plus SQLite-backed daemon defaults at `GET`/`PUT /api/settings`, with tabbed **General · History · Metrics · Thermals · Advanced · Info** panels and config export/import
@@ -154,10 +159,24 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\tinytop.ps1 start
 ```
 
-Windows service install/start is explicit and guarded by an elevation check:
+Windows per-user startup task (no Administrator elevation required, ADR 0043):
 
 ```powershell
 .\tinytop.cmd service install
+.\tinytop.cmd service start
+# or install via Scoop:
+scoop install .\packaging\scoop\tinytop.json
+```
+
+On macOS, use the native `launchd` LaunchAgent or Homebrew formula:
+
+```bash
+./tinytop rust install-binary   # or: ./tinytop rust build
+./tinytop launchd install --now
+# or install via Homebrew:
+brew install --formula ./packaging/homebrew/tinytop.rb
+brew services start tinytop
+```
 .\tinytop.cmd service start
 ```
 

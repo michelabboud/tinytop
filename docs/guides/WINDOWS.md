@@ -12,7 +12,9 @@ TinyTop has a native Windows command center for the Rust collector/dashboard dae
 - State path: `%LOCALAPPDATA%\TinyTop\state`
 - Log paths: `%LOCALAPPDATA%\TinyTop\logs\tinytop.log` and `%LOCALAPPDATA%\TinyTop\logs\tinytop.err.log`
 - SQLite path: `%LOCALAPPDATA%\TinyTop\state\history.sqlite` unless `TINYTOP_HISTORY_DB` is set
-- Service path: Windows Service Control Manager through `.\tinytop.cmd service ...` or `.\tinytop.ps1 service ...`
+- Telemetry: CPU, Memory, Swap, Load, Disk I/O, Network I/O, native DXGI + PDH GPU (adapter VRAM + per-PID utilization, ADR 0042), and opt-in WMI thermals
+- Startup task path: Per-user Windows Scheduled Task (`TinyTop`, no Administrator elevation required, ADR 0043) through `.\tinytop.cmd service ...` or `.\tinytop.cmd task ...`
+- Scoop manifest: [`packaging/scoop/tinytop.json`](../../packaging/scoop/tinytop.json)
 
 ## Install From Release Asset
 
@@ -70,21 +72,19 @@ Stop:
 .\tinytop.cmd stop
 ```
 
-## Windows Service
+## Windows Startup Task (No Admin Required, ADR 0043)
 
-TinyTop can install a real Windows service. Install and uninstall require an elevated PowerShell session:
+TinyTop registers a per-user Windows Scheduled Task (`TinyTop`) at logon (`-LogonType Interactive -RunLevel Limited`, hidden window, restart-on-failure). Unlike a Session 0 Windows SCM service, it requires **no Administrator elevation**, keeps SQLite inside your user `%LOCALAPPDATA%\TinyTop\state`, and runs in your interactive session where DXGI + PDH GPU counters are accessible:
 
 ```powershell
-.\tinytop.cmd service install
+.\tinytop.cmd service install   # or: .\tinytop.cmd task install
 .\tinytop.cmd service start
 .\tinytop.cmd service status
 .\tinytop.cmd service stop
 .\tinytop.cmd service uninstall
 ```
 
-The command center checks elevation before every mutating service action: `install`, `start`, `stop`, `restart`, and `uninstall`. If PowerShell is not elevated in an interactive session, TinyTop warns and asks for explicit confirmation before attempting the service action. Non-interactive non-elevated runs fail with Administrator guidance. `service status` remains read-only and does not prompt.
-
-The service runs `tinytop-agent.exe serve --host 127.0.0.1 --port 4275 --sqlite <path>`. The explicit SQLite path keeps service storage under the TinyTop local state directory instead of relying on a process profile's default home directory.
+The task runs `tinytop-agent.exe serve --host 127.0.0.1 --port 4275 --sqlite <path>`.
 
 ## Windows And WSL Running Together
 
@@ -97,13 +97,10 @@ The dashboard also shows a runtime-origin notice when it is served by native Win
 - bind host and port
 - SQLite URL/path
 
-## Package Manager Roadmap
+## Package Manager Support
 
-PowerShell is the bootstrap layer. Package managers come after real Windows release assets:
-
-1. Scoop manifest pointing at GitHub release assets.
-2. winget manifest after the Windows asset and service behavior are stable.
-3. MSI/MSIX when code signing, Start Menu integration, and uninstall behavior are worth the added maintenance.
+- **Scoop (included):** [`packaging/scoop/tinytop.json`](../../packaging/scoop/tinytop.json) installs `tinytop-agent-windows-x86_64.exe` as `tinytop-agent.exe` with automatic `.sha256` verification.
+- **Future:** winget manifest and signed MSI/MSIX once code signing is configured.
 
 ## Verification
 

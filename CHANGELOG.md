@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.26.0 - 2026-12-04
+
+Track 4, Phase 4D (`docs/plans/2026-12-04-track-4-windows-macos-plan.md`): Homebrew & Scoop packaging, cross-platform documentation, and native 4-platform CI build verification.
+
+- **Homebrew formula (`packaging/homebrew/tinytop.rb`).** Supports macOS Apple Silicon (`macos-aarch64`), macOS Intel (`macos-x86_64`), and Linux (`linux-x86_64`) with a built-in `brew services` stanza.
+- **Scoop manifest (`packaging/scoop/tinytop.json`).** Installs `tinytop-agent-windows-x86_64.exe` as `tinytop-agent.exe` with GitHub release `checkver`/`autoupdate` and `.sha256` hash verification.
+- **Cross-platform documentation.** Added `docs/guides/MACOS.md` and refreshed `README.md` to document Linux/WSL, Windows (`tinytop.cmd` / Scheduled Task / DXGI+PDH GPU / Scoop), and macOS (`launchd` / IOKit GPU / Homebrew) through `0.26.0`.
+- **Tests.** Added `tests/packaging-manifests.test.ts` enforcing JSON/formula validity and `VERSION` parity.
+
 ## 0.25.0 - 2026-12-04
 
 Track 4, Phase 4C (`docs/plans/2026-12-04-track-4-windows-macos-plan.md`, ADR 0043): native background lifecycle on Windows (per-user Scheduled Task) and macOS (`launchd` LaunchAgent).
