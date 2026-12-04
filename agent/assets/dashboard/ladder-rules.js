@@ -15,6 +15,8 @@ const OPTIONAL_WOULD_DELETE_FIELDS = new Set([
   "processSampleRows",
   "fsVolumeSampleRows",
   "fsMountEventRows",
+  "ioSampleRows",
+  "netSampleRows",
 ]);
 const WOULD_DELETE_FIELDS = [
   "l1Rows",
@@ -27,6 +29,8 @@ const WOULD_DELETE_FIELDS = [
   "fsMountEventRows",
   "gpuSampleRows",
   "sensorSampleRows",
+  "ioSampleRows",
+  "netSampleRows",
 ];
 
 function formatCoverageBytes(bytes) {
@@ -854,6 +858,8 @@ export function describeImportPlan(
   addCount("fsMountEventRows", "filesystem mount events", " deleted");
   addCount("gpuSampleRows", "GPU rows", " deleted");
   addCount("sensorSampleRows", "sensor rows", " deleted");
+  addCount("ioSampleRows", "disk I/O rows", " deleted");
+  addCount("netSampleRows", "network I/O rows", " deleted");
 
   const previousLadder = previousSettings?.retentionLadder;
   for (const tier of ["l3", "l4"]) {
@@ -1250,5 +1256,60 @@ export function describeSamplerHealth(sampler) {
     maintenanceText: formatDurationMs(sampler.lastMaintenanceDurationMs),
     lagText: formatDurationMs(sampler.lagMs),
     pollText: formatDurationMs(sampler.pollIntervalMs),
+  };
+}
+
+export function formatRateBytesPerSec(bytesPerSec) {
+  const numeric = Number(bytesPerSec);
+  if (!Number.isFinite(numeric) || numeric < 0) return "—";
+  if (numeric === 0) return "0 B/s";
+  const units = ["B/s", "KiB/s", "MiB/s", "GiB/s", "TiB/s"];
+  let value = numeric;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(value >= 10 || unit === 0 ? 0 : 1)} ${units[unit]}`;
+}
+
+function formatCompactRate(value, suffix) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric < 0) return `— ${suffix}`;
+  if (numeric >= 100) return `${Math.round(numeric)} ${suffix}`;
+  if (numeric >= 10) return `${numeric.toFixed(1)} ${suffix}`;
+  return `${numeric.toFixed(numeric === 0 ? 0 : 1)} ${suffix}`;
+}
+
+export function describeIoSummary(snapshot) {
+  const disk = snapshot?.diskIo;
+  const hasDisk =
+    disk &&
+    typeof disk === "object" &&
+    Number.isFinite(Number(disk.readBytesPerSec)) &&
+    Number.isFinite(Number(disk.writeBytesPerSec));
+  const diskTotal = hasDisk ? Number(disk.readBytesPerSec) + Number(disk.writeBytesPerSec) : null;
+  const diskValue = hasDisk ? formatRateBytesPerSec(diskTotal) : "—";
+  const diskDetail = hasDisk
+    ? `R ${formatRateBytesPerSec(disk.readBytesPerSec)} · W ${formatRateBytesPerSec(disk.writeBytesPerSec)} · ${formatCompactRate(Number(disk.readIops ?? 0) + Number(disk.writeIops ?? 0), "IOPS")}`
+    : "No disk I/O data";
+
+  const net = snapshot?.networkIo;
+  const hasNet =
+    net &&
+    typeof net === "object" &&
+    Number.isFinite(Number(net.rxBytesPerSec)) &&
+    Number.isFinite(Number(net.txBytesPerSec));
+  const netTotal = hasNet ? Number(net.rxBytesPerSec) + Number(net.txBytesPerSec) : null;
+  const networkValue = hasNet ? formatRateBytesPerSec(netTotal) : "—";
+  const networkDetail = hasNet
+    ? `RX ${formatRateBytesPerSec(net.rxBytesPerSec)} · TX ${formatRateBytesPerSec(net.txBytesPerSec)} · ${formatCompactRate(Number(net.rxPacketsPerSec ?? 0) + Number(net.txPacketsPerSec ?? 0), "pkt/s")}`
+    : "No network I/O data";
+
+  return {
+    diskValue,
+    diskDetail,
+    networkValue,
+    networkDetail,
   };
 }

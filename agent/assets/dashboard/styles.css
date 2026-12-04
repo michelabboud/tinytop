@@ -1012,7 +1012,7 @@ h1 {
 
 .metric-band {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   min-width: 0;
   overflow: hidden;
 }
@@ -1020,7 +1020,7 @@ h1 {
 .metric-band article {
   min-width: 0;
   border-right: 1px solid var(--border);
-  padding: 1rem;
+  padding: 0.9rem 1rem;
 }
 
 .metric-band article:last-child {
@@ -1028,8 +1028,16 @@ h1 {
 }
 
 .metric-band strong {
-  margin-bottom: 0.35rem;
-  font-size: 1.45rem;
+  margin-bottom: 0.3rem;
+  font-size: 1.25rem;
+}
+
+.metric-band article > span:last-child {
+  display: block;
+  overflow: hidden;
+  font-size: 0.78rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .content-grid {
@@ -2924,6 +2932,14 @@ td {
 
   .control-deck {
     display: grid;
+  }
+
+  .metric-band {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .metric-band article {
+    border-bottom: 1px solid var(--border);
   }
 }
 

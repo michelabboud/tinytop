@@ -37,7 +37,7 @@ pub struct MetricDescriptor {
     pub semantic_convention: bool,
 }
 
-pub const METRIC_REGISTRY: [MetricDescriptor; 13] = [
+pub const METRIC_REGISTRY: [MetricDescriptor; 17] = [
     MetricDescriptor {
         name: "system.cpu.utilization",
         unit: "1",
@@ -127,6 +127,34 @@ pub const METRIC_REGISTRY: [MetricDescriptor; 13] = [
         unit: "%",
         family: "pressure",
         description: "Ten-second Linux PSI full-stall percentage by resource.",
+        semantic_convention: false,
+    },
+    MetricDescriptor {
+        name: "tinytop.disk.io.read_bytes_per_sec",
+        unit: "By/s",
+        family: "disk_io",
+        description: "Aggregate whole-disk read throughput in bytes per second.",
+        semantic_convention: false,
+    },
+    MetricDescriptor {
+        name: "tinytop.disk.io.write_bytes_per_sec",
+        unit: "By/s",
+        family: "disk_io",
+        description: "Aggregate whole-disk write throughput in bytes per second.",
+        semantic_convention: false,
+    },
+    MetricDescriptor {
+        name: "tinytop.network.io.rx_bytes_per_sec",
+        unit: "By/s",
+        family: "network_io",
+        description: "Aggregate non-loopback network receive throughput in bytes per second.",
+        semantic_convention: false,
+    },
+    MetricDescriptor {
+        name: "tinytop.network.io.tx_bytes_per_sec",
+        unit: "By/s",
+        family: "network_io",
+        description: "Aggregate non-loopback network transmit throughput in bytes per second.",
         semantic_convention: false,
     },
 ];
@@ -369,6 +397,10 @@ struct Instruments {
     load_percent: Gauge<f64>,
     pressure_some: Gauge<f64>,
     pressure_full: Gauge<f64>,
+    disk_io_read_bytes_per_sec: Gauge<f64>,
+    disk_io_write_bytes_per_sec: Gauge<f64>,
+    network_io_rx_bytes_per_sec: Gauge<f64>,
+    network_io_tx_bytes_per_sec: Gauge<f64>,
 }
 
 impl Instruments {
@@ -387,6 +419,10 @@ impl Instruments {
         let load_percent = descriptor("tinytop.load.percent");
         let pressure_some = descriptor("tinytop.pressure.some");
         let pressure_full = descriptor("tinytop.pressure.full");
+        let disk_io_read = descriptor("tinytop.disk.io.read_bytes_per_sec");
+        let disk_io_write = descriptor("tinytop.disk.io.write_bytes_per_sec");
+        let network_io_rx = descriptor("tinytop.network.io.rx_bytes_per_sec");
+        let network_io_tx = descriptor("tinytop.network.io.tx_bytes_per_sec");
         Self {
             cpu_utilization: meter
                 .f64_gauge(cpu_utilization.name)
@@ -439,6 +475,22 @@ impl Instruments {
             pressure_full: meter
                 .f64_gauge(pressure_full.name)
                 .with_unit(pressure_full.unit)
+                .build(),
+            disk_io_read_bytes_per_sec: meter
+                .f64_gauge(disk_io_read.name)
+                .with_unit(disk_io_read.unit)
+                .build(),
+            disk_io_write_bytes_per_sec: meter
+                .f64_gauge(disk_io_write.name)
+                .with_unit(disk_io_write.unit)
+                .build(),
+            network_io_rx_bytes_per_sec: meter
+                .f64_gauge(network_io_rx.name)
+                .with_unit(network_io_rx.unit)
+                .build(),
+            network_io_tx_bytes_per_sec: meter
+                .f64_gauge(network_io_tx.name)
+                .with_unit(network_io_tx.unit)
                 .build(),
         }
     }
@@ -629,6 +681,30 @@ impl OtelPipeline {
                 snapshot.pressure.io.full.as_ref().map(|line| line.avg10),
             );
         }
+        if let Some(disk_io) = &snapshot.disk_io {
+            if !disabled.contains(descriptor("tinytop.disk.io.read_bytes_per_sec").name) {
+                self.instruments
+                    .disk_io_read_bytes_per_sec
+                    .record(disk_io.read_bytes_per_sec, &[]);
+            }
+            if !disabled.contains(descriptor("tinytop.disk.io.write_bytes_per_sec").name) {
+                self.instruments
+                    .disk_io_write_bytes_per_sec
+                    .record(disk_io.write_bytes_per_sec, &[]);
+            }
+        }
+        if let Some(network_io) = &snapshot.network_io {
+            if !disabled.contains(descriptor("tinytop.network.io.rx_bytes_per_sec").name) {
+                self.instruments
+                    .network_io_rx_bytes_per_sec
+                    .record(network_io.rx_bytes_per_sec, &[]);
+            }
+            if !disabled.contains(descriptor("tinytop.network.io.tx_bytes_per_sec").name) {
+                self.instruments
+                    .network_io_tx_bytes_per_sec
+                    .record(network_io.tx_bytes_per_sec, &[]);
+            }
+        }
     }
 
     pub fn collect(&self) -> Result<ResourceMetrics, String> {
@@ -739,7 +815,19 @@ mod tests {
                 "mount": "/", "inodeUsedPercent": 10.0, "inodeUsed": 1,
                 "inodeTotal": 10
             }],
-            "processes": []
+            "processes": [],
+            "diskIo": {
+                "readBytesPerSec": 1024.0,
+                "writeBytesPerSec": 512.0,
+                "readIops": 10.0,
+                "writeIops": 5.0
+            },
+            "networkIo": {
+                "rxBytesPerSec": 2048.0,
+                "txBytesPerSec": 768.0,
+                "rxPacketsPerSec": 20.0,
+                "txPacketsPerSec": 8.0
+            }
         }))
         .expect("fixture should match SystemSnapshot")
     }
@@ -900,7 +988,7 @@ mod tests {
         // paging_utilization, load_average_1m, load_average_5m, load_average_15m,
         // filesystem_utilization, filesystem_usage, load_percent, pressure_some,
         // pressure_full.
-        assert_eq!(METRIC_REGISTRY.len(), 13);
+        assert_eq!(METRIC_REGISTRY.len(), 17);
 
         let names = METRIC_REGISTRY
             .iter()
@@ -929,7 +1017,14 @@ mod tests {
             assert!(
                 matches!(
                     metric.family,
-                    "cpu" | "memory" | "swap" | "filesystem" | "pressure" | "load"
+                    "cpu"
+                        | "memory"
+                        | "swap"
+                        | "filesystem"
+                        | "pressure"
+                        | "load"
+                        | "disk_io"
+                        | "network_io"
                 ),
                 "metric {} has an unsupported family {}",
                 metric.name,
@@ -962,7 +1057,11 @@ mod tests {
                 ("system.memory.usage", "By"),
                 ("system.memory.utilization", "1"),
                 ("system.paging.utilization", "1"),
+                ("tinytop.disk.io.read_bytes_per_sec", "By/s"),
+                ("tinytop.disk.io.write_bytes_per_sec", "By/s"),
                 ("tinytop.load.percent", "%"),
+                ("tinytop.network.io.rx_bytes_per_sec", "By/s"),
+                ("tinytop.network.io.tx_bytes_per_sec", "By/s"),
                 ("tinytop.pressure.full", "%"),
                 ("tinytop.pressure.some", "%"),
             ])
@@ -997,7 +1096,11 @@ mod tests {
         assert_eq!(
             product_names,
             std::collections::BTreeSet::from([
+                "tinytop.disk.io.read_bytes_per_sec",
+                "tinytop.disk.io.write_bytes_per_sec",
                 "tinytop.load.percent",
+                "tinytop.network.io.rx_bytes_per_sec",
+                "tinytop.network.io.tx_bytes_per_sec",
                 "tinytop.pressure.full",
                 "tinytop.pressure.some",
             ])
@@ -1021,7 +1124,11 @@ mod tests {
                 "system.memory.usage",
                 "system.memory.utilization",
                 "system.paging.utilization",
+                "tinytop.disk.io.read_bytes_per_sec",
+                "tinytop.disk.io.write_bytes_per_sec",
                 "tinytop.load.percent",
+                "tinytop.network.io.rx_bytes_per_sec",
+                "tinytop.network.io.tx_bytes_per_sec",
                 "tinytop.pressure.full",
                 "tinytop.pressure.some",
             ]
@@ -1038,7 +1145,7 @@ mod tests {
         };
         let captured = capture_export(settings, HashMap::new()).await;
 
-        assert_eq!(sorted_metric_names(&captured.request).len(), 11);
+        assert_eq!(sorted_metric_names(&captured.request).len(), 15);
         for name in disabled {
             assert!(
                 !request_body_contains(&captured.body, name),
@@ -1055,7 +1162,7 @@ mod tests {
             ..OtelSettings::default()
         };
         let captured = capture_export(settings, HashMap::new()).await;
-        assert_eq!(sorted_metric_names(&captured.request).len(), 13);
+        assert_eq!(sorted_metric_names(&captured.request).len(), 17);
     }
 
     #[tokio::test]
@@ -1190,7 +1297,11 @@ mod tests {
                 "system.memory.usage",
                 "system.memory.utilization",
                 "system.paging.utilization",
+                "tinytop.disk.io.read_bytes_per_sec",
+                "tinytop.disk.io.write_bytes_per_sec",
                 "tinytop.load.percent",
+                "tinytop.network.io.rx_bytes_per_sec",
+                "tinytop.network.io.tx_bytes_per_sec",
                 "tinytop.pressure.full",
                 "tinytop.pressure.some",
             ]
@@ -1214,7 +1325,11 @@ mod tests {
                 ("system.memory.usage", "By"),
                 ("system.memory.utilization", "1"),
                 ("system.paging.utilization", "1"),
+                ("tinytop.disk.io.read_bytes_per_sec", "By/s"),
+                ("tinytop.disk.io.write_bytes_per_sec", "By/s"),
                 ("tinytop.load.percent", "%"),
+                ("tinytop.network.io.rx_bytes_per_sec", "By/s"),
+                ("tinytop.network.io.tx_bytes_per_sec", "By/s"),
                 ("tinytop.pressure.full", "%"),
                 ("tinytop.pressure.some", "%"),
             ])
@@ -1585,7 +1700,11 @@ mod tests {
                 "system.memory.usage",
                 "system.memory.utilization",
                 "system.paging.utilization",
+                "tinytop.disk.io.read_bytes_per_sec",
+                "tinytop.disk.io.write_bytes_per_sec",
                 "tinytop.load.percent",
+                "tinytop.network.io.rx_bytes_per_sec",
+                "tinytop.network.io.tx_bytes_per_sec",
                 "tinytop.pressure.full",
                 "tinytop.pressure.some",
             ]

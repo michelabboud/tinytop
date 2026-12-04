@@ -115,5 +115,7 @@ fn minimal_snapshot() -> SystemSnapshot {
         processes: vec![],
         gpus: Vec::new(),
         sensors: Vec::new(),
+        disk_io: None,
+        network_io: None,
     }
 }

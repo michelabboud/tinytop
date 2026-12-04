@@ -29,9 +29,9 @@ use sqlx::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 pub use tinytop_types::SystemSnapshot;
 use tinytop_types::{
-    CpuSnapshot, FilesystemSnapshot, GpuSnapshot, IdentitySnapshot, LoadSnapshot, MemorySnapshot,
-    PressureGroup, PressureSnapshot, ProcessSnapshot, RuntimeConfidence, RuntimeDetection,
-    RuntimeKind, SensorKind, SwapSnapshot,
+    CpuSnapshot, DiskIoSnapshot, FilesystemSnapshot, GpuSnapshot, IdentitySnapshot, LoadSnapshot,
+    MemorySnapshot, NetworkIoSnapshot, PressureGroup, PressureSnapshot, ProcessSnapshot,
+    RuntimeConfidence, RuntimeDetection, RuntimeKind, SensorKind, SwapSnapshot,
 };
 
 pub use crate::disk::{
@@ -125,6 +125,8 @@ struct OptionalHistoryTables {
     process_samples: bool,
     fs_volume_samples: bool,
     fs_mount_events: bool,
+    io_samples: bool,
+    net_samples: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2286,6 +2288,49 @@ impl SqliteHistoryStore {
                 .await?;
             }
         }
+        if let Some(disk_io) = &snapshot.disk_io {
+            sqlx::query(
+                r#"
+                INSERT INTO io_samples (
+                  captured_at_ms, read_bytes_per_sec, write_bytes_per_sec, read_iops, write_iops
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(captured_at_ms) DO UPDATE SET
+                  read_bytes_per_sec = excluded.read_bytes_per_sec,
+                  write_bytes_per_sec = excluded.write_bytes_per_sec,
+                  read_iops = excluded.read_iops,
+                  write_iops = excluded.write_iops
+                "#,
+            )
+            .bind(captured_at_ms)
+            .bind(disk_io.read_bytes_per_sec)
+            .bind(disk_io.write_bytes_per_sec)
+            .bind(disk_io.read_iops)
+            .bind(disk_io.write_iops)
+            .execute(&mut *transaction)
+            .await?;
+        }
+        if let Some(network_io) = &snapshot.network_io {
+            sqlx::query(
+                r#"
+                INSERT INTO net_samples (
+                  captured_at_ms, rx_bytes_per_sec, tx_bytes_per_sec, rx_packets_per_sec, tx_packets_per_sec
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(captured_at_ms) DO UPDATE SET
+                  rx_bytes_per_sec = excluded.rx_bytes_per_sec,
+                  tx_bytes_per_sec = excluded.tx_bytes_per_sec,
+                  rx_packets_per_sec = excluded.rx_packets_per_sec,
+                  tx_packets_per_sec = excluded.tx_packets_per_sec
+                "#,
+            )
+            .bind(captured_at_ms)
+            .bind(network_io.rx_bytes_per_sec)
+            .bind(network_io.tx_bytes_per_sec)
+            .bind(network_io.rx_packets_per_sec)
+            .bind(network_io.tx_packets_per_sec)
+            .execute(&mut *transaction)
+            .await?;
+        }
+
         // Commit the 1-minute rollup in the same transaction as metric_samples
         // so a crash can never leave raw history and L2 out of sync (B4).
         let minute_start_ms = bucket_start_ms(captured_at_ms);
@@ -2927,6 +2972,58 @@ impl SqliteHistoryStore {
                 });
         }
 
+        let mut io_by_capture = HashMap::<i64, DiskIoSnapshot>::new();
+        let mut net_by_capture = HashMap::<i64, NetworkIoSnapshot>::new();
+        let optional_tables = self.optional_history_tables().await?;
+        if optional_tables.io_samples {
+            for row in sqlx::query(
+                r#"
+                SELECT captured_at_ms, read_bytes_per_sec, write_bytes_per_sec, read_iops, write_iops
+                FROM io_samples
+                WHERE captured_at_ms >= ? AND captured_at_ms <= ?
+                "#,
+            )
+            .bind(first_ms)
+            .bind(last_ms)
+            .fetch_all(&self.read_pool)
+            .await?
+            {
+                io_by_capture.insert(
+                    row.try_get("captured_at_ms")?,
+                    DiskIoSnapshot {
+                        read_bytes_per_sec: row.try_get("read_bytes_per_sec")?,
+                        write_bytes_per_sec: row.try_get("write_bytes_per_sec")?,
+                        read_iops: row.try_get("read_iops")?,
+                        write_iops: row.try_get("write_iops")?,
+                    },
+                );
+            }
+        }
+        if optional_tables.net_samples {
+            for row in sqlx::query(
+                r#"
+                SELECT captured_at_ms, rx_bytes_per_sec, tx_bytes_per_sec, rx_packets_per_sec, tx_packets_per_sec
+                FROM net_samples
+                WHERE captured_at_ms >= ? AND captured_at_ms <= ?
+                "#,
+            )
+            .bind(first_ms)
+            .bind(last_ms)
+            .fetch_all(&self.read_pool)
+            .await?
+            {
+                net_by_capture.insert(
+                    row.try_get("captured_at_ms")?,
+                    NetworkIoSnapshot {
+                        rx_bytes_per_sec: row.try_get("rx_bytes_per_sec")?,
+                        tx_bytes_per_sec: row.try_get("tx_bytes_per_sec")?,
+                        rx_packets_per_sec: row.try_get("rx_packets_per_sec")?,
+                        tx_packets_per_sec: row.try_get("tx_packets_per_sec")?,
+                    },
+                );
+            }
+        }
+
         let mut filesystems_by_key = HashMap::<i64, Vec<FilesystemSnapshot>>::new();
         let mut keys = rows
             .iter()
@@ -3161,6 +3258,8 @@ impl SqliteHistoryStore {
                             .cloned()
                             .unwrap_or_default(),
                         sensors: Vec::new(),
+                        disk_io: io_by_capture.get(&captured_at_ms).cloned(),
+                        network_io: net_by_capture.get(&captured_at_ms).cloned(),
                     },
                 })
             })
@@ -3546,12 +3645,15 @@ impl SqliteHistoryStore {
               COALESCE(SUM(name = 'sensor_samples'), 0) AS sensor_samples,
               COALESCE(SUM(name = 'process_samples'), 0) AS process_samples,
               COALESCE(SUM(name = 'fs_volume_samples'), 0) AS fs_volume_samples,
-              COALESCE(SUM(name = 'fs_mount_events'), 0) AS fs_mount_events
+              COALESCE(SUM(name = 'fs_mount_events'), 0) AS fs_mount_events,
+              COALESCE(SUM(name = 'io_samples'), 0) AS io_samples,
+              COALESCE(SUM(name = 'net_samples'), 0) AS net_samples
             FROM sqlite_master
             WHERE type = 'table'
               AND name IN (
                 'gpu_adapters', 'gpu_samples', 'sensor_dim', 'sensor_samples',
-                'process_samples', 'fs_volume_samples', 'fs_mount_events'
+                'process_samples', 'fs_volume_samples', 'fs_mount_events',
+                'io_samples', 'net_samples'
               )
             "#,
         )
@@ -3565,6 +3667,8 @@ impl SqliteHistoryStore {
             process_samples: row.try_get::<i64, _>("process_samples")? != 0,
             fs_volume_samples: row.try_get::<i64, _>("fs_volume_samples")? != 0,
             fs_mount_events: row.try_get::<i64, _>("fs_mount_events")? != 0,
+            io_samples: row.try_get::<i64, _>("io_samples")? != 0,
+            net_samples: row.try_get::<i64, _>("net_samples")? != 0,
         })
     }
 
@@ -3739,6 +3843,19 @@ impl SqliteHistoryStore {
         .bind(cutoff_ms)
         .execute(&self.pool)
         .await?;
+        let tables = self.optional_history_tables().await?;
+        if tables.io_samples {
+            sqlx::query("DELETE FROM io_samples WHERE captured_at_ms < ?")
+                .bind(cutoff_ms)
+                .execute(&self.pool)
+                .await?;
+        }
+        if tables.net_samples {
+            sqlx::query("DELETE FROM net_samples WHERE captured_at_ms < ?")
+                .bind(cutoff_ms)
+                .execute(&self.pool)
+                .await?;
+        }
 
         Ok(result.rows_affected())
     }
@@ -3810,6 +3927,24 @@ impl SqliteHistoryStore {
     pub async fn count_sensor_rows_older_than(&self, cutoff_ms: i64) -> Result<i64, StoreError> {
         Ok(
             sqlx::query_scalar("SELECT COUNT(*) FROM sensor_samples WHERE captured_at_ms < ?")
+                .bind(cutoff_ms)
+                .fetch_one(&self.read_pool)
+                .await?,
+        )
+    }
+
+    pub async fn count_io_rows_older_than(&self, cutoff_ms: i64) -> Result<i64, StoreError> {
+        Ok(
+            sqlx::query_scalar("SELECT COUNT(*) FROM io_samples WHERE captured_at_ms < ?")
+                .bind(cutoff_ms)
+                .fetch_one(&self.read_pool)
+                .await?,
+        )
+    }
+
+    pub async fn count_net_rows_older_than(&self, cutoff_ms: i64) -> Result<i64, StoreError> {
+        Ok(
+            sqlx::query_scalar("SELECT COUNT(*) FROM net_samples WHERE captured_at_ms < ?")
                 .bind(cutoff_ms)
                 .fetch_one(&self.read_pool)
                 .await?,

@@ -22,9 +22,10 @@ use sysinfo::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tinytop_types::{
-    CpuSnapshot, CpuTimes, FilesystemSnapshot, IdentitySnapshot, LoadSnapshot, MemorySnapshot,
-    PressureGroup, PressureLine, PressureSnapshot, ProcessSnapshot, RuntimeConfidence,
-    RuntimeDetection, RuntimeKind, SwapSnapshot, SystemSnapshot,
+    CpuSnapshot, CpuTimes, DiskIoSnapshot, FilesystemSnapshot, IdentitySnapshot, LoadSnapshot,
+    MemorySnapshot, NetworkIoSnapshot, PressureGroup, PressureLine, PressureSnapshot,
+    ProcessSnapshot, RuntimeConfidence, RuntimeDetection, RuntimeKind, SwapSnapshot,
+    SystemSnapshot,
 };
 
 use crate::{
@@ -227,6 +228,22 @@ impl ProcessSwapCache {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiskIoCounters {
+    pub reads_completed: u64,
+    pub bytes_read: u64,
+    pub writes_completed: u64,
+    pub bytes_written: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NetworkIoCounters {
+    pub rx_bytes: u64,
+    pub rx_packets: u64,
+    pub tx_bytes: u64,
+    pub tx_packets: u64,
+}
+
 /// Decides which over-budget swap reads are worth a warning line.
 ///
 /// It takes the time as a parameter and returns the text instead of writing
@@ -294,6 +311,7 @@ pub struct LinuxCollector {
     /// `clock`, which tests replace): the interval it guards is one `sysinfo`
     /// measures with the real clock. See [`PROCESS_REFRESH_MIN_INTERVAL`].
     last_process_refresh: Option<Instant>,
+    previous_io_counters: Option<(Instant, Option<DiskIoCounters>, Option<NetworkIoCounters>)>,
     #[cfg(test)]
     thermal_scan_calls: u64,
 }
@@ -324,6 +342,7 @@ impl Default for LinuxCollector {
             swap_cache: ProcessSwapCache::default(),
             swap_budget_warning: SwapBudgetWarning::default(),
             last_process_refresh: None,
+            previous_io_counters: None,
             #[cfg(test)]
             thermal_scan_calls: 0,
         }
@@ -356,6 +375,7 @@ impl LinuxCollector {
             swap_cache: ProcessSwapCache::default(),
             swap_budget_warning: SwapBudgetWarning::default(),
             last_process_refresh: None,
+            previous_io_counters: None,
             #[cfg(test)]
             thermal_scan_calls: 0,
         }
@@ -466,6 +486,16 @@ impl LinuxCollector {
             }
         }
 
+        // Seed initial I/O counters before the first collection's CPU window
+        // sleep so even the first snapshot reports live Disk/Network I/O rates.
+        if self.previous_io_counters.is_none() {
+            self.previous_io_counters = Some((
+                Instant::now(),
+                read_disk_io_counters(),
+                read_network_io_counters(),
+            ));
+        }
+
         // A collection that follows another too closely keeps the process
         // table it already has; see `PROCESS_REFRESH_MIN_INTERVAL`.
         let refresh_processes = self
@@ -478,6 +508,27 @@ impl LinuxCollector {
             refresh_processes,
             Some((&mut self.swap_cache, now)),
         )?;
+        let io_now = Instant::now();
+        let current_disk_io = read_disk_io_counters();
+        let current_network_io = read_network_io_counters();
+        let (disk_io, network_io) = match self.previous_io_counters {
+            Some((prev_at, prev_disk, prev_net)) => {
+                let elapsed = io_now.saturating_duration_since(prev_at);
+                let disk = match (prev_disk, current_disk_io) {
+                    (Some(prev), Some(curr)) => Some(calculate_disk_io_rate(prev, curr, elapsed)),
+                    _ => None,
+                };
+                let net = match (prev_net, current_network_io) {
+                    (Some(prev), Some(curr)) => {
+                        Some(calculate_network_io_rate(prev, curr, elapsed))
+                    }
+                    _ => None,
+                };
+                (disk, net)
+            }
+            None => (None, None),
+        };
+        self.previous_io_counters = Some((io_now, current_disk_io, current_network_io));
         if refresh_processes {
             // Stamped after the refresh returned, so this reading is never
             // older than the one `sysinfo` took inside it.
@@ -508,6 +559,8 @@ impl LinuxCollector {
             attach_gpu(&mut snapshot, &self.gpu_adapters, &samples, &busy);
         }
         snapshot.sensors = sensors;
+        snapshot.disk_io = disk_io;
+        snapshot.network_io = network_io;
         Ok(snapshot)
     }
 
@@ -664,6 +717,8 @@ pub fn build_linux_snapshot_from_sources(
         processes: parse_processes(&sources.ps_text),
         gpus: Vec::new(),
         sensors: Vec::new(),
+        disk_io: None,
+        network_io: None,
     })
 }
 
@@ -1929,6 +1984,180 @@ fn round_percent(value: f64) -> f64 {
     (value.clamp(0.0, 100.0) * 10.0).round() / 10.0
 }
 
+fn round_rate(value: f64) -> f64 {
+    if !value.is_finite() || value < 0.0 {
+        return 0.0;
+    }
+    (value * 10.0).round() / 10.0
+}
+
+fn is_whole_block_device(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    if ["ram", "loop", "zram", "fd", "sr"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+    {
+        return false;
+    }
+    // Skip partitions like sda1, vda2, xvda1 so sectors aren't double-counted.
+    for prefix in ["sd", "vd", "xvd", "hd"] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            return !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_alphabetic());
+        }
+    }
+    // Skip NVMe / MMC partitions like nvme0n1p1, mmcblk0p1.
+    if (name.starts_with("nvme") || name.starts_with("mmcblk"))
+        && let Some((head, tail)) = name.rsplit_once('p')
+        && head.ends_with(|ch: char| ch.is_ascii_digit())
+        && !tail.is_empty()
+        && tail.chars().all(|ch| ch.is_ascii_digit())
+    {
+        return false;
+    }
+    true
+}
+
+/// Parse `/proc/diskstats` into aggregate whole-disk read/write counters.
+/// Per Linux `Documentation/admin-guide/iostats.rst`, sectors are always 512 bytes.
+pub fn parse_proc_diskstats(text: &str) -> DiskIoCounters {
+    let mut totals = DiskIoCounters::default();
+    for line in text.lines() {
+        let parts = line.split_whitespace().collect::<Vec<_>>();
+        if parts.len() < 10 {
+            continue;
+        }
+        let device = parts[2];
+        if !is_whole_block_device(device) {
+            continue;
+        }
+        let Ok(reads_completed) = parts[3].parse::<u64>() else {
+            continue;
+        };
+        let Ok(sectors_read) = parts[5].parse::<u64>() else {
+            continue;
+        };
+        let Ok(writes_completed) = parts[7].parse::<u64>() else {
+            continue;
+        };
+        let Ok(sectors_written) = parts[9].parse::<u64>() else {
+            continue;
+        };
+        totals.reads_completed = totals.reads_completed.saturating_add(reads_completed);
+        totals.bytes_read = totals
+            .bytes_read
+            .saturating_add(sectors_read.saturating_mul(512));
+        totals.writes_completed = totals.writes_completed.saturating_add(writes_completed);
+        totals.bytes_written = totals
+            .bytes_written
+            .saturating_add(sectors_written.saturating_mul(512));
+    }
+    totals
+}
+
+pub fn calculate_disk_io_rate(
+    previous: DiskIoCounters,
+    current: DiskIoCounters,
+    elapsed: Duration,
+) -> DiskIoSnapshot {
+    let secs = elapsed.as_secs_f64();
+    if !secs.is_finite() || secs <= 0.0 {
+        return DiskIoSnapshot::default();
+    }
+    DiskIoSnapshot {
+        read_bytes_per_sec: round_rate(
+            current.bytes_read.saturating_sub(previous.bytes_read) as f64 / secs,
+        ),
+        write_bytes_per_sec: round_rate(
+            current.bytes_written.saturating_sub(previous.bytes_written) as f64 / secs,
+        ),
+        read_iops: round_rate(
+            current
+                .reads_completed
+                .saturating_sub(previous.reads_completed) as f64
+                / secs,
+        ),
+        write_iops: round_rate(
+            current
+                .writes_completed
+                .saturating_sub(previous.writes_completed) as f64
+                / secs,
+        ),
+    }
+}
+
+/// Parse `/proc/net/dev` into aggregate non-loopback network counters.
+pub fn parse_proc_net_dev(text: &str) -> NetworkIoCounters {
+    let mut totals = NetworkIoCounters::default();
+    for line in text.lines().skip(2) {
+        let Some((iface, rest)) = line.split_once(':') else {
+            continue;
+        };
+        if iface.trim() == "lo" {
+            continue;
+        }
+        let parts = rest.split_whitespace().collect::<Vec<_>>();
+        if parts.len() < 10 {
+            continue;
+        }
+        let Ok(rx_bytes) = parts[0].parse::<u64>() else {
+            continue;
+        };
+        let Ok(rx_packets) = parts[1].parse::<u64>() else {
+            continue;
+        };
+        let Ok(tx_bytes) = parts[8].parse::<u64>() else {
+            continue;
+        };
+        let Ok(tx_packets) = parts[9].parse::<u64>() else {
+            continue;
+        };
+        totals.rx_bytes = totals.rx_bytes.saturating_add(rx_bytes);
+        totals.rx_packets = totals.rx_packets.saturating_add(rx_packets);
+        totals.tx_bytes = totals.tx_bytes.saturating_add(tx_bytes);
+        totals.tx_packets = totals.tx_packets.saturating_add(tx_packets);
+    }
+    totals
+}
+
+pub fn calculate_network_io_rate(
+    previous: NetworkIoCounters,
+    current: NetworkIoCounters,
+    elapsed: Duration,
+) -> NetworkIoSnapshot {
+    let secs = elapsed.as_secs_f64();
+    if !secs.is_finite() || secs <= 0.0 {
+        return NetworkIoSnapshot::default();
+    }
+    NetworkIoSnapshot {
+        rx_bytes_per_sec: round_rate(
+            current.rx_bytes.saturating_sub(previous.rx_bytes) as f64 / secs,
+        ),
+        tx_bytes_per_sec: round_rate(
+            current.tx_bytes.saturating_sub(previous.tx_bytes) as f64 / secs,
+        ),
+        rx_packets_per_sec: round_rate(
+            current.rx_packets.saturating_sub(previous.rx_packets) as f64 / secs,
+        ),
+        tx_packets_per_sec: round_rate(
+            current.tx_packets.saturating_sub(previous.tx_packets) as f64 / secs,
+        ),
+    }
+}
+
+fn read_disk_io_counters() -> Option<DiskIoCounters> {
+    std::fs::read_to_string("/proc/diskstats")
+        .ok()
+        .map(|text| parse_proc_diskstats(&text))
+}
+
+fn read_network_io_counters() -> Option<NetworkIoCounters> {
+    std::fs::read_to_string("/proc/net/dev")
+        .ok()
+        .map(|text| parse_proc_net_dev(&text))
+}
+
 #[cfg(test)]
 mod swap_budget_tests {
     use std::time::{Duration, Instant};
@@ -2522,5 +2751,62 @@ C:\\My Disk 9p 1000 600 400 60% /mnt/My Drive\n";
         let _third = collector.collect().expect("third live collect");
         let third_scan = collector.last_swap_scan().expect("third swap scan");
         assert!(third_scan.pids_scanned >= second_scan.pids_scanned);
+    }
+
+    #[test]
+    fn parse_proc_diskstats_aggregates_whole_disks_and_skips_partitions_and_pseudo_devices() {
+        let sample = "\
+   1       0 ram0 10 0 100 0 10 0 100 0 0 0 0
+   7       0 loop0 20 0 200 0 0 0 0 0 0 0 0
+   8       0 sda 100 0 2000 0 50 0 1000 0 0 0 0
+   8       1 sda1 100 0 2000 0 50 0 1000 0 0 0 0
+ 259       0 nvme0n1 40 0 800 0 20 0 400 0 0 0 0
+ 259       1 nvme0n1p1 40 0 800 0 20 0 400 0 0 0 0
+";
+        let counters = parse_proc_diskstats(sample);
+        assert_eq!(counters.reads_completed, 140);
+        assert_eq!(counters.bytes_read, 2800 * 512);
+        assert_eq!(counters.writes_completed, 70);
+        assert_eq!(counters.bytes_written, 1400 * 512);
+
+        let next = DiskIoCounters {
+            reads_completed: 240,
+            bytes_read: 2800 * 512 + 2_048_000,
+            writes_completed: 120,
+            bytes_written: 1400 * 512 + 1_024_000,
+        };
+        let rate = calculate_disk_io_rate(counters, next, Duration::from_secs(2));
+        assert_eq!(rate.read_bytes_per_sec, 1_024_000.0);
+        assert_eq!(rate.write_bytes_per_sec, 512_000.0);
+        assert_eq!(rate.read_iops, 50.0);
+        assert_eq!(rate.write_iops, 25.0);
+    }
+
+    #[test]
+    fn parse_proc_net_dev_skips_loopback_and_aggregates_interfaces() {
+        let sample = "\
+Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 999999 999 0 0 0 0 0 0 999999 999 0 0 0 0 0 0
+  eth0: 10000 100 0 0 0 0 0 0 5000 50 0 0 0 0 0 0
+ wlan0: 2000 20 0 0 0 0 0 0 1000 10 0 0 0 0 0 0
+";
+        let prev = parse_proc_net_dev(sample);
+        assert_eq!(prev.rx_bytes, 12_000);
+        assert_eq!(prev.rx_packets, 120);
+        assert_eq!(prev.tx_bytes, 6_000);
+        assert_eq!(prev.tx_packets, 60);
+
+        let curr = NetworkIoCounters {
+            rx_bytes: 22_000,
+            rx_packets: 220,
+            tx_bytes: 11_000,
+            tx_packets: 110,
+        };
+        let rate = calculate_network_io_rate(prev, curr, Duration::from_secs(2));
+        assert_eq!(rate.rx_bytes_per_sec, 5_000.0);
+        assert_eq!(rate.tx_bytes_per_sec, 2_500.0);
+        assert_eq!(rate.rx_packets_per_sec, 50.0);
+        assert_eq!(rate.tx_packets_per_sec, 25.0);
     }
 }

@@ -135,6 +135,8 @@ fn snapshot(stamp: Option<i64>) -> SystemSnapshot {
             .collect(),
         gpus: Vec::new(),
         sensors: Vec::new(),
+        disk_io: None,
+        network_io: None,
     }
 }
 

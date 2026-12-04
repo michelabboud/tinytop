@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.20.0 - 2026-12-04
+
+Track 3, Phase 3A of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, ADR 0040): Disk I/O and Network I/O monitoring across the Linux collector, SQLite schema v8, OTLP exporter, and dashboard overview.
+
+- **Linux Disk I/O & Network I/O collection (`tinytop-collectors/src/linux.rs`).** Added `/proc/diskstats` (whole block devices only, excluding partitions, `loop*`, `ram*`, `zram*`, `dm-*`, `md*`, `sr*`) and `/proc/net/dev` (non-loopback interfaces) delta-rate calculation for `diskIo` (`readBytesPerSec`, `writeBytesPerSec`, `readIops`, `writeIops`) and `networkIo` (`rxBytesPerSec`, `txBytesPerSec`, `rxPacketsPerSec`, `txPacketsPerSec`), seeded before the first-tick CPU window so tick 1 already carries live rates and guarded against counter resets.
+- **Additive SQLite schema v8 (`tinytop-store`, ADR 0040).** Added `io_samples` and `net_samples` (`WITHOUT ROWID` keyed by `captured_at_ms`) via atomic `v7 → v8` migration, persisted them in `insert_snapshot`, rehydrated them in `/api/history`, pruned them alongside L1 raw history, and added `ioSampleRows`/`netSampleRows` to `WouldDelete` dry-run import plans.
+- **OTLP metrics (`tinytop-agent/src/otel.rs`).** Extended the OTel metric registry from 13 to 17 gauges with `tinytop.disk.io.read_bytes_per_sec`, `tinytop.disk.io.write_bytes_per_sec`, `tinytop.network.io.rx_bytes_per_sec`, and `tinytop.network.io.tx_bytes_per_sec` (`By/s`).
+- **Dashboard overview tiles.** Added **Disk I/O** and **Network I/O** summary tiles to the live metric band (`#disk-io-value`, `#disk-io-detail`, `#network-io-value`, `#network-io-detail`) with `formatRateBytesPerSec` and `describeIoSummary` helpers in `ladder-rules.js` and Bun unit tests in `tests/dashboard-io.test.ts`.
+- **Tests.** Added `migration_v8.rs` in `tinytop-store`, `/proc/diskstats` and `/proc/net/dev` parser/rate tests in `tinytop-collectors`, updated OTel/CLI contract tests in `tinytop-agent`, and added `tests/dashboard-io.test.ts`.
+
 ## 0.19.2 - 2026-12-04
 
 Track 2, Phase 2C of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): reduce per-tick `/proc/<pid>/status` swap-read overhead on busy hosts and clean up Bun test temp directories.

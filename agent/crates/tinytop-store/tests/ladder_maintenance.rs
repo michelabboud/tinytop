@@ -1226,6 +1226,8 @@ fn snapshot(captured_at_ms: i64, cpu: f64) -> SystemSnapshot {
         }],
         gpus: Vec::new(),
         sensors: Vec::new(),
+        disk_io: None,
+        network_io: None,
     }
 }
 

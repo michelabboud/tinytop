@@ -310,7 +310,7 @@ async fn seeded_v5(label: &str) -> TempDatabase {
 #[tokio::test]
 async fn schema_version_is_at_least_6() {
     // Break caught: the constant and the DDL's own `PRAGMA user_version` drift apart.
-    assert_eq!(SCHEMA_VERSION, 7);
+    assert_eq!(SCHEMA_VERSION, 8);
 }
 
 #[tokio::test]
@@ -322,7 +322,7 @@ async fn fresh_database_is_created_at_v6_with_the_three_columns_last() {
     fixture.migrate().await;
     let pool = fixture.raw_pool(false).await;
 
-    assert_eq!(user_version(&pool).await, 7);
+    assert_eq!(user_version(&pool).await, 8);
     assert_eq!(v6_marker_count(&pool).await, 0);
     for table in ["process_samples_fast", "process_samples"] {
         let columns = table_info(&pool, table).await;
@@ -361,7 +361,7 @@ async fn populated_v5_migrates_backfilling_cpu_rank_and_changing_nothing_else() 
     fixture.migrate().await;
 
     let pool = fixture.raw_pool(false).await;
-    assert_eq!(user_version(&pool).await, 7);
+    assert_eq!(user_version(&pool).await, 8);
     for (table, before) in ["process_samples_fast", "process_samples"]
         .into_iter()
         .zip(before)
@@ -412,7 +412,7 @@ async fn empty_v5_migrates_to_v6() {
     fixture.migrate().await;
 
     let pool = fixture.raw_pool(false).await;
-    assert_eq!(user_version(&pool).await, 7);
+    assert_eq!(user_version(&pool).await, 8);
     assert_eq!(v6_marker_count(&pool).await, 1);
     for table in ["process_samples_fast", "process_samples"] {
         assert_backfilled(&pool, table, 0).await;
@@ -454,7 +454,7 @@ async fn migrating_twice_changes_nothing_the_second_time() {
     fixture.migrate().await;
 
     let pool = fixture.raw_pool(false).await;
-    assert_eq!(user_version(&pool).await, 7);
+    assert_eq!(user_version(&pool).await, 8);
     assert_eq!(v6_marker_count(&pool).await, 1);
     for (table, first) in ["process_samples_fast", "process_samples"]
         .into_iter()
@@ -550,7 +550,7 @@ async fn a_failure_after_the_first_table_was_backfilled_leaves_the_v5_file_untou
     pool.close().await;
     fixture.migrate().await;
     let pool = fixture.raw_pool(false).await;
-    assert_eq!(user_version(&pool).await, 7);
+    assert_eq!(user_version(&pool).await, 8);
     assert_eq!(v6_marker_count(&pool).await, 1);
     for table in ["process_samples_fast", "process_samples"] {
         assert_backfilled(&pool, table, SEED_ROWS).await;
@@ -822,7 +822,7 @@ async fn every_earlier_schema_version_migrates_to_v6_empty_and_populated() {
             fixture.migrate().await;
 
             let pool = fixture.raw_pool(false).await;
-            assert_eq!(user_version(&pool).await, 7, "{label}");
+            assert_eq!(user_version(&pool).await, 8, "{label}");
             // A fresh (v0, no tables) file is created at v6, not migrated to it.
             assert_eq!(
                 v6_marker_count(&pool).await,
@@ -930,7 +930,7 @@ async fn two_migrators_racing_on_one_v5_file_both_succeed_and_migrate_it_once() 
         }
 
         let pool = fixture.raw_pool(false).await;
-        assert_eq!(user_version(&pool).await, 7, "round {round}");
+        assert_eq!(user_version(&pool).await, 8, "round {round}");
         assert_eq!(v6_marker_count(&pool).await, 1, "round {round}");
         for (table, before) in ["process_samples_fast", "process_samples"]
             .into_iter()
@@ -1053,7 +1053,7 @@ async fn a_store_that_starts_while_another_process_migrates_opens_the_file_as_al
         .await
         .expect("close store");
 
-    assert_eq!(user_version(&other).await, 7);
+    assert_eq!(user_version(&other).await, 8);
     assert_eq!(
         v6_marker_details(&other).await,
         [r#"{"by":"the other process"}"#]
@@ -1074,7 +1074,7 @@ async fn a_version_other_than_5_or_6_inside_the_transaction_is_refused_and_the_l
         let pool = fixture.raw_pool(false).await;
         sqlx::query(match found {
             4 => "PRAGMA user_version = 4",
-            _ => "PRAGMA user_version = 8",
+            _ => "PRAGMA user_version = 9",
         })
         .execute(&pool)
         .await
@@ -1171,7 +1171,7 @@ async fn a_database_locked_by_another_process_is_reported_as_locked_not_as_a_sch
     // The refusal is not sticky: once the lock is free the same file migrates.
     fixture.migrate().await;
     let pool = fixture.raw_pool(false).await;
-    assert_eq!(user_version(&pool).await, 7);
+    assert_eq!(user_version(&pool).await, 8);
     assert_eq!(v6_marker_count(&pool).await, 1);
     pool.close().await;
 }
@@ -1212,7 +1212,7 @@ async fn a_capture_of_exactly_the_maximum_process_count_migrates() {
     fixture.migrate().await;
 
     let pool = fixture.raw_pool(false).await;
-    assert_eq!(user_version(&pool).await, 7);
+    assert_eq!(user_version(&pool).await, 8);
     assert_eq!(v6_marker_count(&pool).await, 1);
     let rows = SEED_ROWS + usize::try_from(MAX_TOP_PROCESS_COUNT).expect("maximum fits usize");
     for table in ["process_samples_fast", "process_samples"] {
@@ -1314,7 +1314,7 @@ async fn populated_v5_migration_time_at_a_live_row_count() {
     let connect_ms = started.elapsed().as_millis();
 
     let pool = fixture.raw_pool(false).await;
-    assert_eq!(user_version(&pool).await, 7);
+    assert_eq!(user_version(&pool).await, 8);
     let details: String = sqlx::query_scalar("SELECT details_json FROM app_events WHERE label = ?")
         .bind(V6_MARKER_LABEL)
         .fetch_one(&pool)

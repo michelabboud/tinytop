@@ -212,6 +212,8 @@ fn make_snapshot(fs_stamp_ms: i64, filesystems: Vec<FilesystemSnapshot>) -> Syst
         processes: Vec::new(),
         gpus: Vec::new(),
         sensors: Vec::new(),
+        disk_io: None,
+        network_io: None,
     }
 }
 
@@ -358,7 +360,7 @@ async fn seed_populated_v6(pool: &SqlitePool) {
 #[tokio::test]
 async fn fresh_v7_and_migrated_v6_schemas_are_identical() {
     // Break caught: fresh v7 DDL and migrated v6→v7 DDL drift in columns or indexes.
-    assert_eq!(SCHEMA_VERSION, 7);
+    assert_eq!(SCHEMA_VERSION, 8);
 
     let fresh = TempDatabase::new("fresh-v7");
     SqliteHistoryStore::connect(&fresh.url)
@@ -381,8 +383,8 @@ async fn fresh_v7_and_migrated_v6_schemas_are_identical() {
 
     let fresh_pool = fresh.raw_pool(false).await;
     let migrated_pool = migrated.raw_pool(false).await;
-    assert_eq!(user_version(&fresh_pool).await, 7);
-    assert_eq!(user_version(&migrated_pool).await, 7);
+    assert_eq!(user_version(&fresh_pool).await, 8);
+    assert_eq!(user_version(&migrated_pool).await, 8);
 
     for pool in [&fresh_pool, &migrated_pool] {
         let legacy_exists: i64 = sqlx::query_scalar(
@@ -456,7 +458,7 @@ async fn populated_v6_creates_verified_pre_v6_backup_and_migrates_preserving_his
     backup_pool.close().await;
 
     let raw = fixture.raw_pool(false).await;
-    assert_eq!(user_version(&raw).await, 7);
+    assert_eq!(user_version(&raw).await, 8);
     // Volumes: 1 for /dev/sdd + 2 tmpfs + 2 ramfs + 2 overlay + 2 sizes of /dev/sdb = 9 volumes.
     let volume_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_volumes")
         .fetch_one(&raw)

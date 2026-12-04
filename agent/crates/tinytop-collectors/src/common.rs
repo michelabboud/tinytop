@@ -151,6 +151,8 @@ impl SysinfoCollector {
             gpus: Vec::new(),
             // Native macOS and Windows thermals are outside the T17 Linux slice.
             sensors: Vec::new(),
+            disk_io: None,
+            network_io: None,
         })
     }
 

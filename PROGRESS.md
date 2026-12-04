@@ -2,10 +2,16 @@
 
 ## Current Version
 
-- Version: `0.19.2`
+- Version: `0.20.0`
 - Date: 2026-12-04
 - Status: **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, approved 2026-12-04)
-  **IN PROGRESS — Track 1 (`0.18.0`–`0.18.3`) deployed live; Track 2 (`0.19.0`–`0.19.2`) complete and deploying live.**
+  **IN PROGRESS — Tracks 1–2 (`0.18.0`–`0.19.2`) deployed live; Track 3A (`0.20.0`) complete, Track 3B (`0.21.0`) next.**
+  **0.20.0** (Track 3A, ADR 0040) added Disk I/O (`/proc/diskstats`: read/write bytes/s & IOPS) and Network I/O
+  (`/proc/net/dev`: RX/TX bytes/s & packets/s) collection on Linux, additive SQLite schema v8 (`io_samples`,
+  `net_samples` `WITHOUT ROWID`, pruned with L1, reported in `WouldDelete`), 4 OTLP gauges (17 total metrics),
+  and Disk I/O / Network I/O tiles in the dashboard metric band.
+  **0.19.2 live deploy (2026-12-04):** installed release binary `0.19.2` to `tinytop.service` (backed up `0.18.3` to
+  `~/.local/share/tinytop/deploy-2026-12-04/tinytop-agent-0.18.3`), verified live on `127.0.0.1:4274` (`lagMs: 0`).
   **0.19.2** (Track 2C) trimmed per-tick `/proc/<pid>/status` swap-read overhead via a `(pid, start_time)`-keyed
   `ProcessSwapCache` (full scan every 15 s, hot-set + new-PID refresh on intermediate ticks, skipping kernel threads)
   and added `afterEach` cleanup of `/tmp/tinytop-*` dirs in `tests/tinytop-script.test.ts`.

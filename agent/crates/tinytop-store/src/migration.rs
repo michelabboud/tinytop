@@ -15,7 +15,7 @@ use tinytop_types::SystemSnapshot;
 
 use crate::{MAX_TOP_PROCESS_COUNT, StoreError, disk};
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 /// Historical v0→v1 JSON retention window.
 ///
@@ -934,6 +934,39 @@ CREATE INDEX IF NOT EXISTS idx_app_events_occurred_type
 PRAGMA user_version = 7;
 "#;
 
+const CREATE_IO_TABLES_V8_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS io_samples (
+  captured_at_ms INTEGER PRIMARY KEY,
+  read_bytes_per_sec REAL NOT NULL,
+  write_bytes_per_sec REAL NOT NULL,
+  read_iops REAL NOT NULL,
+  write_iops REAL NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS net_samples (
+  captured_at_ms INTEGER PRIMARY KEY,
+  rx_bytes_per_sec REAL NOT NULL,
+  tx_bytes_per_sec REAL NOT NULL,
+  rx_packets_per_sec REAL NOT NULL,
+  tx_packets_per_sec REAL NOT NULL
+) WITHOUT ROWID;
+"#;
+
+const CREATE_SCHEMA_V8_TAIL_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS app_events (
+  event_id INTEGER PRIMARY KEY,
+  occurred_at_ms INTEGER NOT NULL,
+  marker_type TEXT NOT NULL,
+  label TEXT NOT NULL,
+  details_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_app_events_occurred_type
+  ON app_events (occurred_at_ms DESC, marker_type);
+
+PRAGMA user_version = 8;
+"#;
+
 #[doc(hidden)]
 pub const CREATE_SCHEMA_V7_SQL: [&str; 8] = [
     CREATE_SCHEMA_V7_HEAD_SQL,
@@ -944,6 +977,19 @@ pub const CREATE_SCHEMA_V7_SQL: [&str; 8] = [
     CREATE_GPU_TABLES_V4_SQL,
     CREATE_SENSOR_TABLES_V5_SQL,
     CREATE_SCHEMA_V7_TAIL_SQL,
+];
+
+#[doc(hidden)]
+pub const CREATE_SCHEMA_V8_SQL: [&str; 9] = [
+    CREATE_SCHEMA_V7_HEAD_SQL,
+    CREATE_FS_TABLES_V7_SQL,
+    CREATE_PROCESS_COMMANDS_V2_SQL,
+    CREATE_PROCESS_SAMPLES_FAST_V6_SQL,
+    CREATE_PROCESS_SAMPLES_V6_SQL,
+    CREATE_GPU_TABLES_V4_SQL,
+    CREATE_SENSOR_TABLES_V5_SQL,
+    CREATE_IO_TABLES_V8_SQL,
+    CREATE_SCHEMA_V8_TAIL_SQL,
 ];
 
 const FS_SAMPLES_V6_COLUMNS: [&str; 11] = [
@@ -1346,22 +1392,29 @@ pub(crate) async fn ensure_schema(
 
     match user_version {
         SCHEMA_VERSION => {
-            apply_schema_v7(pool).await?;
+            apply_schema_v8(pool).await?;
+            complete_pending_migration(pool, db_path).await
+        }
+        7 => {
+            migrate_v7_to_v8(pool, now_ms).await?;
             complete_pending_migration(pool, db_path).await
         }
         6 => {
             migrate_v6_to_v7(pool, db_path, now_ms).await?;
+            migrate_v7_to_v8(pool, now_ms).await?;
             complete_pending_migration(pool, db_path).await
         }
         5 => {
             migrate_v5_to_v6(pool, now_ms).await?;
             migrate_v6_to_v7(pool, db_path, now_ms).await?;
+            migrate_v7_to_v8(pool, now_ms).await?;
             complete_pending_migration(pool, db_path).await
         }
         4 => {
             migrate_v4_to_v5(pool, now_ms).await?;
             migrate_v5_to_v6(pool, now_ms).await?;
             migrate_v6_to_v7(pool, db_path, now_ms).await?;
+            migrate_v7_to_v8(pool, now_ms).await?;
             complete_pending_migration(pool, db_path).await
         }
         3 => {
@@ -1369,6 +1422,7 @@ pub(crate) async fn ensure_schema(
             migrate_v4_to_v5(pool, now_ms).await?;
             migrate_v5_to_v6(pool, now_ms).await?;
             migrate_v6_to_v7(pool, db_path, now_ms).await?;
+            migrate_v7_to_v8(pool, now_ms).await?;
             complete_pending_migration(pool, db_path).await
         }
         2 => {
@@ -1377,6 +1431,7 @@ pub(crate) async fn ensure_schema(
             migrate_v4_to_v5(pool, now_ms).await?;
             migrate_v5_to_v6(pool, now_ms).await?;
             migrate_v6_to_v7(pool, db_path, now_ms).await?;
+            migrate_v7_to_v8(pool, now_ms).await?;
             complete_pending_migration(pool, db_path).await
         }
         1 => {
@@ -1387,12 +1442,13 @@ pub(crate) async fn ensure_schema(
             migrate_v4_to_v5(pool, now_ms).await?;
             migrate_v5_to_v6(pool, now_ms).await?;
             migrate_v6_to_v7(pool, db_path, now_ms).await?;
+            migrate_v7_to_v8(pool, now_ms).await?;
             Ok(report)
         }
         0 => {
             let metric_samples_exists = table_exists(pool, "metric_samples").await?;
             if !metric_samples_exists {
-                apply_schema_v7(pool).await?;
+                apply_schema_v8(pool).await?;
                 return Ok(None);
             }
 
@@ -1407,6 +1463,7 @@ pub(crate) async fn ensure_schema(
                 migrate_v4_to_v5(pool, now_ms).await?;
                 migrate_v5_to_v6(pool, now_ms).await?;
                 migrate_v6_to_v7(pool, db_path, now_ms).await?;
+                migrate_v7_to_v8(pool, now_ms).await?;
                 return Ok(None);
             }
 
@@ -1418,6 +1475,7 @@ pub(crate) async fn ensure_schema(
             migrate_v4_to_v5(pool, now_ms).await?;
             migrate_v5_to_v6(pool, now_ms).await?;
             migrate_v6_to_v7(pool, db_path, now_ms).await?;
+            migrate_v7_to_v8(pool, now_ms).await?;
             Ok(Some(report))
         }
         other => Err(StoreError::Migration {
@@ -1432,8 +1490,85 @@ pub(crate) async fn ensure_schema(
     }
 }
 
-async fn apply_schema_v7(pool: &SqlitePool) -> Result<(), StoreError> {
-    apply_schema_groups(pool, &CREATE_SCHEMA_V7_SQL).await
+async fn apply_schema_v8(pool: &SqlitePool) -> Result<(), StoreError> {
+    apply_schema_groups(pool, &CREATE_SCHEMA_V8_SQL).await
+}
+
+/// What one run of the v7 → v8 migration did once it held the write lock.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaV8Outcome {
+    Migrated,
+    AlreadyMigrated,
+}
+
+/// Additive schema v7 → v8 migration (ADR 0040): creates `io_samples` and
+/// `net_samples` inside one `BEGIN IMMEDIATE` transaction without modifying or
+/// rewriting any existing tables.
+#[doc(hidden)]
+pub async fn migrate_v7_to_v8(
+    pool: &SqlitePool,
+    now_ms: i64,
+) -> Result<SchemaV8Outcome, StoreError> {
+    let mut connection = pool.acquire().await?;
+    sqlx::query("BEGIN IMMEDIATE")
+        .execute(&mut *connection)
+        .await?;
+    let outcome: Result<SchemaV8Outcome, StoreError> = async {
+        let locked_version: i64 = sqlx::query_scalar("PRAGMA user_version")
+            .fetch_one(&mut *connection)
+            .await?;
+        match locked_version {
+            7 => {}
+            8..=SCHEMA_VERSION => return Ok(SchemaV8Outcome::AlreadyMigrated),
+            other => {
+                return Err(StoreError::Migration {
+                    reason: format!(
+                        "schema v8 migration found schema version {other} after taking the write lock; expected 7 or 8"
+                    ),
+                    remedy: "stop any competing TinyTop process, run `tinytop-agent db check`, and retry".to_string(),
+                });
+            }
+        }
+        sqlx::raw_sql(CREATE_IO_TABLES_V8_SQL)
+            .execute(&mut *connection)
+            .await?;
+        let details_json = serde_json::to_string(&serde_json::json!({
+            "fromVersion": 7,
+            "toVersion": 8,
+            "tablesAdded": ["io_samples", "net_samples"],
+        }))?;
+        sqlx::query(
+            r#"
+            INSERT INTO app_events (occurred_at_ms, marker_type, label, details_json)
+            VALUES (?, 'schemaMigrated', 'SQLite schema migrated from v7 to v8', ?)
+            "#,
+        )
+        .bind(now_ms)
+        .bind(details_json)
+        .execute(&mut *connection)
+        .await?;
+        sqlx::query("PRAGMA user_version = 8")
+            .execute(&mut *connection)
+            .await?;
+        Ok(SchemaV8Outcome::Migrated)
+    }
+    .await;
+    match outcome {
+        Ok(SchemaV8Outcome::AlreadyMigrated) => {
+            sqlx::query("ROLLBACK").execute(&mut *connection).await?;
+            Ok(SchemaV8Outcome::AlreadyMigrated)
+        }
+        Ok(SchemaV8Outcome::Migrated) => {
+            sqlx::query("COMMIT").execute(&mut *connection).await?;
+            eprintln!("history migration info: schema v7 → v8 (added io_samples and net_samples)");
+            Ok(SchemaV8Outcome::Migrated)
+        }
+        Err(error) => {
+            let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
+            Err(error)
+        }
+    }
 }
 
 /// What one run of the v6 → v7 migration did once it held the write lock.
@@ -1681,7 +1816,7 @@ async fn migrate_v6_to_v7_holding_the_write_lock(
         .await?;
     match user_version {
         6 => {}
-        7 => return Ok(None),
+        7..=SCHEMA_VERSION => return Ok(None),
         other => {
             return Err(StoreError::Migration {
                 reason: format!(
@@ -3568,7 +3703,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v1_schema_chains_to_v7_and_v8_is_refused() {
+    async fn v1_schema_chains_to_v8_and_v9_is_refused() {
         // Break caught: the dispatcher stops at an intermediate version or accepts future DDL.
         let pool = memory_pool().await;
         sqlx::raw_sql(CREATE_SCHEMA_V1_SQL)
@@ -3583,20 +3718,20 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .expect("migrated version"),
-            7
+            8
         );
 
-        sqlx::query("PRAGMA user_version = 8")
+        sqlx::query("PRAGMA user_version = 9")
             .execute(&pool)
             .await
             .expect("future version fixture");
-        let error = ensure_schema(&pool, Path::new("migration-v8-fixture.sqlite"), 2_000)
+        let error = ensure_schema(&pool, Path::new("migration-v9-fixture.sqlite"), 2_000)
             .await
-            .expect_err("v8 must be refused");
+            .expect_err("v9 must be refused");
         assert!(
             error
                 .to_string()
-                .contains("unsupported SQLite schema version 8")
+                .contains("unsupported SQLite schema version 9")
         );
     }
 }

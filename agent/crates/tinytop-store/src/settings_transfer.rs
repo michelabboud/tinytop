@@ -61,6 +61,8 @@ pub struct WouldDelete {
     pub fs_mount_event_rows: i64,
     pub gpu_sample_rows: i64,
     pub sensor_sample_rows: i64,
+    pub io_sample_rows: i64,
+    pub net_sample_rows: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -321,6 +323,20 @@ async fn would_delete(
     } else {
         0
     };
+    let io_sample_rows = if tables.io_samples {
+        store
+            .count_io_rows_older_than(now_ms.saturating_sub(config.l1_keep_ms))
+            .await?
+    } else {
+        0
+    };
+    let net_sample_rows = if tables.net_samples {
+        store
+            .count_net_rows_older_than(now_ms.saturating_sub(config.l1_keep_ms))
+            .await?
+    } else {
+        0
+    };
     Ok(WouldDelete {
         l1_rows,
         l2_buckets,
@@ -332,5 +348,7 @@ async fn would_delete(
         fs_mount_event_rows,
         gpu_sample_rows,
         sensor_sample_rows,
+        io_sample_rows,
+        net_sample_rows,
     })
 }

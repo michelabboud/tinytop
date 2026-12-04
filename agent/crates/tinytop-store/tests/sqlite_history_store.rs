@@ -107,6 +107,8 @@ fn snapshot(timestamp: &str, cpu: f64) -> SystemSnapshot {
         }],
         gpus: Vec::new(),
         sensors: Vec::new(),
+        disk_io: None,
+        network_io: None,
     }
 }
 

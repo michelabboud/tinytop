@@ -10,6 +10,7 @@ import {
   describeDiskCoverage,
   describeFilesystemFreshness,
   describeImportPlan,
+  describeIoSummary,
   describeOtelCoverage,
   describeSamplerHealth,
   disabledMetricsFromSelection,
@@ -386,6 +387,10 @@ const elements = {
   rootMount: document.querySelector("#root-mount"),
   runtimeKind: document.querySelector("#runtime-kind"),
   runtimeConfidence: document.querySelector("#runtime-confidence"),
+  diskIoValue: document.querySelector("#disk-io-value"),
+  diskIoDetail: document.querySelector("#disk-io-detail"),
+  networkIoValue: document.querySelector("#network-io-value"),
+  networkIoDetail: document.querySelector("#network-io-detail"),
   filesystemCount: document.querySelector("#filesystem-count"),
   filesystemCapturedAt: document.querySelector("#filesystem-captured-at"),
   filesystemList: document.querySelector("#filesystem-list"),
@@ -2786,6 +2791,14 @@ function renderSnapshotDetails(snapshot) {
   setText(elements.runnableCount, `${formatCount(snapshot.load.runnable)} runnable`);
   setText(elements.rootUsed, rootFs ? formatPercent(rootFs.usedPercent) : "-");
   setText(elements.rootMount, rootFs ? `${rootFs.mount} on ${rootFs.filesystem}` : "-");
+
+  const ioSummary = describeIoSummary(snapshot);
+  setText(elements.diskIoValue, ioSummary.diskValue);
+  setText(elements.diskIoDetail, ioSummary.diskDetail);
+  if (elements.diskIoDetail) elements.diskIoDetail.title = ioSummary.diskDetail;
+  setText(elements.networkIoValue, ioSummary.networkValue);
+  setText(elements.networkIoDetail, ioSummary.networkDetail);
+  if (elements.networkIoDetail) elements.networkIoDetail.title = ioSummary.networkDetail;
 
   applyMetricStatuses(snapshot);
   renderRootFilesystem(rootFs);
