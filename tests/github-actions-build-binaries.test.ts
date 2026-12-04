@@ -52,4 +52,16 @@ describe("on-demand binary build workflow", () => {
     expect(workflow).toContain("--clobber");
     expect(workflow).toContain("contents: write");
   });
+
+  test("runs native collector tests, runtime QA, and OS setup/lifecycle QA on every platform", () => {
+    const workflow = readWorkflow();
+
+    expect(workflow).toContain("scripts/ci-runtime-qa.py");
+    expect(workflow).toContain("cargo test --manifest-path agent/Cargo.toml -p tinytop-collectors");
+    expect(workflow).toContain("Windows setup and lifecycle QA");
+    expect(workflow).toContain(".\\tinytop.cmd service install");
+    expect(workflow).toContain("macOS setup and launchd QA");
+    expect(workflow).toContain("plutil -lint -");
+    expect(workflow).toContain("Linux setup and systemd QA");
+  });
 });

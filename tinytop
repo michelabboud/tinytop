@@ -1140,12 +1140,7 @@ xml_escape_value() {
   if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
     die "LaunchAgent plist value must not contain newline characters."
   fi
-  value="${value//&/\&amp;}"
-  value="${value//</\&lt;}"
-  value="${value//>/\&gt;}"
-  value="${value//\"/\&quot;}"
-  value="${value//\'/\&apos;}"
-  printf '%s' "$value"
+  printf '%s\n' "$value" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
 }
 
 render_launchd_plist() {

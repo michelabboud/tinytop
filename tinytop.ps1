@@ -165,8 +165,10 @@ function Get-TinyTopRunnableAgent {
 }
 
 function Install-TinyTopRustBinary {
+  param([string]$Url = "")
+
   New-TinyTopDirectories
-  $url = Get-TinyTopReleaseUrl
+  $url = if ($Url) { $Url } else { Get-TinyTopReleaseUrl }
   $checksumUrl = "$url.sha256"
   $destination = Get-TinyTopAgentPath
   $tempPath = "$destination.tmp"
@@ -174,10 +176,10 @@ function Install-TinyTopRustBinary {
   Write-Host "Downloading TinyTop Rust collector binary:"
   Write-Host "  $url"
   try {
-    Invoke-WebRequest -Uri $url -OutFile $tempPath
+    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tempPath
     Write-Host "Downloading and verifying SHA-256 checksum:"
     Write-Host "  $checksumUrl"
-    Invoke-WebRequest -Uri $checksumUrl -OutFile $checksumPath
+    Invoke-WebRequest -UseBasicParsing -Uri $checksumUrl -OutFile $checksumPath
 
     $checksumLine = (Get-Content -LiteralPath $checksumPath -TotalCount 1).Trim()
     $expected = ($checksumLine -split "\s+")[0].ToLowerInvariant()
@@ -323,7 +325,7 @@ function Show-TinyTopLoopbackNeighbor {
 function Show-TinyTopLogs {
   $logPath = Get-TinyTopLogPath
   $errorLogPath = Get-TinyTopErrorLogPath
-  $paths = @($logPath, $errorLogPath) | Where-Object { Test-Path $_ }
+  $paths = @(@($logPath, $errorLogPath) | Where-Object { Test-Path $_ })
   if ($paths.Count -eq 0) {
     Write-Host "No TinyTop logs found at $logPath or $errorLogPath"
     return
@@ -426,7 +428,10 @@ function Invoke-TinyTopRust {
 
   $sub = if ($Rest.Count -gt 0) { $Rest[0] } else { "help" }
   switch ($sub) {
-    "install-binary" { Install-TinyTopRustBinary }
+    "install-binary" {
+      $installUrl = if ($Rest.Count -gt 1) { $Rest[1] } else { "" }
+      Install-TinyTopRustBinary -Url $installUrl
+    }
     "build" {
       $printCommand = $Rest -contains "--print-command"
       Invoke-TinyTopRustBuild -PrintCommand:$printCommand
