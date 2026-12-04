@@ -2,7 +2,7 @@
 """Cross-platform runtime QA smoke suite for TinyTop release binaries.
 
 Runs identically on Linux, Windows, and macOS CI runners after building the
-native `tinytop-agent` binary. Exercises:
+native `tinytop` binary. Exercises:
   1. CLI `--help` and non-loopback `--host 0.0.0.0` refusal (`C-HIGH bind`)
   2. Live `collect --json` telemetry structure across OS-native collectors
   3. Live `serve` daemon startup, `/api/version` (`dashboardAssetsSha256`),
@@ -58,7 +58,7 @@ def wait_for_version(base_url: str, proc: subprocess.Popen, timeout_sec: float =
         if proc.poll() is not None:
             out, err = proc.communicate(timeout=5)
             raise RuntimeError(
-                f"tinytop-agent serve exited early with code {proc.returncode}\n"
+                f"tinytop serve exited early with code {proc.returncode}\n"
                 f"stdout: {out.decode('utf-8', 'replace')}\n"
                 f"stderr: {err.decode('utf-8', 'replace')}"
             )
@@ -77,13 +77,22 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
     print(f"[QA] Binary: {binary_path}")
     print(f"[QA] Expected OS: {expected_os}, version: {expected_version}")
 
-    # 1. --help & --llm-guide smoke checks
+    # 1. --version, --help, service render & --llm-guide smoke checks
+    ver_res = subprocess.run([str(binary_path), "--version"], capture_output=True, text=True, timeout=15)
+    assert ver_res.returncode == 0, f"--version failed: {ver_res.stderr}"
+    assert expected_version in ver_res.stdout, f"expected {expected_version} in --version: {ver_res.stdout}"
+
     help_res = subprocess.run([str(binary_path), "--help"], capture_output=True, text=True, timeout=15)
     assert help_res.returncode == 0, f"--help failed: {help_res.stderr}"
     assert "serve" in help_res.stdout and "--allow-remote" in help_res.stdout and "--llm-guide" in help_res.stdout, (
         "missing serve/--allow-remote/--llm-guide in --help"
     )
-    print("[QA] PASS: --help")
+    print("[QA] PASS: --version & --help")
+
+    svc_res = subprocess.run([str(binary_path), "service", "render"], capture_output=True, text=True, timeout=15)
+    assert svc_res.returncode == 0, f"service render failed: {svc_res.stderr}"
+    assert "serve" in svc_res.stdout and "4274" in svc_res.stdout, f"unexpected service render: {svc_res.stdout}"
+    print("[QA] PASS: service render")
 
     guide_res = subprocess.run(
         [str(binary_path), "--llm-guide", "--full"],
@@ -360,7 +369,7 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        print("Usage: ci-runtime-qa.py <path-to-tinytop-agent>", file=sys.stderr)
+        print("Usage: ci-runtime-qa.py <path-to-tinytop>", file=sys.stderr)
         sys.exit(2)
     repo_root = Path(__file__).resolve().parent.parent
     version = (repo_root / "VERSION").read_text(encoding="utf-8").strip()

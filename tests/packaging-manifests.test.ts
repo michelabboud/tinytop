@@ -7,9 +7,9 @@ describe("cross-platform packaging manifests (Track 4D)", () => {
   test("Scoop manifest is valid JSON matching VERSION and Windows release asset", () => {
     const manifest = JSON.parse(readFileSync("packaging/scoop/tinytop.json", "utf8"));
     expect(manifest.version).toBe(VERSION);
-    expect(manifest.bin).toBe("tinytop-agent.exe");
+    expect(manifest.bin).toBe("tinytop.exe");
     expect(manifest.architecture["64bit"].url).toContain(
-      `/releases/download/v${VERSION}/tinytop-agent-windows-x86_64.exe`,
+      `/releases/download/v${VERSION}/tinytop-windows-x86_64.exe`,
     );
     expect(manifest.autoupdate.architecture["64bit"].hash.url).toBe("$url.sha256");
   });
@@ -17,9 +17,10 @@ describe("cross-platform packaging manifests (Track 4D)", () => {
   test("Homebrew formula matches VERSION and covers macOS ARM64, macOS Intel, and Linux", () => {
     const formula = readFileSync("packaging/homebrew/tinytop.rb", "utf8");
     expect(formula).toContain(`version "${VERSION}"`);
-    expect(formula).toContain("tinytop-agent-macos-aarch64");
-    expect(formula).toContain("tinytop-agent-macos-x86_64");
-    expect(formula).toContain("tinytop-agent-linux-x86_64");
+    expect(formula).toContain("tinytop-macos-aarch64");
+    expect(formula).toContain("tinytop-macos-x86_64");
+    expect(formula).toContain("tinytop-linux-x86_64");
+    expect(formula).toContain('bin.install binary => "tinytop"');
     expect(formula).toContain("service do");
     expect(formula).toContain("keep_alive true");
   });

@@ -23,17 +23,17 @@ describe("on-demand binary build workflow", () => {
     expect(workflow).toContain("type: boolean");
   });
 
-  test("builds the supported release asset matrix on native hosted runners", () => {
+  test("builds the supported tinytop release asset matrix on native hosted runners", () => {
     const workflow = readWorkflow();
 
     expect(workflow).toContain("ubuntu-24.04");
     expect(workflow).toContain("windows-2025");
     expect(workflow).toContain("macos-15-intel");
     expect(workflow).toContain("macos-15");
-    expect(workflow).toContain("tinytop-agent-linux-x86_64");
-    expect(workflow).toContain("tinytop-agent-windows-x86_64.exe");
-    expect(workflow).toContain("tinytop-agent-macos-x86_64");
-    expect(workflow).toContain("tinytop-agent-macos-aarch64");
+    expect(workflow).toContain("tinytop-linux-x86_64");
+    expect(workflow).toContain("tinytop-windows-x86_64.exe");
+    expect(workflow).toContain("tinytop-macos-x86_64");
+    expect(workflow).toContain("tinytop-macos-aarch64");
     expect(workflow).toContain("--no-default-features");
     expect(workflow).toContain("--features");
     expect(workflow).toContain("linux-collector");
@@ -53,15 +53,15 @@ describe("on-demand binary build workflow", () => {
     expect(workflow).toContain("contents: write");
   });
 
-  test("runs native collector tests, runtime QA, and OS setup/lifecycle QA on every platform", () => {
+  test("runs native collector tests, runtime QA, and native OS service QA on every platform", () => {
     const workflow = readWorkflow();
 
     expect(workflow).toContain("scripts/ci-runtime-qa.py");
     expect(workflow).toContain("cargo test --manifest-path agent/Cargo.toml -p tinytop-collectors");
-    expect(workflow).toContain("Windows setup and lifecycle QA");
-    expect(workflow).toContain(".\\tinytop.cmd service install");
-    expect(workflow).toContain("macOS setup and launchd QA");
+    expect(workflow).toContain("Windows native service and lifecycle QA");
+    expect(workflow).toContain("service install");
+    expect(workflow).toContain("macOS native service and install.sh QA");
     expect(workflow).toContain("plutil -lint -");
-    expect(workflow).toContain("Linux setup and systemd QA");
+    expect(workflow).toContain("Linux native service and install.sh QA");
   });
 });

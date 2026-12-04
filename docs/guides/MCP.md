@@ -1,6 +1,6 @@
 # Model Context Protocol (MCP) Guide
 
-TinyTop includes a native, read-only **Model Context Protocol (MCP)** server built directly into `tinytop-agent` with **zero extra runtime dependencies**.
+TinyTop includes a native, read-only **Model Context Protocol (MCP)** server built directly into the `tinytop` binary with **zero extra runtime dependencies**.
 
 It implements the **MCP `2026-07-28` specification** (stateless core, per-request `_meta` protocol version, `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name` routing headers, `ETag` caching on list operations, and `structuredContent` tool outputs) while remaining backwards-compatible with `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05` (`initialize` handshake).
 
@@ -27,7 +27,7 @@ Example MCP client config:
 }
 ```
 
-### Option 2 — Local Stdio (`tinytop-agent mcp`)
+### Option 2 — Local Stdio (`tinytop mcp`)
 
 Works with Claude Code, Codex, Cursor, Antigravity, and any MCP host that spawns a local command:
 
@@ -35,7 +35,7 @@ Works with Claude Code, Codex, Cursor, Antigravity, and any MCP host that spawns
 {
   "mcpServers": {
     "tinytop": {
-      "command": "tinytop-agent",
+      "command": "tinytop",
       "args": ["mcp"]
     }
   }
@@ -43,7 +43,7 @@ Works with Claude Code, Codex, Cursor, Antigravity, and any MCP host that spawns
 ```
 
 **Smart hybrid backend:**
-- If a local TinyTop daemon is running (`--url`, default `http://127.0.0.1:4274`, or `4275` on Windows), `tinytop-agent mcp` forwards requests over Streamable HTTP with `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` headers for instant in-memory snapshots.
+- If a local TinyTop daemon is running (`--url`, default `http://127.0.0.1:4274`, or `4275` on Windows), `tinytop mcp` forwards requests over Streamable HTTP with `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` headers for instant in-memory snapshots.
 - If no daemon is running (or `--standalone` is passed), it falls back cleanly to a direct local collector + SQLite reader (`--sqlite <path>`).
 
 ---
@@ -109,8 +109,8 @@ curl -fsS http://127.0.0.1:4274/mcp \
 Any CLI harness or agent can run:
 
 ```sh
-tinytop-agent --llm-guide          # Compact quick path + LIVE STATE
-tinytop-agent --llm-guide --full   # Complete MCP/HTTP/CLI manual + LIVE STATE
+tinytop --llm-guide          # Compact quick path + LIVE STATE
+tinytop --llm-guide --full   # Complete MCP/HTTP/CLI manual + LIVE STATE
 ```
 
 The `LIVE STATE` footer probes the local daemon (`version`, `pid`, `capabilities`, `sampler` lag), inspects the SQLite file status (stat-only, never creates a DB), and prints a live advisory host sample.

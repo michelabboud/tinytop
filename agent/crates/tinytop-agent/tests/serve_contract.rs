@@ -12,7 +12,7 @@ use std::{
 fn serve_exposes_dashboard_and_history_api() {
     let port = reserve_port();
     let public_dir = temp_public_dir();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
             "--host",
@@ -55,7 +55,7 @@ fn serve_exposes_dashboard_and_history_api() {
 fn serve_exposes_embedded_dashboard_without_public_dir() {
     let port = reserve_port();
     let cwd = temp_empty_dir("tinytop-agent-empty-cwd");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
             "--host",
@@ -101,7 +101,7 @@ fn serve_exposes_embedded_dashboard_without_public_dir() {
 #[test]
 fn serve_exposes_embed_dashboard_with_configurable_frame_ancestors() {
     let port = reserve_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .env(
             "TINYTOP_EMBED_FRAME_ANCESTORS",
             "'self' http://127.0.0.1:9323",
@@ -147,7 +147,7 @@ fn serve_exposes_embed_dashboard_with_configurable_frame_ancestors() {
 #[test]
 fn serve_sets_frame_ancestors_on_dashboard_html_routes() {
     let port = reserve_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
             "--host",
@@ -196,7 +196,7 @@ fn serve_sets_frame_ancestors_on_dashboard_html_routes() {
 #[test]
 fn serve_respects_empty_explicit_history_bounds() {
     let port = reserve_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
             "--host",
@@ -231,7 +231,7 @@ fn serve_respects_empty_explicit_history_bounds() {
 #[test]
 fn serve_exposes_version_identity() {
     let port = reserve_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
             "--host",
@@ -282,7 +282,7 @@ fn serve_exposes_version_identity() {
 #[test]
 fn serve_persists_dashboard_settings_api() {
     let port = reserve_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
             "--host",
@@ -330,7 +330,7 @@ fn serve_persists_dashboard_settings_api() {
 #[test]
 fn serve_rejects_invalid_dashboard_settings_api() {
     let port = reserve_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
             "--host",
@@ -368,7 +368,7 @@ fn serve_rejects_invalid_dashboard_settings_api() {
 #[test]
 fn serve_exposes_history_coverage_api() {
     let port = reserve_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
             "--host",
@@ -410,7 +410,7 @@ fn serve_exposes_history_coverage_api() {
 #[test]
 fn serve_exposes_rollup_history_points_and_markers_api() {
     let port = reserve_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
             "--host",
@@ -586,7 +586,7 @@ fn serve_handles_sigterm_gracefully_and_checkpoints_wal() {
     let db_path = dir.join("history.sqlite");
     let db_url = format!("sqlite://{}", db_path.display());
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
             "--host",
@@ -637,7 +637,7 @@ fn serve_handles_sigterm_gracefully_and_checkpoints_wal() {
     );
 
     // Verify SQLite file is healthy after clean shutdown.
-    let check_output = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let check_output = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args(["db", "check", "--sqlite", &db_url])
         .output()
         .expect("db check should run");

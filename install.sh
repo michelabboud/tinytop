@@ -24,7 +24,7 @@
 set -eu
 
 REPO="michelabboud/tinytop"
-BINARY_NAME="tinytop-agent"
+BINARY_NAME="tinytop"
 INSTALL_DIR="${TINYTOP_INSTALL_DIR:-${HOME:-}/.local/bin}"
 VERSION="${TINYTOP_VERSION:-}"
 INSTALL_SERVICE="${TINYTOP_INSTALL_SERVICE:-0}"
@@ -147,7 +147,7 @@ detect_platform() {
       TARGET_OS="macos"
       ;;
     MINGW*|MSYS*|CYGWIN*|Windows_NT)
-      die "Detected Windows ($os_raw). Use Scoop (scoop install packaging/scoop/tinytop.json) or .\\tinytop.cmd rust install-binary instead."
+      die "Detected Windows ($os_raw). Download tinytop-windows-x86_64.exe from GitHub Releases or install via Scoop (scoop install packaging/scoop/tinytop.json)."
       ;;
     *)
       die "Unsupported operating system: $os_raw"
@@ -168,13 +168,16 @@ detect_platform() {
 
   case "${TARGET_OS}-${TARGET_ARCH}" in
     linux-x86_64)
-      ASSET_NAME="tinytop-agent-linux-x86_64"
+      ASSET_NAME="tinytop-linux-x86_64"
+      LEGACY_ASSET_NAME="tinytop-agent-linux-x86_64"
       ;;
     macos-aarch64)
-      ASSET_NAME="tinytop-agent-macos-aarch64"
+      ASSET_NAME="tinytop-macos-aarch64"
+      LEGACY_ASSET_NAME="tinytop-agent-macos-aarch64"
       ;;
     macos-x86_64)
-      ASSET_NAME="tinytop-agent-macos-x86_64"
+      ASSET_NAME="tinytop-macos-x86_64"
+      LEGACY_ASSET_NAME="tinytop-agent-macos-x86_64"
       ;;
     linux-aarch64)
       die "Prebuilt Linux arm64 binaries are not published yet. Build locally with Rust: cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent"
@@ -417,7 +420,14 @@ main() {
 
   say "TinyTop installer (${TARGET_OS}/${TARGET_ARCH})"
   say "Downloading ${bin_url}..."
-  download_file "$bin_url" "${TMP_DIR}/${ASSET_NAME}" || die "Failed to download ${bin_url}"
+  if ! download_file "$bin_url" "${TMP_DIR}/${ASSET_NAME}" 2>/dev/null; then
+    # Backwards-compatible fallback for releases <= v0.27.0 that used `tinytop-agent-*`.
+    ASSET_NAME="${LEGACY_ASSET_NAME}"
+    bin_url="${base_url}/${ASSET_NAME}"
+    sha_url="${bin_url}.sha256"
+    say "Trying legacy asset name ${bin_url}..."
+    download_file "$bin_url" "${TMP_DIR}/${ASSET_NAME}" || die "Failed to download ${bin_url}"
+  fi
 
   say "Verifying SHA-256 checksum..."
   download_file "$sha_url" "${TMP_DIR}/${ASSET_NAME}.sha256" || die "Failed to download ${sha_url}"
@@ -459,9 +469,9 @@ main() {
     say "Start TinyTop now:"
     if [ "$in_path" = "1" ]; then
       if [ "$BIND_PORT" = "4274" ]; then
-        say "  tinytop-agent serve"
+        say "  tinytop serve"
       else
-        say "  tinytop-agent serve --port ${BIND_PORT}"
+        say "  tinytop serve --port ${BIND_PORT}"
       fi
     else
       if [ "$BIND_PORT" = "4274" ]; then
@@ -479,7 +489,7 @@ main() {
 
   if [ "$in_path" != "1" ]; then
     say ""
-    say "Tip: Add ${INSTALL_DIR} to your PATH so you can run 'tinytop-agent' from anywhere:"
+    say "Tip: Add ${INSTALL_DIR} to your PATH so you can run 'tinytop' from anywhere:"
     say "  export PATH=\"${INSTALL_DIR}:\$PATH\""
   fi
 }

@@ -39,12 +39,12 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
     expect(help.stdout).toContain("--version");
   });
 
-  test("downloads, verifies SHA-256, installs binary, and writes Linux systemd unit with --service --no-start", async () => {
+  test("downloads, verifies SHA-256, installs tinytop binary, and writes Linux systemd unit with --service --no-start", async () => {
     const payload = "#!/bin/sh\necho tinytop-linux-ok\n";
     const digest = sha256Hex(payload);
     const server = await startFixtureServer((path) => {
-      if (path === "/tinytop-agent-linux-x86_64") return { body: payload };
-      if (path === "/tinytop-agent-linux-x86_64.sha256") return { body: `${digest}  tinytop-agent-linux-x86_64\n` };
+      if (path === "/tinytop-linux-x86_64") return { body: payload };
+      if (path === "/tinytop-linux-x86_64.sha256") return { body: `${digest}  tinytop-linux-x86_64\n` };
       return null;
     });
 
@@ -60,7 +60,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
       expect(res.exitCode).toBe(0);
       expect(res.stdout).toContain(`Verified SHA-256 (${digest})`);
 
-      const binPath = join(home, ".local/bin/tinytop-agent");
+      const binPath = join(home, ".local/bin/tinytop");
       expect(existsSync(binPath)).toBe(true);
       expect(readFileSync(binPath, "utf8")).toBe(payload);
       expect(statSync(binPath).mode & 0o111).toBeGreaterThan(0);
@@ -75,17 +75,17 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
     }
   });
 
-  test("selects macOS aarch64/x86_64 assets and writes XML-escaped LaunchAgent plist", async () => {
+  test("selects macOS aarch64/x86_64 assets (and falls back to legacy tinytop-agent-* names for <=v0.27.0)", async () => {
     const armPayload = "#!/bin/sh\necho tinytop-macos-arm64\n";
     const armDigest = sha256Hex(armPayload);
-    const x86Payload = "#!/bin/sh\necho tinytop-macos-x86_64\n";
-    const x86Digest = sha256Hex(x86Payload);
+    const x86LegacyPayload = "#!/bin/sh\necho tinytop-macos-x86_64-legacy\n";
+    const x86LegacyDigest = sha256Hex(x86LegacyPayload);
 
     const server = await startFixtureServer((path) => {
-      if (path === "/tinytop-agent-macos-aarch64") return { body: armPayload };
-      if (path === "/tinytop-agent-macos-aarch64.sha256") return { body: `${armDigest}  tinytop-agent-macos-aarch64\n` };
-      if (path === "/tinytop-agent-macos-x86_64") return { body: x86Payload };
-      if (path === "/tinytop-agent-macos-x86_64.sha256") return { body: `${x86Digest}  tinytop-agent-macos-x86_64\n` };
+      if (path === "/tinytop-macos-aarch64") return { body: armPayload };
+      if (path === "/tinytop-macos-aarch64.sha256") return { body: `${armDigest}  tinytop-macos-aarch64\n` };
+      if (path === "/tinytop-agent-macos-x86_64") return { body: x86LegacyPayload };
+      if (path === "/tinytop-agent-macos-x86_64.sha256") return { body: `${x86LegacyDigest}  tinytop-agent-macos-x86_64\n` };
       return null;
     });
 
@@ -99,7 +99,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
         TINYTOP_DOWNLOAD_BASE_URL: `http://127.0.0.1:${server.port}`,
       });
       expect(resArm.exitCode).toBe(0);
-      expect(readFileSync(join(homeArm, ".local/bin/tinytop-agent"), "utf8")).toBe(armPayload);
+      expect(readFileSync(join(homeArm, ".local/bin/tinytop"), "utf8")).toBe(armPayload);
 
       const plistPath = join(homeArm, "Library/LaunchAgents/io.tinytop.agent.plist");
       const plist = readFileSync(plistPath, "utf8");
@@ -114,7 +114,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
         TINYTOP_DOWNLOAD_BASE_URL: `http://127.0.0.1:${server.port}`,
       });
       expect(resX86.exitCode).toBe(0);
-      expect(readFileSync(join(homeX86, ".local/bin/tinytop-agent"), "utf8")).toBe(x86Payload);
+      expect(readFileSync(join(homeX86, ".local/bin/tinytop"), "utf8")).toBe(x86LegacyPayload);
     } finally {
       await server.close();
     }
@@ -123,9 +123,9 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
   test("refuses to install when SHA-256 checksum mismatches or sidecar is missing", async () => {
     const payload = "#!/bin/sh\necho tampered\n";
     const server = await startFixtureServer((path) => {
-      if (path === "/bad/tinytop-agent-linux-x86_64") return { body: payload };
-      if (path === "/bad/tinytop-agent-linux-x86_64.sha256") return { body: `${"0".repeat(64)}  tinytop-agent-linux-x86_64\n` };
-      if (path === "/missing/tinytop-agent-linux-x86_64") return { body: payload };
+      if (path === "/bad/tinytop-linux-x86_64") return { body: payload };
+      if (path === "/bad/tinytop-linux-x86_64.sha256") return { body: `${"0".repeat(64)}  tinytop-linux-x86_64\n` };
+      if (path === "/missing/tinytop-linux-x86_64") return { body: payload };
       return null;
     });
 
@@ -139,7 +139,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
       });
       expect(bad.exitCode).not.toBe(0);
       expect(bad.stderr).toContain("SHA-256 checksum mismatch");
-      expect(existsSync(join(homeBad, ".local/bin/tinytop-agent"))).toBe(false);
+      expect(existsSync(join(homeBad, ".local/bin/tinytop"))).toBe(false);
 
       const homeMissing = makeTempDir("tinytop-install-missing-");
       const missing = await runSh(["./install.sh"], {
@@ -149,19 +149,19 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
         TINYTOP_DOWNLOAD_BASE_URL: `http://127.0.0.1:${server.port}/missing`,
       });
       expect(missing.exitCode).not.toBe(0);
-      expect(existsSync(join(homeMissing, ".local/bin/tinytop-agent"))).toBe(false);
+      expect(existsSync(join(homeMissing, ".local/bin/tinytop"))).toBe(false);
     } finally {
       await server.close();
     }
   });
 
-  test("guides Windows users to Scoop or tinytop.cmd when invoked under MINGW/MSYS", async () => {
+  test("guides Windows users to Scoop or GitHub Releases when invoked under MINGW/MSYS", async () => {
     const res = await runSh(["./install.sh"], {
       TINYTOP_OS: "MINGW64_NT-10.0",
       TINYTOP_ARCH: "x86_64",
     });
     expect(res.exitCode).not.toBe(0);
-    expect(res.stderr).toContain("tinytop.cmd");
+    expect(res.stderr).toContain("Scoop");
   });
 
   test("auto-selects a free port during install when 4274 is occupied by another process, and fails when explicit --port is busy", async () => {
@@ -174,8 +174,8 @@ exit 0
 `;
     const digest = sha256Hex(mockAgent);
     const server = await startFixtureServer((path) => {
-      if (path === "/tinytop-agent-linux-x86_64") return { body: mockAgent };
-      if (path === "/tinytop-agent-linux-x86_64.sha256") return { body: `${digest}  tinytop-agent-linux-x86_64\n` };
+      if (path === "/tinytop-linux-x86_64") return { body: mockAgent };
+      if (path === "/tinytop-linux-x86_64.sha256") return { body: `${digest}  tinytop-linux-x86_64\n` };
       return null;
     });
 

@@ -65,7 +65,7 @@ impl Drop for TempDatabase {
 }
 
 fn run_config_command(database_url: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args(args)
         .args(["--sqlite", database_url])
         .output()

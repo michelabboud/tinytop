@@ -19,9 +19,11 @@ use tinytop_store::{
 };
 
 mod alerts;
+mod help;
 mod llm_guide;
 mod mcp;
 mod otel;
+mod service;
 mod writer;
 
 const DEFAULT_HOST: &str = "127.0.0.1";
@@ -52,23 +54,94 @@ async fn main() {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
-    let command = args.first().map(String::as_str).unwrap_or("collect");
+    let raw_args = std::env::args().skip(1).collect::<Vec<_>>();
+    let (presentation, args) = help::Presentation::initialize_and_filter(&raw_args)?;
+
+    let default_url = format!("http://{DEFAULT_HOST}:{}", default_dashboard_port());
+    let default_db_path = default_sqlite_url()
+        .ok()
+        .and_then(|u| database_path_from_url(&u).ok());
+
+    let Some(command) = args.first().map(String::as_str) else {
+        print!(
+            "{}",
+            help::render_short(
+                presentation.stdout_colored(),
+                &default_url,
+                default_db_path.as_deref()
+            )
+        );
+        return Ok(());
+    };
+
+    let rest = args.get(1..).unwrap_or(&[]);
+    let wants_help = rest
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"));
+    let wants_json = rest
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--json");
+
+    if wants_help && !matches!(command, "help" | "--help" | "-h") {
+        if wants_json {
+            if let Some(doc) = help::render_subcommand_json(command) {
+                println!("{}", serde_json::to_string_pretty(&doc)?);
+                return Ok(());
+            }
+        } else if let Some(text) = help::render_subcommand(command, presentation.stdout_colored()) {
+            print!("{text}");
+            return Ok(());
+        }
+    }
 
     match command {
-        "collect" => collect(args.get(1..).unwrap_or(&[])).await,
-        "db" => db(args.get(1..).unwrap_or(&[])).await,
-        "config" => config(args.get(1..).unwrap_or(&[])).await,
-        "mcp" => run_mcp(args.get(1..).unwrap_or(&[])).await,
-        "port" => run_port(args.get(1..).unwrap_or(&[])).await,
-        "--llm-guide" | "llm-guide" => run_llm_guide(args.get(1..).unwrap_or(&[])).await,
-        "serve" => serve(args.get(1..).unwrap_or(&[]), ServeDefaults::dashboard()).await,
-        "serve-writer" => serve(args.get(1..).unwrap_or(&[]), ServeDefaults::writer()).await,
-        "help" | "--help" | "-h" => {
-            print_help();
+        "collect" => collect(rest).await,
+        "db" => db(rest).await,
+        "config" => config(rest).await,
+        "mcp" => run_mcp(rest).await,
+        "port" => run_port(rest).await,
+        "service" | "systemd" | "launchd" | "task" => run_service_cmd(rest).await,
+        "status" | "doctor" => run_status_cmd(rest).await,
+        "version" | "--version" | "-V" => {
+            if wants_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "name": "tinytop",
+                        "version": writer::product_version(),
+                        "os": std::env::consts::OS,
+                        "arch": std::env::consts::ARCH,
+                    }))?
+                );
+            } else {
+                println!("{}", writer::product_version());
+            }
             Ok(())
         }
-        unknown => Err(format!("unknown command: {unknown}").into()),
+        "--llm-guide" | "llm-guide" => run_llm_guide(rest).await,
+        "serve" | "start" => serve(rest, ServeDefaults::dashboard()).await,
+        "serve-writer" => serve(rest, ServeDefaults::writer()).await,
+        "help" | "--help" | "-h" => {
+            if wants_json {
+                println!("{}", serde_json::to_string_pretty(&help::render_json())?);
+            } else {
+                print!("{}", help::render_long(presentation.stdout_colored()));
+            }
+            Ok(())
+        }
+        _ => {
+            eprint!(
+                "{}",
+                help::render_unknown_command_stderr(
+                    presentation.stderr_colored(),
+                    &default_url,
+                    default_db_path.as_deref()
+                )
+            );
+            Err(OutputAlreadyReported.into())
+        }
     }
 }
 
@@ -1583,8 +1656,123 @@ async fn probe_tinytop_version(host: &str, port: u16) -> Option<String> {
     }
 }
 
+async fn run_service_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let action = args.first().map(String::as_str).unwrap_or("status");
+    let mut host = std::env::var("HOST")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_HOST.to_string());
+    let mut port = std::env::var("PORT")
+        .ok()
+        .and_then(|raw| parse_nonzero_port("PORT", &raw).ok())
+        .unwrap_or_else(default_dashboard_port);
+    let mut sqlite_url: Option<String> = None;
+    let mut start_now = false;
+    let mut no_ctl = false;
+
+    let mut index = if args.is_empty() { 0 } else { 1 };
+    while index < args.len() {
+        match args[index].as_str() {
+            "--now" => {
+                start_now = true;
+                index += 1;
+            }
+            "--no-start" | "--no-ctl" => {
+                no_ctl = true;
+                index += 1;
+            }
+            "--rust" => {
+                index += 1;
+            }
+            "--host" => {
+                host = require_value(args, index, "--host")?;
+                index += 2;
+            }
+            "--port" => {
+                let raw = require_value(args, index, "--port")?;
+                port = parse_nonzero_port("--port", &raw)?;
+                index += 2;
+            }
+            "--sqlite" => {
+                sqlite_url = Some(normalize_sqlite_url(&require_value(
+                    args, index, "--sqlite",
+                )?)?);
+                index += 2;
+            }
+            other => return Err(format!("unknown service option: {other}").into()),
+        }
+    }
+
+    let sqlite_url = match sqlite_url {
+        Some(url) => url,
+        None => default_sqlite_url()?,
+    };
+    let sqlite_path = database_path_from_url(&sqlite_url)?
+        .display()
+        .to_string();
+    let executable = std::env::current_exe()?.display().to_string();
+
+    service::run_service(
+        action,
+        &service::ServiceConfig {
+            executable,
+            host,
+            port,
+            sqlite_path,
+            start_now,
+            no_ctl,
+        },
+    )
+}
+
+async fn run_status_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut host = std::env::var("HOST")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_HOST.to_string());
+    let mut port = std::env::var("PORT")
+        .ok()
+        .and_then(|raw| parse_nonzero_port("PORT", &raw).ok())
+        .unwrap_or_else(default_dashboard_port);
+    let mut sqlite_url: Option<String> = None;
+    let mut json_output = false;
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--host" => {
+                host = require_value(args, index, "--host")?;
+                index += 2;
+            }
+            "--port" => {
+                let raw = require_value(args, index, "--port")?;
+                port = parse_nonzero_port("--port", &raw)?;
+                index += 2;
+            }
+            "--sqlite" => {
+                sqlite_url = Some(normalize_sqlite_url(&require_value(
+                    args, index, "--sqlite",
+                )?)?);
+                index += 2;
+            }
+            "--json" => {
+                json_output = true;
+                index += 1;
+            }
+            other => return Err(format!("unknown status option: {other}").into()),
+        }
+    }
+
+    let sqlite_url = match sqlite_url {
+        Some(url) => url,
+        None => default_sqlite_url().unwrap_or_else(|_| "unavailable".to_string()),
+    };
+    service::run_status(&host, port, &sqlite_url, json_output).await
+}
+
 async fn run_llm_guide(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut full = false;
+    let mut json_output = false;
     let mut host = std::env::var("HOST")
         .ok()
         .filter(|v| !v.trim().is_empty())
@@ -1603,6 +1791,10 @@ async fn run_llm_guide(args: &[String]) -> Result<(), Box<dyn std::error::Error>
         match args[index].as_str() {
             "--full" => {
                 full = true;
+                index += 1;
+            }
+            "--json" => {
+                json_output = true;
                 index += 1;
             }
             "--url" => {
@@ -1642,43 +1834,21 @@ async fn run_llm_guide(args: &[String]) -> Result<(), Box<dyn std::error::Error>
         sqlite_url,
     })
     .await;
-    print!("{guide}");
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "name": "tinytop",
+                "version": writer::product_version(),
+                "full": full,
+                "guide": guide,
+            }))?
+        );
+    } else {
+        print!("{guide}");
+    }
     Ok(())
-}
-
-fn print_help() {
-    println!(
-        r#"TinyTop Rust collector
-
-Usage:
-  tinytop-agent --llm-guide [--full] [--url <daemon-url>] [--sqlite <database-url>]
-  tinytop-agent collect [--json] [--sqlite <database-url>]
-  tinytop-agent mcp [--url <daemon-url>] [--sqlite <database-url>] [--standalone]
-  tinytop-agent port check [--host <host>] [--port <port>] [--pick-free] [--print-port] [--json]
-  tinytop-agent db stats [--json] [--sqlite <database-url>]
-  tinytop-agent db check|vacuum [--sqlite <database-url>]
-  tinytop-agent db backup <output-file> [--sqlite <database-url>] [--json]
-  tinytop-agent db pre-image status [--sqlite <database-url>]
-  tinytop-agent db pre-image remove [--yes] [--sqlite <database-url>]
-  tinytop-agent db archive status [--sqlite <database-url>]
-  tinytop-agent db archive export-now [--sqlite <database-url>]
-  tinytop-agent config export [--out <file>] [--sqlite <database-url>]
-  tinytop-agent config import <file> [--dry-run] [--sqlite <database-url>]
-  tinytop-agent serve [--host <host>] [--port <port>] [--auto-port] [--sqlite <database-url>] [--poll-ms <ms>] [--public-dir <path>] [--allow-remote]
-  tinytop-agent serve-writer [--host <host>] [--port <port>] [--auto-port] [--sqlite <database-url>] [--poll-ms <ms>] [--allow-remote]
-  tinytop-agent help
-
-Examples:
-  tinytop-agent --llm-guide
-  tinytop-agent --llm-guide --full
-  tinytop-agent collect --json
-  tinytop-agent mcp
-  tinytop-agent port check --port 4274 --pick-free --json
-  tinytop-agent db stats
-  tinytop-agent serve --host 127.0.0.1 --port 4274 --auto-port
-  tinytop-agent serve-writer --host 127.0.0.1 --port 4276
-"#
-    );
 }
 
 #[cfg(test)]

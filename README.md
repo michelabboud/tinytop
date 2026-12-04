@@ -26,11 +26,11 @@ TinyTop ships prebuilt, SHA-256 verified Rust binaries for every major desktop p
 
 | Platform | Default Dashboard URL | Background Service | Release Binary |
 | --- | --- | --- | --- |
-| **Linux & WSL2** (`x86_64`) | `http://127.0.0.1:4274` | `systemd --user` | `tinytop-agent-linux-x86_64` |
-| **macOS** (`Apple Silicon` & `Intel`) | `http://127.0.0.1:4274` | `launchd` LaunchAgent / Homebrew | `tinytop-agent-macos-aarch64` · `tinytop-agent-macos-x86_64` |
-| **Windows** (`x86_64`) | `http://127.0.0.1:4275` | Per-user Scheduled Task (no admin) / Scoop | `tinytop-agent-windows-x86_64.exe` |
+| **Linux & WSL2** (`x86_64`) | `http://127.0.0.1:4274` | `tinytop service install --now` (`systemd --user`) | `tinytop-linux-x86_64` |
+| **macOS** (`Apple Silicon` & `Intel`) | `http://127.0.0.1:4274` | `tinytop service install --now` (`launchd`) / Homebrew | `tinytop-macos-aarch64` · `tinytop-macos-x86_64` |
+| **Windows** (`x86_64`) | `http://127.0.0.1:4275` | `tinytop service install --now` (per-user Scheduled Task) / Scoop | `tinytop-windows-x86_64.exe` |
 
-> **Port already in use?** `install.sh` checks whether port `4274` is already occupied: if an existing TinyTop daemon is there it upgrades in place, and if another app owns `4274` it automatically selects the next free port (`4277+`) and prints the exact URL. You can also start the daemon with `tinytop-agent serve --auto-port` or inspect conflicts with `tinytop-agent port check --pick-free`.
+> **Port already in use?** `install.sh` checks whether port `4274` is already occupied: if an existing TinyTop daemon is there it upgrades in place, and if another app owns `4274` it automatically selects the next free port (`4277+`) and prints the exact URL. You can also start the daemon with `tinytop serve --auto-port` or inspect conflicts with `tinytop port check --pick-free`.
 
 > **Using Windows + WSL2 together?** Native Windows defaults to port `4275` and WSL/Linux defaults to `4274`, so you can run both side by side without port collisions.
 
@@ -52,81 +52,34 @@ Then open **http://127.0.0.1:4274** in your browser.
 
 *(Pin a specific release with `sh -s -- --version v0.27.0` or inspect the script directly at [install.sh](install.sh).)*
 
-### Linux & WSL2 (From Repository)
-
-```bash
-git clone https://github.com/michelabboud/tinytop.git
-cd tinytop
-./tinytop rust install-binary          # downloads & verifies SHA-256 checksum
-./tinytop systemd install --rust       # installs user-level systemd service
-./tinytop systemd start
-```
-
-Open **http://127.0.0.1:4274** in your browser. *(Prefer foreground mode? Run `./tinytop start`.)*
-
-### macOS (Apple Silicon & Intel — Homebrew or Repo)
-
-**Homebrew:**
+### macOS — Homebrew
 
 ```bash
 brew install --formula ./packaging/homebrew/tinytop.rb
 brew services start tinytop
 ```
 
-**Or from the repository (`launchd` LaunchAgent):**
-
-```bash
-git clone https://github.com/michelabboud/tinytop.git
-cd tinytop
-./tinytop rust install-binary          # downloads & verifies SHA-256 checksum
-./tinytop launchd install --now        # starts now & runs automatically at login
-```
-
-Open **http://127.0.0.1:4274**. *(If macOS Gatekeeper flags an unsigned binary, `install.sh` clears quarantine automatically; for manual installs, run `xattr -d com.apple.quarantine ~/.local/bin/tinytop-agent`.)*
-
-See [docs/guides/MACOS.md](docs/guides/MACOS.md) for all `launchd` commands and log paths.
+Open **http://127.0.0.1:4274**. *(If macOS Gatekeeper flags an unsigned binary downloaded manually, `install.sh` clears quarantine automatically; otherwise run `xattr -d com.apple.quarantine ~/.local/bin/tinytop`.)*
 
 ### Windows (`x86_64`)
 
-**Option 1 — Native Windows command center (no Administrator elevation required):**
+**Option 1 — Scoop (recommended):**
 
 ```powershell
-git clone https://github.com/michelabboud/tinytop.git
-cd tinytop
-.\tinytop.cmd rust install-binary      # downloads & verifies SHA-256 checksum
-.\tinytop.cmd start                    # runs in the background right away
+scoop install .\packaging\scoop\tinytop.json
+tinytop service install --now          # zero-admin per-user startup task (port 4275)
 ```
 
 Open **http://127.0.0.1:4275** in your browser.
 
-To have TinyTop start automatically when you sign in (registers a per-user Windows Scheduled Task — **no Admin prompt needed**):
+**Option 2 — Direct binary download:**
+
+Download `tinytop-windows-x86_64.exe` and its `.sha256` from [GitHub Releases](https://github.com/michelabboud/tinytop/releases/latest), rename to `tinytop.exe`, and run:
 
 ```powershell
-.\tinytop.cmd service install
-.\tinytop.cmd service start
-```
-
-**Option 2 — Scoop:**
-
-```powershell
-scoop install .\packaging\scoop\tinytop.json
-tinytop-agent serve --host 127.0.0.1 --port 4275
-```
-
-*(Using `.\tinytop.cmd` works even when PowerShell script execution is restricted. See [docs/guides/WINDOWS.md](docs/guides/WINDOWS.md) for details.)*
-
-### Standalone Binary (No `git clone` Needed)
-
-Want just the single executable without cloning the repo? Download the binary and its `.sha256` file for your OS from [GitHub Releases](https://github.com/michelabboud/tinytop/releases/latest), verify the checksum, and run:
-
-```bash
-# Linux / macOS
-tinytop-agent serve --host 127.0.0.1 --port 4274
-```
-
-```powershell
-# Windows
-.\tinytop-agent.exe serve --host 127.0.0.1 --port 4275
+.\tinytop.exe serve                    # foreground on http://127.0.0.1:4275
+# or install as a zero-admin per-user login task:
+.\tinytop.exe service install --now
 ```
 
 <details>
@@ -135,18 +88,22 @@ tinytop-agent serve --host 127.0.0.1 --port 4274
 Requires **Rust 1.95.0+** and a C compiler (`build-essential` on Debian/Ubuntu, Xcode Command Line Tools on macOS, or Visual Studio C++ Build Tools on Windows):
 
 ```bash
-# Linux / WSL / macOS
-./tinytop rust build
-./tinytop start
+# Linux / WSL
+cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent
+./agent/target/release/tinytop serve
+
+# macOS
+cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent --no-default-features --features macos-collector
+./agent/target/release/tinytop serve
 ```
 
 ```powershell
 # Windows
-.\tinytop.cmd rust build
-.\tinytop.cmd start
+cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent --no-default-features --features windows-collector
+.\agent\target\release\tinytop.exe serve
 ```
 
-See [INSTALL.md](INSTALL.md) for full build prerequisites. *(The archived legacy Bun runtime is preserved on the [`legacy/bun`](https://github.com/michelabboud/tinytop/tree/legacy/bun) branch; `main` is pure Rust.)*
+See [INSTALL.md](INSTALL.md) for full build prerequisites. *(The archived legacy Bun runtime and Bash/PowerShell wrappers are preserved on the [`legacy/bun`](https://github.com/michelabboud/tinytop/tree/legacy/bun) branch; `main` is pure Rust.)*
 
 </details>
 
@@ -178,8 +135,8 @@ See [INSTALL.md](INSTALL.md) for full build prerequisites. *(The archived legacy
 TinyTop ships a built-in, read-only **Model Context Protocol (MCP)** server implementing the **stateless `2026-07-28` specification** (with backwards compatibility for `2025-11-25` / `2025-06-18` / `2025-03-26`) so AI assistants (Claude Code, Codex, Cursor, Antigravity, etc.) can inspect your live workstation metrics and SQLite history:
 
 - **Streamable HTTP (zero setup when TinyTop is running):** `http://127.0.0.1:4274/mcp` (Windows: `4275`)
-- **Stdio CLI:** `tinytop-agent mcp` (automatically proxies to your running daemon, or runs standalone with a local collector)
-- **Built-in agent briefing:** `tinytop-agent --llm-guide` (or `--full`) prints concise rules + live daemon/host state for any AI harness
+- **Stdio CLI:** `tinytop mcp` (automatically proxies to your running daemon, or runs standalone with a local collector)
+- **Built-in agent briefing:** `tinytop --llm-guide` (or `--full`) prints concise rules + live daemon/host state for any AI harness
 
 ```json
 {
@@ -251,16 +208,21 @@ Trimmed real response from `curl http://127.0.0.1:4274/api/snapshot`:
 
 ## Everyday Commands
 
-| Action | Linux & WSL | macOS | Windows |
-| --- | --- | --- | --- |
-| Check health & version | `./tinytop status` | `./tinytop status` | `.\tinytop.cmd status` |
-| Run diagnostics | `./tinytop doctor` | `./tinytop doctor` | `.\tinytop.cmd doctor` |
-| View live logs | `./tinytop logs` | `./tinytop launchd logs` | `.\tinytop.cmd logs` |
-| Install background service | `./tinytop systemd install --rust` | `./tinytop launchd install --now` | `.\tinytop.cmd service install` |
-| Start / stop service | `./tinytop systemd start \| stop` | `./tinytop launchd start \| stop` | `.\tinytop.cmd service start \| stop` |
-| Inspect SQLite stats | `./tinytop db stats` | `tinytop-agent db stats --json` | `tinytop-agent.exe db stats --json` |
-| Online WAL-safe backup | `./tinytop db backup` | `tinytop-agent db backup out.sqlite` | `tinytop-agent.exe db backup out.sqlite` |
-| Export / import settings | `tinytop-agent config export` | `tinytop-agent config export` | `tinytop-agent.exe config export` |
+One identical CLI across Linux, WSL, macOS, and Windows:
+
+| Action | Command |
+| --- | --- |
+| Start foreground daemon | `tinytop serve` (`--auto-port` if busy) |
+| Install & start login service | `tinytop service install --now` (`systemd` / `launchd` / Scheduled Task) |
+| Service control & logs | `tinytop service start \| stop \| restart \| status \| logs \| uninstall` |
+| Check health & version | `tinytop status` · `tinytop --version` |
+| Built-in AI agent briefing | `tinytop --llm-guide` (`--full` for complete manual) |
+| Run MCP stdio server | `tinytop mcp` |
+| One-shot JSON telemetry | `tinytop collect --json` |
+| Check port availability | `tinytop port check --pick-free --json` |
+| Inspect SQLite stats | `tinytop db stats --json` |
+| Online WAL-safe backup | `tinytop db backup backup.sqlite` |
+| Export / import settings | `tinytop config export` · `tinytop config import file.json --dry-run` |
 
 ---
 

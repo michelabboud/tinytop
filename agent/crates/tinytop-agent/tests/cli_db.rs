@@ -52,7 +52,7 @@ impl TempDatabase {
     }
 
     fn run_with_env(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tinytop"));
         command.args(args).args(["--sqlite", &self.database_url]);
         for (key, value) in env {
             command.env(key, value);
@@ -75,7 +75,7 @@ impl TempDatabase {
 }
 
 fn run_database_command(database_url: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args(args)
         .args(["--sqlite", database_url])
         .output()
@@ -859,7 +859,7 @@ fn explicit_sqlite_url_never_touches_the_default_state_directory() {
     let home = fixture.dir.join("home");
     assert!(!home.exists());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let output = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args(["db", "stats", "--sqlite", &fixture.database_url])
         .env("HOME", &home)
         .env("USERPROFILE", &home)
@@ -879,7 +879,7 @@ fn pre_image_status_without_sqlite_does_not_create_default_directories() {
     let home = fixture.dir.join("home");
     assert!(!home.exists());
 
-    let output = Command::new(env!("CARGO_BIN_EXE_tinytop-agent"))
+    let output = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args(["db", "pre-image", "status"])
         .env("HOME", &home)
         .env("USERPROFILE", &home)

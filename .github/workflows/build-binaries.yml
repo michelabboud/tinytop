@@ -44,10 +44,10 @@ jobs:
             exit 1
           fi
 
-          linux='{"platform":"linux","runner":"ubuntu-24.04","asset_name":"tinytop-agent-linux-x86_64","binary_path":"agent/target/release/tinytop-agent","features":"linux-collector"}'
-          windows='{"platform":"windows","runner":"windows-2025","asset_name":"tinytop-agent-windows-x86_64.exe","binary_path":"agent/target/release/tinytop-agent.exe","features":"windows-collector"}'
-          macos_x86='{"platform":"macos-x86_64","runner":"macos-15-intel","asset_name":"tinytop-agent-macos-x86_64","binary_path":"agent/target/release/tinytop-agent","features":"macos-collector"}'
-          macos_arm='{"platform":"macos-aarch64","runner":"macos-15","asset_name":"tinytop-agent-macos-aarch64","binary_path":"agent/target/release/tinytop-agent","features":"macos-collector"}'
+          linux='{"platform":"linux","runner":"ubuntu-24.04","asset_name":"tinytop-linux-x86_64","binary_path":"agent/target/release/tinytop","features":"linux-collector"}'
+          windows='{"platform":"windows","runner":"windows-2025","asset_name":"tinytop-windows-x86_64.exe","binary_path":"agent/target/release/tinytop.exe","features":"windows-collector"}'
+          macos_x86='{"platform":"macos-x86_64","runner":"macos-15-intel","asset_name":"tinytop-macos-x86_64","binary_path":"agent/target/release/tinytop","features":"macos-collector"}'
+          macos_arm='{"platform":"macos-aarch64","runner":"macos-15","asset_name":"tinytop-macos-aarch64","binary_path":"agent/target/release/tinytop","features":"macos-collector"}'
 
           case "${{ inputs.platform }}" in
             all)
@@ -93,17 +93,22 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Build TinyTop agent
+      - name: Build TinyTop binary
         run: cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent --no-default-features --features ${{ matrix.features }}
 
       - name: Run native collector unit tests
         run: cargo test --manifest-path agent/Cargo.toml -p tinytop-collectors --no-default-features --features ${{ matrix.features }} --lib
 
-      - name: Smoke binary help
+      - name: Smoke binary help and version
         shell: bash
-        run: '"${{ matrix.binary_path }}" --help >/dev/null'
+        run: |
+          set -euo pipefail
+          "${{ matrix.binary_path }}" --help >/dev/null
+          ver="$("${{ matrix.binary_path }}" --version | tr -d '\r\n')"
+          expected="$(tr -d '\r\n' < VERSION)"
+          test "$ver" = "$expected"
 
-      - name: Runtime QA (collect, serve HTTP, schema v8, db backup, shutdown)
+      - name: Runtime QA (collect, serve HTTP, MCP 2026-07-28, --llm-guide, port check, schema v8, db backup)
         shell: bash
         run: |
           set -euo pipefail
@@ -114,103 +119,44 @@ jobs:
           fi
           "$PY" scripts/ci-runtime-qa.py "${{ matrix.binary_path }}"
 
-      - name: Windows setup and lifecycle QA (tinytop.cmd, tinytop.ps1, SHA-256, Scheduled Task)
+      - name: Windows native service and lifecycle QA (Scheduled Task, status, --llm-guide)
         if: ${{ matrix.platform == 'windows' }}
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP "TinyTopQA"
-          $serveDir = Join-Path $env:RUNNER_TEMP "TinyTopServe"
-          New-Item -ItemType Directory -Force -Path $serveDir | Out-Null
-
-          # Verify Windows install-binary SHA-256 verification path (PowerShell 5.1 via tinytop.cmd)
-          $servedBin = Join-Path $serveDir "tinytop-agent-windows-x86_64.exe"
-          Copy-Item -LiteralPath "${{ matrix.binary_path }}" -Destination $servedBin -Force
-          $hash = (Get-FileHash -LiteralPath $servedBin -Algorithm SHA256).Hash.ToLowerInvariant()
-          Set-Content -LiteralPath "$servedBin.sha256" -Value "$hash  tinytop-agent-windows-x86_64.exe" -Encoding ascii
-
-          $pyCmd = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
-          $httpProc = Start-Process -FilePath $pyCmd -ArgumentList @("-m", "http.server", "18474", "--bind", "127.0.0.1", "--directory", $serveDir) -PassThru -WindowStyle Hidden
+          $bin = (Resolve-Path "${{ matrix.binary_path }}").Path
+          & $bin status
+          & $bin service render
+          & $bin service install
+          if ($LASTEXITCODE -ne 0) { throw "tinytop service install failed ($LASTEXITCODE)" }
           try {
-            Start-Sleep -Seconds 1
-            .\tinytop.cmd rust install-binary "http://127.0.0.1:18474/tinytop-agent-windows-x86_64.exe"
-            if ($LASTEXITCODE -ne 0) { throw "tinytop.cmd rust install-binary failed with exit code $LASTEXITCODE" }
-            if (-not (Test-Path (Join-Path $env:LOCALAPPDATA "TinyTop\bin\tinytop-agent.exe"))) {
-              throw "Installed tinytop-agent.exe missing after SHA-256 verified install"
-            }
-
-            # Verify tampered checksum is rejected
-            Set-Content -LiteralPath "$servedBin.sha256" -Value ("0" * 64 + "  tinytop-agent-windows-x86_64.exe") -Encoding ascii
-            $badFailed = $false
-            try {
-              .\tinytop.cmd rust install-binary "http://127.0.0.1:18474/tinytop-agent-windows-x86_64.exe"
-              if ($LASTEXITCODE -ne 0) { $badFailed = $true }
-            } catch {
-              $badFailed = $true
-            }
-            if (-not $badFailed) { throw "Tampered SHA-256 checksum was not rejected!" }
+            $st = (& $bin service status | Out-String)
+            if ($st -notmatch "TinyTop") { throw "Scheduled Task TinyTop missing in status: $st" }
           } finally {
-            Stop-Process -Id $httpProc.Id -Force -ErrorAction SilentlyContinue
+            & $bin service uninstall
+            if ($LASTEXITCODE -ne 0) { throw "tinytop service uninstall failed ($LASTEXITCODE)" }
           }
+          $after = (& $bin service status | Out-String)
+          if ($after -notmatch "not installed") { throw "Scheduled Task still present after uninstall: $after" }
 
-          $ver = (& .\tinytop.cmd version | Out-String).Trim()
-          $expectedVer = (Get-Content -LiteralPath VERSION -Raw).Trim()
-          if ($ver -ne $expectedVer) { throw "tinytop.cmd version mismatch: got '$ver', expected '$expectedVer'" }
-          .\tinytop.cmd help | Out-Null
-          .\tinytop.cmd doctor
-
-          .\tinytop.cmd start
-          try {
-            $ready = $false
-            for ($i = 0; $i -lt 30; $i++) {
-              try {
-                $resp = Invoke-RestMethod -Uri "http://127.0.0.1:4275/api/version" -TimeoutSec 2
-                if ($resp.version -eq $expectedVer -and $resp.daemon.os -eq "windows") {
-                  $ready = $true
-                  break
-                }
-              } catch {}
-              Start-Sleep -Milliseconds 500
-            }
-            if (-not $ready) { throw "tinytop.cmd start did not answer on http://127.0.0.1:4275/api/version" }
-            .\tinytop.cmd status
-          } finally {
-            .\tinytop.cmd stop
-          }
-
-          .\tinytop.cmd service install
-          if ($LASTEXITCODE -ne 0) { throw "tinytop.cmd service install failed with exit code $LASTEXITCODE" }
-          try {
-            $statusOut = (.\tinytop.cmd service status | Out-String)
-            if ($LASTEXITCODE -ne 0) { throw "tinytop.cmd service status failed with exit code $LASTEXITCODE" }
-            if ($statusOut -notmatch "TinyTop") { throw "Scheduled Task TinyTop not reported in status: $statusOut" }
-          } finally {
-            .\tinytop.cmd service uninstall
-            if ($LASTEXITCODE -ne 0) { throw "tinytop.cmd service uninstall failed with exit code $LASTEXITCODE" }
-          }
-          $afterOut = (.\tinytop.cmd service status | Out-String)
-          if ($LASTEXITCODE -ne 0) { throw "tinytop.cmd service status (post-uninstall) failed with exit code $LASTEXITCODE" }
-          if ($afterOut -notmatch "not installed") { throw "Scheduled Task still present after uninstall: $afterOut" }
-
-      - name: macOS setup and launchd QA (plutil lint, install/uninstall, SHA-256 install)
+      - name: macOS native service and install.sh QA (plutil lint, launchd, SHA-256 install)
         if: ${{ startsWith(matrix.platform, 'macos') }}
         shell: bash
         run: |
           set -euo pipefail
           QA_HOME="$(mktemp -d)"
           trap 'rm -rf "$QA_HOME"' EXIT
-          ./tinytop --plain version
-          HOME="$QA_HOME" ./tinytop --plain doctor
+          HOME="$QA_HOME" "${{ matrix.binary_path }}" status
           HOME="$QA_HOME" TINYTOP_LAUNCHD_DIR="$QA_HOME/LaunchAgents" TINYTOP_LOG_DIR="$QA_HOME/Logs" \
-            ./tinytop --plain launchd render | plutil -lint -
+            "${{ matrix.binary_path }}" service render | plutil -lint -
           HOME="$QA_HOME" TINYTOP_LAUNCHD_DIR="$QA_HOME/LaunchAgents" TINYTOP_LOG_DIR="$QA_HOME/Logs" \
-            ./tinytop --plain launchd install
+            "${{ matrix.binary_path }}" service install --no-start
           test -f "$QA_HOME/LaunchAgents/io.tinytop.agent.plist"
-          HOME="$QA_HOME" TINYTOP_LAUNCHD_DIR="$QA_HOME/LaunchAgents" ./tinytop --plain launchd status | grep -q "(installed)"
-          HOME="$QA_HOME" TINYTOP_LAUNCHD_DIR="$QA_HOME/LaunchAgents" ./tinytop --plain launchd uninstall
-          HOME="$QA_HOME" TINYTOP_LAUNCHD_DIR="$QA_HOME/LaunchAgents" ./tinytop --plain launchd status | grep -q "(not installed)"
+          HOME="$QA_HOME" TINYTOP_LAUNCHD_DIR="$QA_HOME/LaunchAgents" "${{ matrix.binary_path }}" service status --no-ctl | grep -q "(installed)"
+          HOME="$QA_HOME" TINYTOP_LAUNCHD_DIR="$QA_HOME/LaunchAgents" "${{ matrix.binary_path }}" service uninstall --no-ctl
+          HOME="$QA_HOME" TINYTOP_LAUNCHD_DIR="$QA_HOME/LaunchAgents" "${{ matrix.binary_path }}" service status --no-ctl | grep -q "(not installed)"
 
-          # Verify macOS install-binary AND standalone POSIX install.sh SHA-256 paths (`shasum -a 256`)
+          # Verify standalone POSIX install.sh SHA-256 verification path (`shasum -a 256`)
           mkdir -p "$QA_HOME/serve"
           cp "${{ matrix.binary_path }}" "$QA_HOME/serve/${{ matrix.asset_name }}"
           (cd "$QA_HOME/serve" && shasum -a 256 "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256")
@@ -218,23 +164,24 @@ jobs:
           HTTP_PID=$!
           trap 'kill $HTTP_PID 2>/dev/null || true; rm -rf "$QA_HOME"' EXIT
           sleep 1
-          HOME="$QA_HOME" ./tinytop --plain rust install-binary "http://127.0.0.1:18474/${{ matrix.asset_name }}"
-          test -x "$QA_HOME/.local/bin/tinytop-agent"
           HOME="$QA_HOME/sh-home" TINYTOP_DOWNLOAD_BASE_URL="http://127.0.0.1:18474" \
             sh ./install.sh --service --no-start
-          test -x "$QA_HOME/sh-home/.local/bin/tinytop-agent"
+          test -x "$QA_HOME/sh-home/.local/bin/tinytop"
           plutil -lint "$QA_HOME/sh-home/Library/LaunchAgents/io.tinytop.agent.plist"
 
-      - name: Linux setup and systemd QA (systemd render/install, SHA-256 install)
+      - name: Linux native service and install.sh QA (systemd render/install, SHA-256 install)
         if: ${{ matrix.platform == 'linux' }}
         shell: bash
         run: |
           set -euo pipefail
           QA_HOME="$(mktemp -d)"
           trap 'rm -rf "$QA_HOME"' EXIT
-          ./tinytop --plain version
-          HOME="$QA_HOME" ./tinytop --plain doctor
-          HOME="$QA_HOME" TINYTOP_SYSTEMD_UNIT_DIR="$QA_HOME/units" ./tinytop --plain systemd render --rust | grep -q "TINYTOP_HISTORY_DB"
+          HOME="$QA_HOME" "${{ matrix.binary_path }}" status
+          HOME="$QA_HOME" TINYTOP_SYSTEMD_UNIT_DIR="$QA_HOME/units" "${{ matrix.binary_path }}" service render | grep -q "TINYTOP_HISTORY_DB"
+          HOME="$QA_HOME" TINYTOP_SYSTEMD_UNIT_DIR="$QA_HOME/units" "${{ matrix.binary_path }}" service install --no-start
+          test -f "$QA_HOME/units/tinytop.service"
+          HOME="$QA_HOME" TINYTOP_SYSTEMD_UNIT_DIR="$QA_HOME/units" "${{ matrix.binary_path }}" service uninstall --no-ctl
+
           mkdir -p "$QA_HOME/serve"
           cp "${{ matrix.binary_path }}" "$QA_HOME/serve/${{ matrix.asset_name }}"
           (cd "$QA_HOME/serve" && sha256sum "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256")
@@ -242,11 +189,9 @@ jobs:
           HTTP_PID=$!
           trap 'kill $HTTP_PID 2>/dev/null || true; rm -rf "$QA_HOME"' EXIT
           sleep 1
-          HOME="$QA_HOME" ./tinytop --plain rust install-binary "http://127.0.0.1:18474/${{ matrix.asset_name }}"
-          test -x "$QA_HOME/.local/bin/tinytop-agent"
           HOME="$QA_HOME/sh-home" TINYTOP_DOWNLOAD_BASE_URL="http://127.0.0.1:18474" \
             sh ./install.sh --service --no-start
-          test -x "$QA_HOME/sh-home/.local/bin/tinytop-agent"
+          test -x "$QA_HOME/sh-home/.local/bin/tinytop"
           grep -q "ExecStart=" "$QA_HOME/sh-home/.config/systemd/user/tinytop.service"
 
       - name: Package binary and checksum

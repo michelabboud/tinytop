@@ -33,7 +33,7 @@ const COMPACT_GUIDE: &str = r#"# tinytop for agents
    `POST http://127.0.0.1:4274/mcp` (Windows: `4275`) — no `initialize` handshake or session ID required.
    Send headers `MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, and `Mcp-Name`, plus
    `params._meta["io.modelcontextprotocol/protocolVersion"] = "2026-07-28"`.
-   Or spawn stdio: `tinytop-agent mcp` (auto-proxies to live daemon; falls back to standalone collector offline).
+   Or spawn stdio: `tinytop mcp` (auto-proxies to live daemon; falls back to standalone collector offline).
 2. Or query the **local HTTP JSON API** directly (loopback only, read-only `GET`):
    - `GET /api/version` — daemon version, OS/arch, PID, bound port, capabilities, `sampler` lag
    - `GET /api/snapshot` — live CPU, RAM, swap, load, Disk/Net I/O, GPUs, PSI, thermals, filesystems, top processes
@@ -41,9 +41,9 @@ const COMPACT_GUIDE: &str = r#"# tinytop for agents
    - `GET /api/history/coverage` — DB tiers, disk-budget pressure, alerts & OTel status
    - `GET /api/history/markers?windowSeconds=86400` — restarts, settings changes, disk pressure, gaps
 3. If no daemon is running, use the **hermetic CLI** (creates no DB, modifies nothing):
-   - `tinytop-agent collect --json` — one-shot live telemetry snapshot
-   - `tinytop-agent db stats --json` — SQLite schema version (`userVersion`), tier row counts, disk pressure
-   - `tinytop-agent port check --port 4274 --pick-free --json` — check `available` | `tinytop` | `in_use`
+   - `tinytop collect --json` — one-shot live telemetry snapshot
+   - `tinytop db stats --json` — SQLite schema version (`userVersion`), tier row counts, disk pressure
+   - `tinytop port check --port 4274 --pick-free --json` — check `available` | `tinytop` | `in_use`
 
 ## Core rules for agents
 
@@ -51,13 +51,13 @@ const COMPACT_GUIDE: &str = r#"# tinytop for agents
 - **No secret leakage:** Never read or print webhook/OTel secret env vars (`TINYTOP_OTEL_HEADERS`, alert header secrets). Settings/exports store env-var names only.
 - **Loopback safety:** `serve` refuses non-loopback binds (`0.0.0.0`, LAN IPs) unless `--allow-remote` or `TINYTOP_ALLOW_REMOTE=1` is explicitly passed. `/mcp` rejects non-loopback browser `Origin` headers with `403`.
 - **Port collisions:** Default ports are `4274` (Linux/WSL/macOS) and `4275` (Windows). Use `port check --pick-free` or `serve --auto-port` (`4277..4324`) when occupied by another process; keep `4274` when `status == "tinytop"`.
-- **Backups:** Always use `tinytop-agent db backup <out.sqlite>` (online WAL-safe `VACUUM INTO`, never overwrites existing files).
+- **Backups:** Always use `tinytop db backup <out.sqlite>` (online WAL-safe `VACUUM INTO`, never overwrites existing files).
 - **MCP tools (all `readOnlyHint: true`, return `content` + `structuredContent`):**
   `get_system_snapshot`, `get_top_processes` (`sortBy`: `cpu|memory`, `grouped: true`), `get_filesystems`, `get_gpu_status`, `get_history_points`, `get_history_markers`, `get_health`.
 - **MCP resources:** `tinytop://snapshot`, `tinytop://health`, `tinytop://settings`.
 - **MCP prompts:** `diagnose_performance`, `check_disk_health`.
 
-`tinytop-agent --llm-guide --full` prints the complete manual and LIVE STATE."#;
+`tinytop --llm-guide --full` prints the complete manual and LIVE STATE."#;
 
 const FULL_MANUAL_EXTRA: &str = r#"
 
@@ -117,15 +117,18 @@ curl -fsS http://127.0.0.1:4274/mcp \
 
 ## CLI subcommands
 
-- `tinytop-agent collect [--json] [--sqlite <url>]`
-- `tinytop-agent serve [--host <h>] [--port <p>] [--auto-port] [--sqlite <url>] [--poll-ms <ms>] [--public-dir <dir>] [--allow-remote]`
-- `tinytop-agent mcp [--url <daemon-url>] [--sqlite <url>] [--standalone]`
-- `tinytop-agent port check [--host <h>] [--port <p>] [--pick-free] [--print-port] [--json]`
-- `tinytop-agent db stats|check|vacuum|backup <out> [--sqlite <url>] [--json]`
-- `tinytop-agent db pre-image status|remove --yes [--sqlite <url>]`
-- `tinytop-agent db archive status|export-now [--sqlite <url>]`
-- `tinytop-agent config export [--out <file>]` / `config import <file> [--dry-run]`
-- `tinytop-agent --llm-guide [--full]`
+- `tinytop serve [--host <h>] [--port <p>] [--auto-port] [--sqlite <url>] [--poll-ms <ms>] [--public-dir <dir>] [--allow-remote]`
+- `tinytop service render|install|uninstall|start|stop|restart|status|logs [--now] [--no-start]`
+- `tinytop status | doctor`
+- `tinytop mcp [--url <daemon-url>] [--sqlite <url>] [--standalone]`
+- `tinytop collect [--json] [--sqlite <url>]`
+- `tinytop port check [--host <h>] [--port <p>] [--pick-free] [--print-port] [--json]`
+- `tinytop db stats|check|vacuum|backup <out> [--sqlite <url>] [--json]`
+- `tinytop db pre-image status|remove --yes [--sqlite <url>]`
+- `tinytop db archive status|export-now [--sqlite <url>]`
+- `tinytop config export [--out <file>]` / `config import <file> [--dry-run]`
+- `tinytop --llm-guide [--full]`
+- `tinytop --version`
 
 ## Diagnostic playbooks
 
@@ -148,7 +151,7 @@ pub async fn render(options: &LlmGuideOptions) -> String {
         .unwrap_or(0);
 
     out.push_str(&format!(
-        "Binary: tinytop-agent v{version} ({}/{})\n",
+        "Binary: tinytop v{version} ({}/{})\n",
         std::env::consts::OS,
         std::env::consts::ARCH
     ));
@@ -237,7 +240,7 @@ pub async fn render(options: &LlmGuideOptions) -> String {
         }
     }
 
-    out.push_str("\nHealth check: tinytop-agent db stats --json | curl -fsS ");
+    out.push_str("\nHealth check: tinytop status | tinytop db stats --json | curl -fsS ");
     out.push_str(&options.daemon_url);
     out.push_str("/api/version\n");
     out.push_str("More depth: docs/guides/MCP.md, docs/guides/API.md, and skills/tinytop/SKILL.md in the source repository.\n");

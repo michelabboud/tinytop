@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) and other AI coding 
 
 ## What this is
 
-TinyTop is a standalone local workstation monitoring dashboard for **Linux, WSL2, macOS (Apple Silicon & Intel), and Windows (`x86_64`)**. It ships as a **single Rust daemon (`tinytop-agent`)** that serves an embedded browser dashboard, collects native host telemetry (CPU, RAM, swap, load, Disk/Network I/O, GPU, filesystems, processes, PSI pressure, opt-in thermals), stores multi-tier history in SQLite (schema v8), exposes HTTP JSON APIs and a stateless **MCP `2026-07-28`** server (`/mcp` + stdio `tinytop-agent mcp`) over loopback (`127.0.0.1:4274`, Windows `4275`), and optionally dispatches threshold webhooks or OTLP metrics.
+TinyTop is a standalone local workstation monitoring dashboard for **Linux, WSL2, macOS (Apple Silicon & Intel), and Windows (`x86_64`)**. It ships as a **single Rust binary (`tinytop`)** that serves an embedded browser dashboard, collects native host telemetry (CPU, RAM, swap, load, Disk/Network I/O, GPU, filesystems, processes, PSI pressure, opt-in thermals), stores multi-tier history in SQLite (schema v8), manages OS login services (`systemd` / `launchd` / Windows Scheduled Task), exposes HTTP JSON APIs and a stateless **MCP `2026-07-28`** server (`/mcp` + stdio `tinytop mcp`) over loopback (`127.0.0.1:4274`, Windows `4275`), and optionally dispatches threshold webhooks or OTLP metrics.
 
-`main` is **pure Rust** — the archived legacy Bun/TypeScript runtime lives on the `legacy/bun` git branch and is no longer maintained on `main`. Read `ARCHITECTURE.md` for topology, data flow, and API contracts.
+`main` is **pure Rust** with zero Bash or PowerShell wrappers — the archived legacy Bun/TypeScript runtime and shell wrappers live on the `legacy/bun` git branch. Read `ARCHITECTURE.md` for topology, data flow, and API contracts.
 
 ### Embedded dashboard assets
 
@@ -29,22 +29,21 @@ cargo run  --manifest-path agent/Cargo.toml -p tinytop-agent -- mcp
 node --test tests/*.test.ts
 
 # Cross-platform runtime QA smoke suite against a compiled binary
-python3 scripts/ci-runtime-qa.py agent/target/release/tinytop-agent
+python3 scripts/ci-runtime-qa.py agent/target/release/tinytop
 ```
 
-### Operator commands
+### Native CLI commands
 
 ```bash
-./tinytop help | doctor | status | logs
-./tinytop start | stop | restart
-./tinytop mcp
-./tinytop rust build | install-binary | collect | serve
-./tinytop systemd install --now | start | stop    # Linux / WSL
-./tinytop launchd install --now | start | stop    # macOS
-./tinytop db stats | backup | check
+tinytop serve [--auto-port]
+tinytop service render|install|uninstall|start|stop|restart|status|logs [--now]
+tinytop status | doctor
+tinytop --llm-guide [--full]
+tinytop mcp
+tinytop collect --json
+tinytop port check --pick-free --json
+tinytop db stats | backup | check
 ```
-
-Windows uses `.\tinytop.cmd` / `.\tinytop.ps1` (per-user Scheduled Task, port `4275`). Changes to `tinytop`, `tinytop.ps1`, or `install.sh` should be verified with `node --test tests/*.test.ts`.
 
 ## Crate / module map
 
@@ -62,4 +61,4 @@ Windows uses `.\tinytop.cmd` / `.\tinytop.ps1` (per-user Scheduled Task, port `4
 - **Dependencies are pinned to exact versions** in `agent/Cargo.toml` (`=x.y.z`). Vet new dependencies in `docs/reports/`.
 - **Architecture decisions are recorded as ADRs** in `docs/adr/`. Supersede, never edit, an existing ADR.
 - **Loopback-only by default**: `serve` refuses non-loopback binds unless `--allow-remote` or `TINYTOP_ALLOW_REMOTE=1` is explicitly passed; `/mcp` enforces loopback `Origin` checks.
-- **Version single source of truth**: `VERSION` must match all four `agent/crates/*/Cargo.toml`, `tinytop`, `tinytop.ps1`, `packaging/`, and the newest `CHANGELOG.md` entry (`tests/version-consistency.test.ts` enforces this).
+- **Version single source of truth**: `VERSION` must match all four `agent/crates/*/Cargo.toml`, `package.json`, `packaging/`, and the newest `CHANGELOG.md` entry (`tests/version-consistency.test.ts` enforces this).

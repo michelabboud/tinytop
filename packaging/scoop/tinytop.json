@@ -5,18 +5,18 @@
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/michelabboud/tinytop/releases/download/v0.27.0/tinytop-agent-windows-x86_64.exe#/tinytop-agent.exe",
+      "url": "https://github.com/michelabboud/tinytop/releases/download/v0.27.0/tinytop-windows-x86_64.exe#/tinytop.exe",
       "hash": "ce9c8c7f2bac36018afd5429e82452a611c57e176535b73c9fa669d0ba6e202c"
     }
   },
-  "bin": "tinytop-agent.exe",
+  "bin": "tinytop.exe",
   "checkver": {
     "github": "https://github.com/michelabboud/tinytop"
   },
   "autoupdate": {
     "architecture": {
       "64bit": {
-        "url": "https://github.com/michelabboud/tinytop/releases/download/v$version/tinytop-agent-windows-x86_64.exe#/tinytop-agent.exe",
+        "url": "https://github.com/michelabboud/tinytop/releases/download/v$version/tinytop-windows-x86_64.exe#/tinytop.exe",
         "hash": {
           "url": "$url.sha256"
         }
@@ -24,7 +24,7 @@
     }
   },
   "notes": [
-    "Run 'tinytop-agent serve --host 127.0.0.1 --port 4275' or use '.\\tinytop.cmd service install' from the repository to register a zero-admin per-user startup task.",
+    "Run 'tinytop serve' or 'tinytop service install --now' to register a zero-admin per-user startup task.",
     "Default Windows dashboard URL: http://127.0.0.1:4275 (avoids loopback collisions with WSL on 4274)."
   ]
 }

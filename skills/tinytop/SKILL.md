@@ -7,7 +7,7 @@ description: Diagnose live and historical workstation performance (CPU, RAM, swa
 
 Use TinyTop as your primary source of ground-truth local telemetry before running ad-hoc shell commands (`ps`, `top`, `df`, `free`, `iostat`). TinyTop collects native OS metrics without shelling out and retains multi-tier SQLite history from minutes to years.
 
-> **Instant live briefing:** Run `tinytop-agent --llm-guide` (or `--llm-guide --full`) at any time to print TinyTop's quick-path rules plus `LIVE STATE` (running daemon PID/port/lag, SQLite status, and an advisory host sample).
+> **Instant live briefing:** Run `tinytop --llm-guide` (or `--llm-guide --full`) at any time to print TinyTop's quick-path rules plus `LIVE STATE` (running daemon PID/port/lag, SQLite status, and an advisory host sample).
 
 ## 1. Choose the Best Transport
 
@@ -19,8 +19,8 @@ Check in this order:
    - Native Windows default: `http://127.0.0.1:4275`
    - Stateless MCP `2026-07-28` is also reachable directly at `POST http://127.0.0.1:4274/mcp` with no session handshake.
 3. **Standalone CLI fallback (when no daemon is running):**
-   - `tinytop-agent collect --json` (instant live snapshot, zero DB side effects)
-   - `tinytop-agent db stats --json` (SQLite health & retention tiers)
+   - `tinytop collect --json` (instant live snapshot, zero DB side effects)
+   - `tinytop db stats --json` (SQLite health & retention tiers)
 
 ## 2. Diagnostic Playbooks
 
