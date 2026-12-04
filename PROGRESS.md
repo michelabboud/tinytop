@@ -2,17 +2,20 @@
 
 ## Current Version
 
-- Version: `0.18.1`
+- Version: `0.18.2`
 - Date: 2026-12-04
 - Status: **TinyTop evolution plan** (`docs/plans/2026-12-04-tinytop-evolution-plan.md`, approved 2026-12-04)
-  **IN PROGRESS — Track 1, Phases 1A–1B (`0.18.0`–`0.18.1`) complete.**
+  **IN PROGRESS — Track 1, Phases 1A–1C (`0.18.0`–`0.18.2`) complete.**
+  **0.18.2** (Track 1C) fixed double-counted guest/guest_nice CPU in Rust and Bun (`B6`), fixed spaces in mount paths
+  and filesystem names (`B7`/`A-HIGH1`), sanitized newlines in process command lines (`B9`), and added a 3 s
+  non-leaking wall-clock timeout around slow `statvfs`/disk enumeration (`A-HIGH3`).
   **0.18.1** (Track 1B) added graceful `SIGTERM`/`SIGINT` shutdown draining all five background loops, flushing OTel,
   and closing/checkpointing SQLite WAL cleanly; added JSON 404/405 fallbacks and 256 KiB request body limits (JSON 413)
   in Rust and Bun; and added `/favicon.svg` to Bun's static allowlist (`B10`).
   **0.18.0** (Track 1A) added `XDG_DATA_HOME` DB path parity in Rust (`B1`), systemd unit environment propagation (`B2`),
   WAL-safe online `db backup` via SQLite `VACUUM INTO` + integrity verification (`F-H3`), and strict `PORT` /
   `HISTORY_WRITER_PORT` / `HISTORY_POLL_MS` validation (`B11`).
-  Next up: Track 1C (`0.18.2` — Linux collector accuracy: guest CPU double-count `B6`, space-in-mount `B7`, newline-in-cmd `B9`, `statvfs` timeout `A-HIGH3`).
+  Next up: Track 1D (`0.18.3` — store atomicity `B4`, writer-gate rollup promotion `B3`, complete `WouldDelete` dry-run counts `B5`, plus live Track 1 deploy).
 - Completed prior plan (`0.17.0`, 2026-12-04): **history store stall and 19 GB growth plan** (`docs/plans/2026-12-01-history-store-stall-plan.md`,
   approved 2026-12-01) **COMPLETE (T1–T5 done, deployed at `0.17.0`)**.
   **0.16.0** (T1, ADR 0038) excluded container-runtime mounts by default via opt-in `filesystems.includeContainerMounts`

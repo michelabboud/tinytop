@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.18.2 - 2026-12-04
+
+Track 1, Phase 1C of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): Linux collector accuracy and resilience fixes.
+
+- **Fix guest CPU double-counting (`B6`).** Per Linux `proc(5)`, `/proc/stat`'s `user` and `nice` counters already include `guest` and `guest_nice`. Stopped adding `guest` and `guest_nice` a second time into `CpuTimes.total` in both Rust (`tinytop-collectors/src/linux.rs`) and Bun (`src/parsers.ts`) while preserving `guest` and `guest_nice` on `CpuTimes`.
+- **Preserve spaces in mount paths and filesystem names (`B7`, `A-HIGH1`).** Switched internal `df_blocks_text` and `statvfs_inodes_text` framing in `linux.rs` to tab-separated columns (sanitizing `\t`/`\r`/`\n`), and updated `DfColumns` whitespace fallback parsing to anchor on the `(total, used, available, percent%)` numeric block so mounts like `/mnt/My Drive` and filesystems like `C:\Program Files` both parse intact.
+- **Sanitize newlines in process command lines (`B9`).** Replaced `\r` and `\n` in `process_command` (`linux.rs`) with spaces so multi-line process cmdlines cannot break tab-delimited `ps_text` rows or drop subsequent processes.
+- **Bounded wall-clock timeout around `statvfs` / disk enumeration (`A-HIGH3`).** Guarded slow filesystem enumeration (`sysinfo::Disks` + `statvfs`) in `LinuxCollector` with a `3 s` timeout (`DISK_ENUMERATION_TIMEOUT`), reusing cached filesystems (or empty fallback on tick 1), preventing duplicate probe thread leaks while a mount stays hung, harvesting the probe once it recovers, and emitting a rate-limited warning (at most once per 5 minutes).
+- **Tests.** Added Rust unit tests in `linux.rs` (`hardening_1c_tests`) covering non-zero guest CPU, mount/filesystem spaces, newline-bearing process commands, and hung disk probe timeout + no duplicate threads + recovery, plus a non-zero guest CPU test in `tests/parsers.test.ts`.
+
 ## 0.18.1 - 2026-12-04
 
 Track 1, Phase 1B of the evolution plan (`docs/plans/2026-12-04-tinytop-evolution-plan.md`): graceful `SIGTERM` / `SIGINT` shutdown with WAL checkpointing, consistent JSON 404/405/413 HTTP hardening across Rust and Bun, and `/favicon.svg` on Bun.

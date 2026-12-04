@@ -5,6 +5,10 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, RecvTimeoutError, TryRecvError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -103,7 +107,14 @@ pub struct DiskEntry {
     pub available_bytes: u64,
 }
 
-type DiskSource = Box<dyn FnMut() -> Vec<DiskEntry> + Send>;
+type DiskSource = Arc<Mutex<Box<dyn FnMut() -> Vec<DiskEntry> + Send>>>;
+
+/// Wall-clock timeout for slow filesystem enumeration (`sysinfo::Disks` + `statvfs`)
+/// so a hung NFS/9p/FUSE mount cannot stall `LinuxCollector::collect()` indefinitely.
+pub const DISK_ENUMERATION_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Minimum interval between repeated disk-timeout warnings from one collector.
+pub const DISK_TIMEOUT_WARNING_INTERVAL: Duration = Duration::from_secs(60 * 5);
 
 struct LinuxSlowCache {
     taken_at: Instant,
@@ -239,6 +250,9 @@ pub struct LinuxCollector {
     gpu_adapters: Vec<GpuAdapter>,
     gpu_detector: Option<GpuDetector>,
     disk_source: DiskSource,
+    disk_enumeration_timeout: Duration,
+    pending_slow_probe: Option<Receiver<CollectorResult<LinuxSlowSources>>>,
+    last_disk_timeout_warn: Option<Instant>,
     /// Set when a configuration change alters which mounts the sample keeps,
     /// so the next collection enumerates filesystems again instead of serving
     /// the cached list until the filesystem interval runs out (ADR 0031).
@@ -270,7 +284,10 @@ impl Default for LinuxCollector {
             gpu: detect_backend(),
             gpu_adapters: Vec::new(),
             gpu_detector: Some(Box::new(detect_backend)),
-            disk_source: Box::new(read_disk_entries),
+            disk_source: Arc::new(Mutex::new(Box::new(read_disk_entries))),
+            disk_enumeration_timeout: DISK_ENUMERATION_TIMEOUT,
+            pending_slow_probe: None,
+            last_disk_timeout_warn: None,
             slow_refresh_pending: false,
             thermal_sensors: Vec::new(),
             thermal_root: PathBuf::from(DEFAULT_THERMAL_ROOT),
@@ -298,7 +315,10 @@ impl LinuxCollector {
             gpu: None,
             gpu_adapters: Vec::new(),
             gpu_detector: None,
-            disk_source: Box::new(read_disk_entries),
+            disk_source: Arc::new(Mutex::new(Box::new(read_disk_entries))),
+            disk_enumeration_timeout: DISK_ENUMERATION_TIMEOUT,
+            pending_slow_probe: None,
+            last_disk_timeout_warn: None,
             slow_refresh_pending: false,
             thermal_sensors: Vec::new(),
             thermal_root: PathBuf::from(DEFAULT_THERMAL_ROOT),
@@ -333,7 +353,15 @@ impl LinuxCollector {
         mut self,
         source: impl FnMut() -> Vec<DiskEntry> + Send + 'static,
     ) -> Self {
-        self.disk_source = Box::new(source);
+        self.disk_source = Arc::new(Mutex::new(Box::new(source)));
+        self
+    }
+
+    /// Override the slow disk-enumeration timeout (intended for deterministic tests).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_disk_timeout(mut self, timeout: Duration) -> Self {
+        self.disk_enumeration_timeout = timeout;
         self
     }
 
@@ -373,17 +401,22 @@ impl LinuxCollector {
                 now.duration_since(cache.taken_at) >= self.config.filesystems_interval
             });
         if slow_due {
-            let sources = collect_slow_sources_from(
-                (self.disk_source)(),
-                self.config.include_container_mounts,
-            )?;
-            self.slow_refresh_pending = false;
-            self.slow_enumerations = self.slow_enumerations.saturating_add(1);
-            self.slow_cache = Some(LinuxSlowCache {
-                taken_at: now,
-                captured_at_ms: sources.captured_at_ms,
-                sources,
-            });
+            if let Some(sources) = self.refresh_slow_sources_bounded(now)? {
+                self.slow_refresh_pending = false;
+                self.slow_enumerations = self.slow_enumerations.saturating_add(1);
+                self.slow_cache = Some(LinuxSlowCache {
+                    taken_at: now,
+                    captured_at_ms: sources.captured_at_ms,
+                    sources,
+                });
+            } else if self.slow_cache.is_none() {
+                let fallback = empty_slow_sources()?;
+                self.slow_cache = Some(LinuxSlowCache {
+                    taken_at: now,
+                    captured_at_ms: fallback.captured_at_ms,
+                    sources: fallback,
+                });
+            }
             if let Some(gpu) = &mut self.gpu {
                 self.gpu_adapters = gpu.detect();
             } else if !first_slow_tick && let Some(detector) = &mut self.gpu_detector {
@@ -447,6 +480,83 @@ impl LinuxCollector {
         snapshot.sensors = sensors;
         Ok(snapshot)
     }
+
+    fn refresh_slow_sources_bounded(
+        &mut self,
+        now: Instant,
+    ) -> CollectorResult<Option<LinuxSlowSources>> {
+        if let Some(receiver) = self.pending_slow_probe.take() {
+            match receiver.try_recv() {
+                Ok(result) => return Ok(Some(result?)),
+                Err(TryRecvError::Empty) => {
+                    self.pending_slow_probe = Some(receiver);
+                    self.warn_disk_timeout(now);
+                    return Ok(None);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    // Prior worker ended unexpectedly; fall through to start a fresh probe.
+                }
+            }
+        }
+
+        let disk_source = Arc::clone(&self.disk_source);
+        let include_container_mounts = self.config.include_container_mounts;
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let disks = {
+                let mut guard = disk_source
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                (guard)()
+            };
+            let result = collect_slow_sources_from(disks, include_container_mounts);
+            let _ = tx.send(result);
+        });
+
+        match rx.recv_timeout(self.disk_enumeration_timeout) {
+            Ok(result) => Ok(Some(result?)),
+            Err(RecvTimeoutError::Timeout) => {
+                self.pending_slow_probe = Some(rx);
+                self.warn_disk_timeout(now);
+                Ok(None)
+            }
+            Err(RecvTimeoutError::Disconnected) => Err(CollectorError::parse(
+                "enumerate filesystems",
+                "filesystem probe thread exited without returning a result",
+            )),
+        }
+    }
+
+    fn warn_disk_timeout(&mut self, now: Instant) {
+        if self
+            .last_disk_timeout_warn
+            .is_some_and(|last| now.saturating_duration_since(last) < DISK_TIMEOUT_WARNING_INTERVAL)
+        {
+            return;
+        }
+        self.last_disk_timeout_warn = Some(now);
+        eprintln!(
+            "filesystem collector warning: disk/statvfs enumeration exceeded {} ms timeout; keeping cached filesystems and retrying without spawning duplicate probes (repeats at most once every {} minutes)",
+            self.disk_enumeration_timeout.as_millis(),
+            DISK_TIMEOUT_WARNING_INTERVAL.as_secs() / 60,
+        );
+    }
+}
+
+fn empty_slow_sources() -> CollectorResult<LinuxSlowSources> {
+    Ok(LinuxSlowSources {
+        captured_at_ms: now_unix_ms()?,
+        hostname: System::host_name().unwrap_or_else(|| "unknown".to_string()),
+        platform: "linux".to_string(),
+        arch: env::consts::ARCH.to_string(),
+        os_release_text: sysinfo_os_release_text(),
+        proc_version: System::kernel_version().unwrap_or_default(),
+        kernel_release: System::kernel_version().unwrap_or_else(|| env::consts::OS.to_string()),
+        wsl_distro_name: env::var("WSL_DISTRO_NAME").ok(),
+        wsl_interop: env::var("WSL_INTEROP").ok(),
+        df_blocks_text: String::new(),
+        df_inodes_text: String::new(),
+    })
 }
 
 impl Collector for LinuxCollector {
@@ -796,6 +906,8 @@ pub fn parse_proc_stat(text: &str) -> CollectorResult<CpuTimes> {
     let guest = values.next().transpose()?.unwrap_or(0);
     let guest_nice = values.next().transpose()?.unwrap_or(0);
     let idle_total = idle.saturating_add(iowait);
+    // Per Linux proc(5), `user` already includes `guest` and `nice` already
+    // includes `guest_nice`. Adding them again double-counts guest VM time.
     let total = user
         .saturating_add(nice)
         .saturating_add(system)
@@ -803,9 +915,7 @@ pub fn parse_proc_stat(text: &str) -> CollectorResult<CpuTimes> {
         .saturating_add(iowait)
         .saturating_add(irq)
         .saturating_add(softirq)
-        .saturating_add(steal)
-        .saturating_add(guest)
-        .saturating_add(guest_nice);
+        .saturating_add(steal);
 
     Ok(CpuTimes {
         user,
@@ -885,11 +995,9 @@ pub fn parse_df_blocks(text: &str) -> CollectorResult<Vec<FilesystemSnapshot>> {
     let mut filesystems = Vec::new();
 
     for line in text.lines().skip(1).filter(|line| !line.trim().is_empty()) {
-        let parts = line.split_whitespace().collect::<Vec<_>>();
-        if parts.len() < 7 {
+        let Some(columns) = DfColumns::parse_line(line)? else {
             continue;
-        }
-        let columns = DfColumns::from_right(&parts)?;
+        };
 
         filesystems.push(FilesystemSnapshot {
             filesystem: columns.filesystem,
@@ -978,11 +1086,9 @@ fn parse_inodes(text: &str) -> CollectorResult<HashMap<String, InodeSnapshot>> {
     let mut inodes = HashMap::new();
 
     for line in text.lines().skip(1).filter(|line| !line.trim().is_empty()) {
-        let parts = line.split_whitespace().collect::<Vec<_>>();
-        if parts.len() < 7 {
+        let Some(columns) = DfColumns::parse_line(line)? else {
             continue;
-        }
-        let columns = DfColumns::from_right(&parts)?;
+        };
         let Ok(inode_total) = parse_u64(columns.total, "inode total") else {
             continue;
         };
@@ -1017,12 +1123,56 @@ struct DfColumns<'a> {
 }
 
 impl<'a> DfColumns<'a> {
-    fn from_right(parts: &[&'a str]) -> CollectorResult<Self> {
+    fn parse_line(line: &'a str) -> CollectorResult<Option<Self>> {
+        if line.contains('\t') {
+            let parts = line.splitn(7, '\t').collect::<Vec<_>>();
+            if parts.len() < 7 {
+                return Ok(None);
+            }
+            return Ok(Some(Self {
+                filesystem: parts[0].to_string(),
+                fs_type: parts[1].to_string(),
+                total: parts[2],
+                used: parts[3],
+                available: parts[4],
+                percent: parts[5],
+                mount: parts[6].to_string(),
+            }));
+        }
+
+        let parts = line.split_whitespace().collect::<Vec<_>>();
+        if parts.len() < 7 {
+            return Ok(None);
+        }
+        Self::from_whitespace(&parts).map(Some)
+    }
+
+    fn from_whitespace(parts: &[&'a str]) -> CollectorResult<Self> {
         if parts.len() < 7 {
             return Err(CollectorError::parse(
                 "parse df",
                 "expected at least seven columns",
             ));
+        }
+
+        // Locate the `(total, used, available, percent)` numeric block so both
+        // filesystem names with spaces and mount points with spaces parse intact.
+        for total_idx in 2..=parts.len() - 5 {
+            if is_df_count(parts[total_idx])
+                && is_df_count(parts[total_idx + 1])
+                && is_df_count(parts[total_idx + 2])
+                && is_df_percent(parts[total_idx + 3])
+            {
+                return Ok(Self {
+                    filesystem: parts[..total_idx - 1].join(" "),
+                    fs_type: parts[total_idx - 1].to_string(),
+                    total: parts[total_idx],
+                    used: parts[total_idx + 1],
+                    available: parts[total_idx + 2],
+                    percent: parts[total_idx + 3],
+                    mount: parts[total_idx + 4..].join(" "),
+                });
+            }
         }
 
         let split = parts.len() - 6;
@@ -1036,6 +1186,17 @@ impl<'a> DfColumns<'a> {
             mount: parts[split + 5].to_string(),
         })
     }
+}
+
+fn is_df_count(value: &str) -> bool {
+    value == "-" || value.parse::<u64>().is_ok()
+}
+
+fn is_df_percent(value: &str) -> bool {
+    value == "-"
+        || value
+            .strip_suffix('%')
+            .is_some_and(|number| number.parse::<f64>().is_ok())
 }
 
 /// Parse the process lines a sample keeps. Two line formats are understood:
@@ -1223,21 +1384,22 @@ fn procfs_loadavg_text() -> CollectorResult<String> {
 }
 
 fn df_blocks_text(disks: &[DiskEntry]) -> String {
-    let mut lines = vec!["Filesystem Type 1-blocks Used Available Use% Mounted on".to_string()];
+    let mut lines =
+        vec!["Filesystem\tType\t1-blocks\tUsed\tAvailable\tUse%\tMounted on".to_string()];
     for disk in disks {
         let size = disk.total_bytes;
         let available = disk.available_bytes;
         let used = size.saturating_sub(available);
         let used_percent = percent(used, size);
         lines.push(format!(
-            "{} {} {} {} {} {}% {}",
-            disk.name,
-            disk.fs_type,
+            "{}\t{}\t{}\t{}\t{}\t{}%\t{}",
+            sanitize_tab_field(&disk.name),
+            sanitize_tab_field(&disk.fs_type),
             size,
             used,
             available,
             used_percent,
-            path_to_string(&disk.mount),
+            sanitize_tab_field(&path_to_string(&disk.mount)),
         ));
     }
     lines.join("\n")
@@ -1259,7 +1421,7 @@ fn df_blocks_text(disks: &[DiskEntry]) -> String {
 /// network filesystem) is simply omitted, leaving its inode fields null — the
 /// same result the previous `String::new()` placeholder produced.
 fn statvfs_inodes_text(disks: &[DiskEntry]) -> String {
-    let mut lines = vec!["Filesystem Type Inodes IUsed IFree IUse% Mounted on".to_string()];
+    let mut lines = vec!["Filesystem\tType\tInodes\tIUsed\tIFree\tIUse%\tMounted on".to_string()];
     for disk in disks {
         let mount = disk.mount.as_path();
         let Ok(stat) = rustix::fs::statvfs(mount) else {
@@ -1269,17 +1431,37 @@ fn statvfs_inodes_text(disks: &[DiskEntry]) -> String {
         let free = stat.f_ffree;
         let used = total.saturating_sub(free);
         lines.push(format!(
-            "{} {} {} {} {} {}% {}",
-            disk.name,
-            disk.fs_type,
+            "{}\t{}\t{}\t{}\t{}\t{}%\t{}",
+            sanitize_tab_field(&disk.name),
+            sanitize_tab_field(&disk.fs_type),
             total,
             used,
             free,
             percent(used, total),
-            path_to_string(mount),
+            sanitize_tab_field(&path_to_string(mount)),
         ));
     }
     lines.join("\n")
+}
+
+fn sanitize_tab_field(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| match ch {
+            '\t' | '\r' | '\n' => ' ',
+            other => other,
+        })
+        .collect()
+}
+
+fn sanitize_command_line(value: &str) -> String {
+    value
+        .chars()
+        .map(|ch| match ch {
+            '\r' | '\n' => ' ',
+            other => other,
+        })
+        .collect()
 }
 
 /// Columns of a tab-separated process line; see [`parse_processes`].
@@ -1450,15 +1632,16 @@ fn parse_vm_swap_value(value: &[u8]) -> Option<u64> {
 
 fn process_command(process: &sysinfo::Process) -> String {
     if !process.cmd().is_empty() {
-        return process
+        let joined = process
             .cmd()
             .iter()
             .map(|part| part.to_string_lossy())
             .collect::<Vec<_>>()
             .join(" ");
+        return sanitize_command_line(&joined);
     }
 
-    os_str_to_string(process.name())
+    sanitize_command_line(&os_str_to_string(process.name()))
 }
 
 fn process_started_at(process: &sysinfo::Process) -> Option<String> {
@@ -2000,5 +2183,133 @@ mod thermal_tests {
 
         let snapshot = collector.collect().expect("enabled thermal collection");
         assert_eq!(snapshot.sensors.len(), 5);
+    }
+}
+
+#[cfg(test)]
+mod hardening_1c_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn parse_proc_stat_does_not_double_count_guest_or_guest_nice() {
+        // B6: user already includes guest and nice already includes guest_nice.
+        // Here 50 ticks of active user/guest work + 50 ticks of idle => 50.0% CPU,
+        // NOT 100/(150) = 66.7%.
+        let prev = parse_proc_stat("cpu  100 10 0 890 0 0 0 0 40 5").expect("prev");
+        let curr = parse_proc_stat("cpu  150 10 0 940 0 0 0 0 90 5").expect("curr");
+        assert_eq!(prev.guest, 40);
+        assert_eq!(prev.guest_nice, 5);
+        assert_eq!(prev.total, 1_000);
+        assert_eq!(curr.total, 1_100);
+        assert_eq!(calculate_cpu_usage(&prev, &curr), 50.0);
+    }
+
+    #[test]
+    fn df_and_inode_parsers_preserve_spaces_in_filesystem_and_mount() {
+        // B7 / A-HIGH1: both tab-framed output from collect_slow_sources_from
+        // and whitespace-separated `df -P -T` output preserve spaces in mount paths.
+        let disks = vec![DiskEntry {
+            name: "C:\\Program Files".to_string(),
+            fs_type: "9p".to_string(),
+            mount: PathBuf::from("/mnt/My Drive"),
+            total_bytes: 1_000,
+            available_bytes: 400,
+        }];
+        let blocks = df_blocks_text(&disks);
+        let parsed = parse_df_blocks(&blocks).expect("tab-framed df parses");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].filesystem, "C:\\Program Files");
+        assert_eq!(parsed[0].fs_type, "9p");
+        assert_eq!(parsed[0].mount, "/mnt/My Drive");
+        assert_eq!(parsed[0].used_bytes, 600);
+
+        let whitespace_df = "Filesystem Type 1-blocks Used Available Use% Mounted on\n\
+C:\\My Disk 9p 1000 600 400 60% /mnt/My Drive\n";
+        let whitespace_parsed = parse_df_blocks(whitespace_df).expect("whitespace df parses");
+        assert_eq!(whitespace_parsed.len(), 1);
+        assert_eq!(whitespace_parsed[0].filesystem, "C:\\My Disk");
+        assert_eq!(whitespace_parsed[0].mount, "/mnt/My Drive");
+        assert_eq!(whitespace_parsed[0].used_percent, 60.0);
+    }
+
+    #[test]
+    fn sanitize_command_line_prevents_newline_splitting_in_ps_text() {
+        // B9: multi-line cmdlines must stay on one tab-delimited row so the
+        // following process line is never dropped or corrupted.
+        let cmd = sanitize_command_line("python3 -c \"import os\nprint('hi')\r\n\"");
+        assert!(!cmd.contains('\n'));
+        assert!(!cmd.contains('\r'));
+        let ps_text = format!(
+            "101\t5.0\t1.0\t1024\t1\t-\t0\t1\t1\t{cmd}\n102\t2.0\t0.5\t512\t1\t-\t0\t2\t2\tsleep 10"
+        );
+        let parsed = parse_processes(&ps_text);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].pid, 101);
+        assert_eq!(parsed[1].pid, 102);
+        assert_eq!(parsed[1].command, "sleep 10");
+    }
+
+    #[test]
+    fn hung_disk_source_times_out_promptly_without_spawning_duplicate_probes() {
+        // A-HIGH3: a hung statvfs/disk source must not block collect() beyond
+        // the configured timeout and must not leak duplicate worker threads.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_source = Arc::clone(&calls);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Arc::new(Mutex::new(release_rx));
+        let mut collector = LinuxCollector::with_clock(Instant::now)
+            .with_disk_timeout(Duration::from_millis(40))
+            .with_disk_source(move || {
+                calls_for_source.fetch_add(1, Ordering::SeqCst);
+                let _ = release_rx
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .recv_timeout(Duration::from_secs(5));
+                vec![DiskEntry {
+                    name: "/dev/slow".to_string(),
+                    fs_type: "nfs".to_string(),
+                    mount: PathBuf::from("/mnt/slow"),
+                    total_bytes: 1000,
+                    available_bytes: 500,
+                }]
+            });
+
+        let first = collector
+            .collect()
+            .expect("first collect should succeed despite hung disk probe");
+        assert!(first.filesystems.is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let second_started = Instant::now();
+        collector.slow_refresh_pending = true;
+        let _second = collector
+            .collect()
+            .expect("second collect should return immediately while probe is in flight");
+        assert!(
+            second_started.elapsed() < Duration::from_millis(500),
+            "second tick should not wait for another probe while one is already in flight"
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "must not spawn a duplicate disk probe thread while one is hung"
+        );
+
+        // Unblock the slow probe and wait briefly for it to send its result.
+        release_tx.send(()).expect("release slow probe");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let recovered = loop {
+            collector.slow_refresh_pending = true;
+            let snapshot = collector
+                .collect()
+                .expect("collect should harvest finished probe");
+            if !snapshot.filesystems.is_empty() || Instant::now() >= deadline {
+                break snapshot;
+            }
+            thread::sleep(Duration::from_millis(15));
+        };
+        assert_eq!(recovered.filesystems.len(), 1);
+        assert_eq!(recovered.filesystems[0].mount, "/mnt/slow");
     }
 }

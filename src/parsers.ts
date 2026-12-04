@@ -158,7 +158,8 @@ export function parseProcStat(text: string): CpuTimes {
     .slice(1)
     .map(Number);
   const idleTotal = idle + iowait;
-  const total = user + nice + system + idle + iowait + irq + softirq + steal + guest + guestNice;
+  // Per Linux proc(5), user already includes guest and nice already includes guestNice.
+  const total = user + nice + system + idle + iowait + irq + softirq + steal;
 
   return {
     user,

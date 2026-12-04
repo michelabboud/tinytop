@@ -64,6 +64,17 @@ describe("CPU stat parsing", () => {
 
     expect(calculateCpuUsage(previous, current)).toBe(50);
   });
+
+  test("does not double-count guest or guest_nice in CPU total (B6)", () => {
+    const previous = parseProcStat("cpu  100 10 0 890 0 0 0 0 40 5");
+    const current = parseProcStat("cpu  150 10 0 940 0 0 0 0 90 5");
+
+    expect(previous.guest).toBe(40);
+    expect(previous.guestNice).toBe(5);
+    expect(previous.total).toBe(1000);
+    expect(current.total).toBe(1100);
+    expect(calculateCpuUsage(previous, current)).toBe(50);
+  });
 });
 
 describe("parsePressure", () => {
