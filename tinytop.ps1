@@ -87,6 +87,7 @@ Native Windows command center for the Rust collector/dashboard daemon.
 Usage:
   .\tinytop.ps1 help
   .\tinytop.ps1 version
+  .\tinytop.ps1 --llm-guide [--full]
   .\tinytop.ps1 doctor
   .\tinytop.ps1 rust install-binary
   .\tinytop.ps1 rust build
@@ -463,6 +464,20 @@ switch ($Command) {
   "--help" { Write-TinyTopHelp }
   "version" { Write-Output $TinyTopVersion }
   "--version" { Write-Output $TinyTopVersion }
+  "--llm-guide" {
+    $agent = Get-TinyTopRunnableAgent
+    if (-not (Test-Path $agent)) {
+      throw "Rust collector binary is missing. Run .\tinytop.cmd rust install-binary or .\tinytop.cmd rust build."
+    }
+    & $agent "--llm-guide" @Rest
+  }
+  "llm-guide" {
+    $agent = Get-TinyTopRunnableAgent
+    if (-not (Test-Path $agent)) {
+      throw "Rust collector binary is missing. Run .\tinytop.cmd rust install-binary or .\tinytop.cmd rust build."
+    }
+    & $agent "--llm-guide" @Rest
+  }
   "doctor" { Get-TinyTopStatus }
   "status" { Get-TinyTopStatus }
   "rust" { Invoke-TinyTopRust -Rest $Rest }

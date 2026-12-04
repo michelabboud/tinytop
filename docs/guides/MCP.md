@@ -104,6 +104,19 @@ curl -fsS http://127.0.0.1:4274/mcp \
 
 ---
 
+## Built-In Agent Briefing (`--llm-guide`)
+
+Any CLI harness or agent can run:
+
+```sh
+tinytop-agent --llm-guide          # Compact quick path + LIVE STATE
+tinytop-agent --llm-guide --full   # Complete MCP/HTTP/CLI manual + LIVE STATE
+```
+
+The `LIVE STATE` footer probes the local daemon (`version`, `pid`, `capabilities`, `sampler` lag), inspects the SQLite file status (stat-only, never creates a DB), and prints a live advisory host sample.
+
+---
+
 ## AI Harness Skill (`SKILL.md` for Claude Code, Codex & Antigravity)
 
 TinyTop ships a ready-to-install Agent Skill at [`skills/tinytop/SKILL.md`](../../skills/tinytop/SKILL.md) that teaches AI coding assistants when and how to use TinyTop's MCP tools, HTTP JSON API, or CLI fallback (`tinytop-agent collect --json`) for workstation diagnostics.

@@ -77,11 +77,24 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
     print(f"[QA] Binary: {binary_path}")
     print(f"[QA] Expected OS: {expected_os}, version: {expected_version}")
 
-    # 1. --help smoke check
+    # 1. --help & --llm-guide smoke checks
     help_res = subprocess.run([str(binary_path), "--help"], capture_output=True, text=True, timeout=15)
     assert help_res.returncode == 0, f"--help failed: {help_res.stderr}"
-    assert "serve" in help_res.stdout and "--allow-remote" in help_res.stdout, "missing serve/--allow-remote in --help"
+    assert "serve" in help_res.stdout and "--allow-remote" in help_res.stdout and "--llm-guide" in help_res.stdout, (
+        "missing serve/--allow-remote/--llm-guide in --help"
+    )
     print("[QA] PASS: --help")
+
+    guide_res = subprocess.run(
+        [str(binary_path), "--llm-guide", "--full"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert guide_res.returncode == 0, f"--llm-guide --full failed: {guide_res.stderr}"
+    assert "# tinytop for agents" in guide_res.stdout and "## LIVE STATE (read at invocation)" in guide_res.stdout
+    assert "2026-07-28" in guide_res.stdout and "## Full HTTP JSON API reference" in guide_res.stdout
+    print("[QA] PASS: --llm-guide --full")
 
     # 2. Loopback-only guard (C-HIGH bind)
     with tempfile.TemporaryDirectory(prefix="tinytop-qa-") as tmp_str:

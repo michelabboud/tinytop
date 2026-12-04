@@ -179,6 +179,7 @@ TinyTop ships a built-in, read-only **Model Context Protocol (MCP)** server impl
 
 - **Streamable HTTP (zero setup when TinyTop is running):** `http://127.0.0.1:4274/mcp` (Windows: `4275`)
 - **Stdio CLI:** `tinytop-agent mcp` (automatically proxies to your running daemon, or runs standalone with a local collector)
+- **Built-in agent briefing:** `tinytop-agent --llm-guide` (or `--full`) prints concise rules + live daemon/host state for any AI harness
 
 ```json
 {

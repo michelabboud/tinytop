@@ -19,6 +19,7 @@ use tinytop_store::{
 };
 
 mod alerts;
+mod llm_guide;
 mod mcp;
 mod otel;
 mod writer;
@@ -60,6 +61,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "config" => config(args.get(1..).unwrap_or(&[])).await,
         "mcp" => run_mcp(args.get(1..).unwrap_or(&[])).await,
         "port" => run_port(args.get(1..).unwrap_or(&[])).await,
+        "--llm-guide" | "llm-guide" => run_llm_guide(args.get(1..).unwrap_or(&[])).await,
         "serve" => serve(args.get(1..).unwrap_or(&[]), ServeDefaults::dashboard()).await,
         "serve-writer" => serve(args.get(1..).unwrap_or(&[]), ServeDefaults::writer()).await,
         "help" | "--help" | "-h" => {
@@ -1581,11 +1583,75 @@ async fn probe_tinytop_version(host: &str, port: u16) -> Option<String> {
     }
 }
 
+async fn run_llm_guide(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut full = false;
+    let mut host = std::env::var("HOST")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_HOST.to_string());
+    let mut port = std::env::var("PORT")
+        .ok()
+        .and_then(|raw| parse_nonzero_port("PORT", &raw).ok())
+        .unwrap_or_else(default_dashboard_port);
+    let mut daemon_url = std::env::var("TINYTOP_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty());
+    let mut sqlite_url: Option<String> = None;
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--full" => {
+                full = true;
+                index += 1;
+            }
+            "--url" => {
+                daemon_url = Some(require_value(args, index, "--url")?);
+                index += 2;
+            }
+            "--host" => {
+                host = require_value(args, index, "--host")?;
+                index += 2;
+            }
+            "--port" => {
+                let raw = require_value(args, index, "--port")?;
+                port = parse_nonzero_port("--port", &raw)?;
+                index += 2;
+            }
+            "--sqlite" => {
+                sqlite_url = Some(normalize_sqlite_url(&require_value(
+                    args, index, "--sqlite",
+                )?)?);
+                index += 2;
+            }
+            other => return Err(format!("unknown --llm-guide option: {other}").into()),
+        }
+    }
+
+    let daemon_url = daemon_url.unwrap_or_else(|| format!("http://{host}:{port}"));
+    let sqlite_url = match sqlite_url {
+        Some(url) => url,
+        None => default_sqlite_url().unwrap_or_else(|_| "unavailable".to_string()),
+    };
+
+    let guide = llm_guide::render(&llm_guide::LlmGuideOptions {
+        full,
+        host,
+        port,
+        daemon_url,
+        sqlite_url,
+    })
+    .await;
+    print!("{guide}");
+    Ok(())
+}
+
 fn print_help() {
     println!(
         r#"TinyTop Rust collector
 
 Usage:
+  tinytop-agent --llm-guide [--full] [--url <daemon-url>] [--sqlite <database-url>]
   tinytop-agent collect [--json] [--sqlite <database-url>]
   tinytop-agent mcp [--url <daemon-url>] [--sqlite <database-url>] [--standalone]
   tinytop-agent port check [--host <host>] [--port <port>] [--pick-free] [--print-port] [--json]
@@ -1603,6 +1669,8 @@ Usage:
   tinytop-agent help
 
 Examples:
+  tinytop-agent --llm-guide
+  tinytop-agent --llm-guide --full
   tinytop-agent collect --json
   tinytop-agent mcp
   tinytop-agent port check --port 4274 --pick-free --json

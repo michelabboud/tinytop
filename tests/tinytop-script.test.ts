@@ -97,6 +97,7 @@ describe("tinytop Rust-only command center", () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("TinyTop");
+    expect(result.stdout).toContain("./tinytop --llm-guide");
     expect(result.stdout).toContain("./tinytop rust collect");
     expect(result.stdout).toContain("./tinytop mcp");
     expect(result.stdout).toContain("./tinytop systemd install");

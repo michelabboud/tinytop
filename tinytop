@@ -258,6 +258,7 @@ print_help() {
 Usage:
   ./tinytop help
   ./tinytop version
+  ./tinytop --llm-guide [--full]
   ./tinytop install-rust [--print-only]
   ./tinytop doctor
   ./tinytop check
@@ -604,6 +605,17 @@ cmd_mcp() {
   require_cargo
   cd "$ROOT_DIR"
   exec cargo run --manifest-path agent/Cargo.toml -p tinytop-agent -- mcp "$@"
+}
+
+cmd_llm_guide() {
+  local agent_bin
+  agent_bin="$(rust_agent_exec)"
+  if [[ -x "$agent_bin" ]]; then
+    exec "$agent_bin" --llm-guide "$@"
+  fi
+  require_cargo
+  cd "$ROOT_DIR"
+  exec cargo run --manifest-path agent/Cargo.toml -p tinytop-agent -- --llm-guide "$@"
 }
 
 systemd_escape_value() {
@@ -1100,6 +1112,7 @@ case "$command_name" in
   monitor) cmd_monitor "$@" ;;
   stats) cmd_stats "$@" ;;
   mcp) cmd_mcp "$@" ;;
+  --llm-guide|llm-guide) cmd_llm_guide "$@" ;;
   rust) cmd_rust "$@" ;;
   db) cmd_db "$@" ;;
   systemd) cmd_systemd "$@" ;;
