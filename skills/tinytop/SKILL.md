@@ -18,9 +18,10 @@ Check in this order:
    - Linux / WSL2 / macOS default: `http://127.0.0.1:4274`
    - Native Windows default: `http://127.0.0.1:4275`
    - Stateless MCP `2026-07-28` is also reachable directly at `POST http://127.0.0.1:4274/mcp` with no session handshake.
-3. **Standalone CLI fallback (when no daemon is running):**
+3. **Standalone CLI fallback (when no daemon is running, or when MCP / External API are disabled in Settings or via `--no-mcp` / `--no-api` returning HTTP `403`):**
    - `tinytop collect --json` (instant live snapshot, zero DB side effects)
    - `tinytop db stats --json` (SQLite health & retention tiers)
+   - `tinytop status --json` (daemon health, executable, port, service, and SQLite DB)
 
 ## 2. Diagnostic Playbooks
 

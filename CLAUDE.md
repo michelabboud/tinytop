@@ -35,10 +35,11 @@ python3 scripts/ci-runtime-qa.py agent/target/release/tinytop
 ### Native CLI commands
 
 ```bash
-tinytop serve [--auto-port]
+tinytop serve [--auto-port] [--no-mcp] [--no-api] [--no-dashboard]
 tinytop service render|install|uninstall|start|stop|restart|status|logs [--now]
-tinytop status | doctor
-tinytop --llm-guide [--full]
+tinytop status | doctor [--json]
+tinytop --llm-guide [--full] [--json]
+tinytop skill status | install <target|all> | uninstall <target|all> | print
 tinytop mcp
 tinytop collect --json
 tinytop port check --pick-free --json
@@ -51,8 +52,8 @@ tinytop db stats | backup | check
 | --- | --- |
 | `agent/crates/tinytop-types` | Shared snapshot structs matching the dashboard JSON contract |
 | `agent/crates/tinytop-collectors` | Native OS collectors (`linux-collector` default; `windows-collector` DXGI+PDH; `macos-collector` IOKit) |
-| `agent/crates/tinytop-store` | SQLx SQLite v8 store (L1–L4 retention ladder, rollups, archives, settings, alerts/OTel config) |
-| `agent/crates/tinytop-agent` | CLI + daemon: sampler, HTTP API, embedded dashboard, MCP `2026-07-28` (`mcp.rs`), alerts (`alerts.rs`), OTLP (`otel.rs`), port check |
+| `agent/crates/tinytop-store` | SQLx SQLite v8 store (L1–L4 retention ladder, rollups, archives, settings, `interface_settings.rs`, alerts/OTel config) |
+| `agent/crates/tinytop-agent` | CLI + daemon: sampler, HTTP API + dashboard-only gate (`writer.rs`), MCP `2026-07-28` (`mcp.rs`), native service manager (`service.rs`), skill installer (`skill.rs`), ANSI/plain help (`help.rs`), `--llm-guide` (`llm_guide.rs`), alerts (`alerts.rs`), OTLP (`otel.rs`) |
 | `agent/assets/dashboard/` | Embedded web dashboard (ECharts, 5 themes, Settings dialog) |
 | `skills/tinytop/SKILL.md` | Agent Skill teaching AI harnesses how to query TinyTop via MCP, HTTP API, or CLI |
 

@@ -1,7 +1,7 @@
 class Tinytop < Formula
   desc "Standalone local workstation monitoring dashboard and Rust telemetry daemon"
   homepage "https://github.com/michelabboud/tinytop"
-  version "0.28.1"
+  version "0.29.0"
   license "Apache-2.0"
 
   on_macos do

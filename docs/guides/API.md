@@ -6,11 +6,19 @@ This guide documents the local HTTP APIs used by TinyTop.
 
 | Process | URL | Audience |
 | --- | --- | --- |
-| Rust collector/dashboard daemon on Linux/WSL | `http://127.0.0.1:4274` | Browser, local user, and legacy collector API clients |
-| Rust collector/dashboard daemon on native Windows | `http://127.0.0.1:4275` | Browser and local Windows user |
-| Legacy Bun collector | `http://127.0.0.1:4276` | Internal dashboard process when using Bun split mode |
+| Rust collector/dashboard daemon on Linux/WSL/macOS | `http://127.0.0.1:4274` | Browser dashboard, local API clients, MCP `2026-07-28` (`/mcp`) |
+| Rust collector/dashboard daemon on native Windows | `http://127.0.0.1:4275` | Browser dashboard, local API clients, MCP `2026-07-28` (`/mcp`) |
+| Headless writer (`tinytop serve-writer`) | `http://127.0.0.1:4276` | Headless collector/API without embedded dashboard HTML |
 
-Most TinyTop APIs are `GET` requests. `PUT /api/settings` is the supported write endpoint for daemon dashboard defaults. Unsupported methods return JSON errors with HTTP `405`.
+Most TinyTop APIs are `GET` requests. `PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, and `POST /mcp` are the supported write/RPC endpoints. Unsupported methods return JSON errors with HTTP `405`.
+
+## Dashboard-Only Mode & Interface Controls
+
+TinyTop persists two interface switches under `settings.interfaces` (both `true` by default) and supports per-run CLI/env overrides on `tinytop serve`:
+
+- **`interfaces.mcpEnabled`** (`--no-mcp` / `TINYTOP_DISABLE_MCP=1`): when `false`, `POST`/`GET`/`DELETE /mcp` return HTTP `403` JSON-RPC errors and `"mcp"` is omitted from `/api/version` `capabilities`.
+- **`interfaces.externalApiEnabled`** (`--no-api` / `TINYTOP_DISABLE_API=1`): when `false`, TinyTop enters **dashboard-only mode**. Direct external calls to `/api/*` (except `/api/version`), `/snapshot/*`, and `/history` return HTTP `403`. The served dashboard HTML (`/`, `/index.html`, `/embed`) receives a per-process `<meta name="tinytop-ui-token">` and sends `X-TinyTop-UI` automatically on local fetches so the UI and Settings modal continue working and can re-enable External API at any time. `/health` and `/api/version` remain accessible for local diagnostics (`tinytop status`, `tinytop port check`, `install.sh`).
+- **`--no-dashboard`** (`TINYTOP_DISABLE_DASHBOARD=1`): disables embedded HTML/static dashboard routes (`/` and `/embed` return `404`).
 
 ## Public Dashboard API
 
@@ -29,7 +37,7 @@ Response:
     "os": "windows",
     "arch": "x86_64",
     "install": {
-      "executable": "C:\\Users\\michel\\AppData\\Local\\TinyTop\\bin\\tinytop-agent.exe",
+      "executable": "C:\\Users\\michel\\scoop\\shims\\tinytop.exe",
       "workingDirectory": "C:\\Users\\michel\\repos\\tinytop"
     },
     "bind": {
@@ -64,12 +72,20 @@ Rust response:
   "runtime": "rust",
   "component": "collector-dashboard-daemon",
   "dashboard": "embedded",
+  "capabilities": ["snapshot", "history", "embed", "mcp"],
+  "interfaces": {
+    "mcpEnabled": true,
+    "externalApiEnabled": true,
+    "dashboardEnabled": true,
+    "cliDisableMcp": false,
+    "cliDisableApi": false
+  },
   "daemon": {
     "os": "linux",
     "arch": "x86_64",
     "install": {
-      "executable": "/home/michel/projects/tinytop/agent/target/release/tinytop-agent",
-      "workingDirectory": "/home/michel/projects/tinytop"
+      "executable": "/home/michel/.local/bin/tinytop",
+      "workingDirectory": "/home/michel"
     },
     "bind": {
       "host": "127.0.0.1",
@@ -799,12 +815,20 @@ Response:
   "runtime": "rust",
   "component": "collector-dashboard-daemon",
   "dashboard": "embedded",
+  "capabilities": ["snapshot", "history", "embed", "mcp"],
+  "interfaces": {
+    "mcpEnabled": true,
+    "externalApiEnabled": true,
+    "dashboardEnabled": true,
+    "cliDisableMcp": false,
+    "cliDisableApi": false
+  },
   "daemon": {
     "os": "linux",
     "arch": "x86_64",
     "install": {
-      "executable": "/home/michel/projects/tinytop/agent/target/release/tinytop-agent",
-      "workingDirectory": "/home/michel/projects/tinytop"
+      "executable": "/home/michel/.local/bin/tinytop",
+      "workingDirectory": "/home/michel"
     },
     "bind": {
       "host": "127.0.0.1",
@@ -832,12 +856,20 @@ Response:
   "runtime": "rust",
   "component": "collector-dashboard-daemon",
   "dashboard": "embedded",
+  "capabilities": ["snapshot", "history", "embed", "mcp"],
+  "interfaces": {
+    "mcpEnabled": true,
+    "externalApiEnabled": true,
+    "dashboardEnabled": true,
+    "cliDisableMcp": false,
+    "cliDisableApi": false
+  },
   "daemon": {
     "os": "linux",
     "arch": "x86_64",
     "install": {
-      "executable": "/home/michel/projects/tinytop/agent/target/release/tinytop-agent",
-      "workingDirectory": "/home/michel/projects/tinytop"
+      "executable": "/home/michel/.local/bin/tinytop",
+      "workingDirectory": "/home/michel"
     },
     "bind": {
       "host": "127.0.0.1",

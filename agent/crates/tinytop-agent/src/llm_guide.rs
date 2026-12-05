@@ -40,16 +40,18 @@ const COMPACT_GUIDE: &str = r#"# tinytop for agents
    - `GET /api/history/points?source=auto&windowSeconds=3600&limit=240` — multi-tier SQLite history
    - `GET /api/history/coverage` — DB tiers, disk-budget pressure, alerts & OTel status
    - `GET /api/history/markers?windowSeconds=86400` — restarts, settings changes, disk pressure, gaps
-3. If no daemon is running, use the **hermetic CLI** (creates no DB, modifies nothing):
+3. If no daemon is running (or if HTTP `/mcp` / External API are turned off in Settings or via `--no-mcp` / `--no-api` returning `403`), use the **hermetic CLI** (creates no DB, modifies nothing):
    - `tinytop collect --json` — one-shot live telemetry snapshot
    - `tinytop db stats --json` — SQLite schema version (`userVersion`), tier row counts, disk pressure
+   - `tinytop status --json` — daemon health, executable, port, SQLite DB, and service status
    - `tinytop port check --port 4274 --pick-free --json` — check `available` | `tinytop` | `in_use`
+   - `tinytop skill status [--json]` / `tinytop skill install <target|all>` — manage embedded `SKILL.md` across 18 AI harnesses
 
 ## Core rules for agents
 
 - **Read-only by default:** Never call `PUT /api/settings`, `POST /api/settings/import`, `db reset`, `db vacuum`, or kill processes unless the owner explicitly asks.
 - **No secret leakage:** Never read or print webhook/OTel secret env vars (`TINYTOP_OTEL_HEADERS`, alert header secrets). Settings/exports store env-var names only.
-- **Loopback safety:** `serve` refuses non-loopback binds (`0.0.0.0`, LAN IPs) unless `--allow-remote` or `TINYTOP_ALLOW_REMOTE=1` is explicitly passed. `/mcp` rejects non-loopback browser `Origin` headers with `403`.
+- **Loopback safety & interface switches:** `serve` refuses non-loopback binds (`0.0.0.0`, LAN IPs) unless `--allow-remote` or `TINYTOP_ALLOW_REMOTE=1` is explicitly passed. `/mcp` rejects non-loopback browser `Origin` headers with `403`. MCP (`interfaces.mcpEnabled`) and External JSON API (`interfaces.externalApiEnabled`, dashboard-only mode when off) can be toggled live in Settings or hard-disabled via `--no-mcp`, `--no-api`, and `--no-dashboard`.
 - **Port collisions:** Default ports are `4274` (Linux/WSL/macOS) and `4275` (Windows). Use `port check --pick-free` or `serve --auto-port` (`4277..4324`) when occupied by another process; keep `4274` when `status == "tinytop"`.
 - **Backups:** Always use `tinytop db backup <out.sqlite>` (online WAL-safe `VACUUM INTO`, never overwrites existing files).
 - **MCP tools (all `readOnlyHint: true`, return `content` + `structuredContent`):**

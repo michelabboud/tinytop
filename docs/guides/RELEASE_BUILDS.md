@@ -30,10 +30,10 @@ If `upload_to_release` is true, `release_tag` must be set and the release must a
 
 | Platform input | Runner | Feature | Asset |
 | --- | --- | --- | --- |
-| `linux` | `ubuntu-24.04` | `linux-collector` | `tinytop-agent-linux-x86_64` |
-| `windows` | `windows-2025` | `windows-collector` | `tinytop-agent-windows-x86_64.exe` |
-| `macos` | `macos-15-intel` | `macos-collector` | `tinytop-agent-macos-x86_64` |
-| `macos` | `macos-15` | `macos-collector` | `tinytop-agent-macos-aarch64` |
+| `linux` | `ubuntu-24.04` | `linux-collector` | `tinytop-linux-x86_64` |
+| `windows` | `windows-2025` | `windows-collector` | `tinytop-windows-x86_64.exe` |
+| `macos` | `macos-15-intel` | `macos-collector` | `tinytop-macos-x86_64` |
+| `macos` | `macos-15` | `macos-collector` | `tinytop-macos-aarch64` |
 
 `platform=all` builds every row above.
 
@@ -49,11 +49,11 @@ Each matrix row:
 
 1. Checks out the repository.
 2. Selects stable Rust.
-3. Builds `tinytop-agent` in release mode with exactly one platform collector feature.
-4. Runs `tinytop-agent --help` as a binary smoke check.
+3. Builds the `tinytop` (`tinytop.exe`) binary in release mode (`-p tinytop-agent`) with exactly one platform collector feature.
+4. Runs native collector unit tests, binary `--help` / `--version` smoke checks, `scripts/ci-runtime-qa.py` (collect, serve HTTP, MCP `2026-07-28`, `--llm-guide`, `port check`, schema v8, WAL-safe `db backup`), and native OS service + `install.sh` QA.
 5. Copies the binary into `dist/`.
 6. Writes a SHA-256 checksum.
-7. Uploads the binary and checksum as workflow artifacts.
+7. Uploads the binary and checksum as workflow artifacts (and attaches them to `release_tag` when `upload_to_release=true`).
 
 ## Attach assets to a release
 
@@ -76,5 +76,5 @@ gh release upload "$release_tag" <asset> <asset>.sha256 --clobber
 ## Notes
 
 - The workflow is manual only; it does not run on every push.
-- Windows and macOS binaries are built on native GitHub-hosted runners rather than cross-compiled from Linux.
-- The workflow builds binaries, but it does not perform live Windows or macOS daemon/service verification.
+- Windows and macOS binaries are built and verified on native GitHub-hosted runners rather than cross-compiled from Linux.
+- Every runner executes both `scripts/ci-runtime-qa.py` and native OS lifecycle QA (Linux `systemd` + `install.sh`, macOS `plutil`/`launchd` + `install.sh`, Windows per-user Scheduled Task + `status` + `--llm-guide`).

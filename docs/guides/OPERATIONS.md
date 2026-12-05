@@ -4,35 +4,27 @@ This guide covers day-to-day runtime checks, process management, SQLite inspecti
 
 ## Command Center
 
-Use `./tinytop` for day-to-day operations:
+Use the single `tinytop` CLI across Linux, WSL, macOS, and Windows:
 
 ```bash
-./tinytop help
-./tinytop doctor
-./tinytop status
-./tinytop logs
-./tinytop monitor
-./tinytop stats
+tinytop --help
+tinytop status              # or: tinytop doctor [--json]
+tinytop service status
+tinytop service logs
+tinytop --llm-guide
+tinytop skill status        # or: tinytop integration status
+tinytop db stats --json
 ```
 
-The Bash command center can install or build the Rust collector, bootstrap Bun for
-development, run the setup wizard, manage user-space systemd services, and
-perform SQLite backup/check/reset operations. On Windows, use `.\tinytop.cmd`
-or process-scoped `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass`
-before `.\tinytop.ps1` for Rust install/build/start/stop/status/logs and
-Windows service commands.
+Native OS login services (`systemd --user` on Linux/WSL, `launchd` LaunchAgent on macOS, zero-admin per-user Scheduled Task on Windows) are managed directly by `tinytop service render|install|uninstall|start|stop|restart|status|logs` without any Bash or PowerShell wrapper scripts.
 
 ## Runtime Processes
 
-Default persistent mode runs one Rust daemon:
+TinyTop runs as one Rust daemon binary (`tinytop` / `tinytop.exe`):
 
-- Rust collector/dashboard daemon: `tinytop-agent serve` on `127.0.0.1:4274`
-- Native Windows Rust collector/dashboard daemon: `tinytop-agent.exe serve` on `127.0.0.1:4275`
-
-Legacy Bun development mode starts two processes:
-
-- legacy Bun dashboard: `src/server.ts` on `127.0.0.1:4274`
-- legacy Bun collector: `legacy/bun-collector.ts` on `127.0.0.1:4276`
+- Linux / WSL / macOS daemon: `tinytop serve` on `127.0.0.1:4274`
+- Native Windows daemon: `tinytop.exe serve` on `127.0.0.1:4275`
+- Headless / restricted runs: pass `--no-mcp`, `--no-api` (dashboard-only mode), and/or `--no-dashboard` (or set `TINYTOP_DISABLE_MCP=1`, `TINYTOP_DISABLE_API=1`, `TINYTOP_DISABLE_DASHBOARD=1`).
 
 Check listeners:
 
@@ -46,10 +38,10 @@ Check health:
 curl -fsS http://127.0.0.1:4274/health
 ```
 
-The health response includes daemon OS, executable path, bind host/port, and SQLite path. Check the exact running runtime and product version:
+The health and version responses include daemon OS, executable path, bind host/port, SQLite path, and active `interfaces` flags (`mcpEnabled`, `externalApiEnabled`, `dashboardEnabled`, `cliDisableMcp`, `cliDisableApi`). Check the exact running runtime and product version:
 
 ```bash
-./tinytop status
+tinytop status
 curl -fsS http://127.0.0.1:4274/api/version
 ```
 
@@ -168,14 +160,10 @@ when a release binary is unavailable, and uses Bun only as the final fallback.
 Create a consistent, standalone SQLite backup (safe even while the daemon is running in WAL mode) using:
 
 ```bash
-./tinytop db backup
-# or specify an output path:
-./tinytop db backup /path/to/history-backup.sqlite
-# or invoke the Rust agent directly:
-tinytop-agent db backup /path/to/history-backup.sqlite --json
+tinytop db backup /path/to/history-backup.sqlite --json
 ```
 
-`tinytop-agent db backup` uses SQLite's online `VACUUM INTO`, verifies the written copy with `PRAGMA integrity_check`, and refuses to overwrite an existing file. If neither `tinytop-agent` nor `sqlite3` is installed, `./tinytop db backup` warns and falls back to copying the database and WAL sidecars.
+`tinytop db backup` uses SQLite's online `VACUUM INTO`, verifies the written copy with `PRAGMA integrity_check`, and refuses to overwrite an existing file.
 
 ## Reset History
 
@@ -251,7 +239,7 @@ curl -fsS http://127.0.0.1:4274/snapshot/collect
 
 ## Browser Shows Old UI
 
-The server sends `cache-control: no-store`, but browser state can still preserve settings. The Rust daemon embeds dashboard assets into the `tinytop-agent` binary, so CSS or JavaScript changes require rebuilding the Rust agent and restarting the daemon before the browser can receive those embedded assets.
+The server sends `cache-control: no-store`, but browser state can still preserve settings. The Rust daemon embeds dashboard assets into the `tinytop` binary, so CSS or JavaScript changes require rebuilding (`cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent`) and restarting the daemon before the browser can receive those embedded assets.
 
 Try:
 

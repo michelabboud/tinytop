@@ -1,6 +1,6 @@
 # TinyTop on macOS
 
-TinyTop ships a native Rust daemon (`tinytop-agent`) for Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`) Macs with zero Bun dependency required.
+TinyTop ships as a single native Rust binary (`tinytop`) for Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`) Macs with zero Bun or shell-wrapper dependency required.
 
 ## Telemetry Coverage on macOS
 
@@ -19,24 +19,25 @@ Downloads the right Apple Silicon (`aarch64`) or Intel (`x86_64`) binary from Gi
 curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh -s -- --service
 ```
 
-Open `http://127.0.0.1:4274`. (Omit `-s -- --service` to install `~/.local/bin/tinytop-agent` only.)
+Open `http://127.0.0.1:4274`. (Omit `-s -- --service` to install `~/.local/bin/tinytop` only; re-running `install.sh` on an upgrade automatically restarts an active LaunchAgent.)
 
-### Option 2: Prebuilt binary or local Rust build from the repository + `launchd` LaunchAgent
+### Option 2: Build locally from source + `launchd` LaunchAgent
 
 ```bash
 git clone https://github.com/michelabboud/tinytop.git
 cd tinytop
-./tinytop rust install-binary   # or: ./tinytop rust build
-./tinytop launchd install --now
-./tinytop launchd status
+cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent --no-default-features --features macos-collector
+install -m 755 agent/target/release/tinytop ~/.local/bin/tinytop
+tinytop service install --now
+tinytop status
 ```
 
 Open `http://127.0.0.1:4274`.
 
-If macOS Gatekeeper quarantines a downloaded unsigned release binary, clear the quarantine attribute once:
+If macOS Gatekeeper quarantines a manually downloaded unsigned release binary, clear the quarantine attribute once (`install.sh` does this automatically):
 
 ```bash
-xattr -d com.apple.quarantine ~/.local/bin/tinytop-agent
+xattr -d com.apple.quarantine ~/.local/bin/tinytop
 ```
 
 ### Option 3: Homebrew formula
@@ -51,10 +52,10 @@ brew services start tinytop
 ## `launchd` Lifecycle Commands (ADR 0043)
 
 ```bash
-./tinytop launchd render          # Preview io.tinytop.agent.plist XML
-./tinytop launchd install [--now] # Write ~/Library/LaunchAgents/io.tinytop.agent.plist
-./tinytop launchd start|stop|restart|status|logs
-./tinytop launchd uninstall
+tinytop service render          # Preview io.tinytop.agent.plist XML (alias: tinytop launchd ...)
+tinytop service install --now   # Write ~/Library/LaunchAgents/io.tinytop.agent.plist and load it
+tinytop service start|stop|restart|status|logs
+tinytop service uninstall
 ```
 
 Default paths on macOS:

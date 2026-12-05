@@ -125,7 +125,8 @@ See [INSTALL.md](INSTALL.md) for full build prerequisites. *(The archived legacy
 - **Private & secure by default:**
   - Binds to loopback (`127.0.0.1` / `::1`) only; refuses non-loopback binds (`0.0.0.0`, LAN IPs) unless you explicitly pass `--allow-remote` or `TINYTOP_ALLOW_REMOTE=1`.
   - Release binary downloads verify `.sha256` sidecar checksums before installing.
-  - Built-in read-only **MCP (`2026-07-28`)** server over Streamable HTTP (`/mcp`) and stdio (`tinytop-agent mcp`).
+  - Built-in read-only **MCP (`2026-07-28`)** server over Streamable HTTP (`/mcp`) and stdio (`tinytop mcp`), toggleable live in **Settings → General → Daemon → Interfaces & API** or disabled per run with `--no-mcp`.
+  - **Dashboard-only mode** via **Settings → General → Daemon → Interfaces & API** (`interfaces.externalApiEnabled = false`) or `--no-api`: keeps the embedded dashboard and Settings working while returning HTTP `403` to direct external API requests.
   - Optional **local threshold webhook alerts** and **OpenTelemetry (OTLP/HTTP) export** are both **off by default**, with secret headers kept strictly in environment variables (never saved in SQLite or config exports).
 
 ---
@@ -167,7 +168,7 @@ See [docs/guides/MCP.md](docs/guides/MCP.md) and [skills/tinytop/SKILL.md](skill
 
 ## Live Screenshots
 
-Captured directly from a running `tinytop-agent` daemon on Ubuntu 24.04 (WSL2, 28 cores):
+Captured directly from a running `tinytop` daemon on Ubuntu 24.04 (WSL2, 28 cores):
 
 ![TinyTop live dashboard](docs/assets/tinytop-dashboard-v0.17.0.png)
 
@@ -213,17 +214,19 @@ One identical CLI across Linux, WSL, macOS, and Windows:
 
 | Action | Command |
 | --- | --- |
-| Start foreground daemon | `tinytop serve` (`--auto-port` if busy) |
+| Start foreground daemon | `tinytop serve` (`--auto-port`, `--no-mcp`, `--no-api`, `--no-dashboard`) |
 | Install & start login service | `tinytop service install --now` (`systemd` / `launchd` / Scheduled Task) |
 | Service control & logs | `tinytop service start \| stop \| restart \| status \| logs \| uninstall` |
-| Check health & version | `tinytop status` · `tinytop --version` |
-| Built-in AI agent briefing | `tinytop --llm-guide` (`--full` for complete manual) |
+| Check health & version | `tinytop status [--json]` · `tinytop --version [--json]` |
+| Built-in AI agent briefing | `tinytop --llm-guide [--full] [--json]` |
+| Manage AI harness skills | `tinytop skill status \| install <target\|all> \| uninstall <target\|all>` (`integration` alias) |
 | Run MCP stdio server | `tinytop mcp` |
 | One-shot JSON telemetry | `tinytop collect --json` |
 | Check port availability | `tinytop port check --pick-free --json` |
 | Inspect SQLite stats | `tinytop db stats --json` |
 | Online WAL-safe backup | `tinytop db backup backup.sqlite` |
 | Export / import settings | `tinytop config export` · `tinytop config import file.json --dry-run` |
+| Plain/machine CLI output | `--machine`, `--no-ansi-colors`, `--color <auto\|always\|never>`, `--help --json` |
 
 ---
 
@@ -237,6 +240,10 @@ Most settings can be changed live in the dashboard under **Settings** (*General 
 | `PORT` | `4274` (Linux/WSL/macOS), `4275` (Windows) | Dashboard HTTP port |
 | `TINYTOP_ALLOW_REMOTE` | unset | Set to `1` (or pass `--allow-remote`) to allow non-loopback binds |
 | `TINYTOP_AUTO_PORT` | unset | Set to `1` (or pass `--auto-port`) to automatically pick a free port if `PORT` is in use |
+| `TINYTOP_DISABLE_MCP` | unset | Set to `1` (or pass `--no-mcp`) to hard-disable `/mcp` for the current run |
+| `TINYTOP_DISABLE_API` | unset | Set to `1` (or pass `--no-api`) to hard-disable External JSON API (dashboard-only mode) |
+| `TINYTOP_DISABLE_DASHBOARD` | unset | Set to `1` (or pass `--no-dashboard`) to disable embedded dashboard HTML/assets for headless runs |
+| `TINYTOP_OUTPUT` | `auto` | Set to `plain` or `human` to override TTY/agent ANSI color auto-detection |
 | `TINYTOP_HISTORY_DB` | `~/.local/share/tinytop/history.sqlite` (Unix)<br>`%LOCALAPPDATA%\TinyTop\state\history.sqlite` (Windows) | SQLite database file path |
 | `HISTORY_POLL_MS` | `1500` | Default collection interval in milliseconds |
 | `TINYTOP_EMBED_FRAME_ANCESTORS` | `'self'` | CSP `frame-ancestors` allowlist for `/embed` iframes |
@@ -275,7 +282,7 @@ Disabled by default (`otel.enabled = false`). Pushes `METRIC_REGISTRY` gauges (i
 | [INSTALL.md](INSTALL.md) | Detailed setup, prerequisites, environment variables, upgrades, and uninstall |
 | [GUIDE.md](GUIDE.md) | Day-to-day dashboard walkthrough, chart modes, timeline scrubbing, and themes |
 | [docs/guides/MACOS.md](docs/guides/MACOS.md) | macOS `launchd` lifecycle, Homebrew formula, IOKit GPU, and Gatekeeper notes |
-| [docs/guides/WINDOWS.md](docs/guides/WINDOWS.md) | Windows `tinytop.cmd` / `tinytop.ps1`, per-user Scheduled Tasks, Scoop, and WSL side-by-side |
+| [docs/guides/WINDOWS.md](docs/guides/WINDOWS.md) | Native Windows `tinytop.exe`, per-user Scheduled Tasks, Scoop, DXGI/PDH GPU, and WSL side-by-side |
 | [docs/guides/API.md](docs/guides/API.md) | HTTP endpoints (`/api/version`, `/api/snapshot`, `/api/history/*`, `/api/settings`) |
 | [docs/guides/MCP.md](docs/guides/MCP.md) | Model Context Protocol (`2026-07-28`) Streamable HTTP `/mcp` & stdio server guide |
 | [skills/tinytop/SKILL.md](skills/tinytop/SKILL.md) | Agent Skill teaching Claude Code, Codex & AI harnesses how to query TinyTop |

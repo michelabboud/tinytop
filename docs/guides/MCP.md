@@ -10,7 +10,7 @@ It implements the **MCP `2026-07-28` specification** (stateless core, per-reques
 
 ### Option 1 — Streamable HTTP (Recommended, Zero Subprocess)
 
-Every running `tinytop-agent serve` daemon automatically exposes the stateless MCP endpoint at:
+Every running `tinytop serve` daemon exposes the stateless MCP endpoint (on by default; toggleable live in **Settings → General → Daemon → Interfaces & API** or disabled per run with `--no-mcp` / `TINYTOP_DISABLE_MCP=1`) at:
 
 - **Linux / WSL / macOS:** `http://127.0.0.1:4274/mcp`
 - **Windows:** `http://127.0.0.1:4275/mcp`
@@ -140,9 +140,11 @@ tinytop --skill
 
 ---
 
-## Security Boundaries
+## Security Boundaries & Live Controls
 
 - **Loopback only by default:** `/mcp` listens only on `127.0.0.1` / `::1` unless `--allow-remote` is explicitly enabled.
 - **DNS-rebinding protection:** Non-loopback browser `Origin` headers are rejected with `403 Forbidden`.
 - **Header/body consistency:** Mismatched `Mcp-Method` or `Mcp-Name` headers are rejected with `400 Bad Request`.
+- **Live ON/OFF toggle:** Turn MCP off anytime in **Settings → General → Daemon → Interfaces & API** (`interfaces.mcpEnabled = false`), or hard-disable it for a daemon run with `tinytop serve --no-mcp` (`TINYTOP_DISABLE_MCP=1`). When disabled, `POST`/`GET`/`DELETE /mcp` return `403 Forbidden` and `"mcp"` is removed from `/api/version` `capabilities`.
+- **Dashboard-only mode:** Turning off **Enable External JSON API** (`interfaces.externalApiEnabled = false`) or passing `--no-api` blocks external direct REST calls to `/api/*`, `/snapshot/*`, and `/history` with `403` while keeping the web dashboard functional. (Stdio `tinytop mcp --standalone` still works locally without HTTP.)
 - **Read-only surface:** MCP tools and resources cannot modify settings, kill processes, or expose webhook/OTel secret environment values.

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.29.0 - 2026-12-05
+
+Live **MCP ON/OFF** and **Dashboard-only External API** controls in Settings plus headless CLI override flags (`--no-mcp`, `--no-api`, `--no-dashboard`).
+
+- **Persisted interface controls (`interfaces.mcpEnabled`, `interfaces.externalApiEnabled`).** Added `InterfaceSettings` in `tinytop-store` (both `true` by default) with full `tinytop config export/import` round-trip, `changedKeys` reporting, and backward-compatible decode preservation.
+- **Live MCP toggle (`POST`/`GET`/`DELETE /mcp`).** Turning `interfaces.mcpEnabled` off immediately rejects `/mcp` requests with HTTP `403` JSON-RPC errors and removes `"mcp"` from `/api/version` `capabilities` without restarting the daemon.
+- **Dashboard-only mode (`interfaces.externalApiEnabled = false`).** Rejects direct external requests to `/api/*` (except `/api/version`), `/snapshot/*`, and `/history` with HTTP `403`, while injecting an unpredictable per-process `<meta name="tinytop-ui-token">` into served dashboard HTML (`/`, `/index.html`, `/embed`) and automatically sending `X-TinyTop-UI` from the dashboard so charts and Settings remain fully functional.
+- **Headless CLI flags & env overrides.** Added `--no-mcp` (`TINYTOP_DISABLE_MCP=1`), `--no-api` (`TINYTOP_DISABLE_API=1`), and `TINYTOP_DISABLE_DASHBOARD=1` (alongside `--no-dashboard`) on `tinytop serve`, surfaced via `/api/version` `interfaces` and the dashboard Settings UI.
+- **Dashboard UI & tests.** Added **Settings → General → Daemon → Interfaces & API** switches and CLI override notice, Rust unit tests for live toggle + UI token + CLI overrides, and `tests/dashboard-interfaces.test.ts`.
+
 ## 0.28.1 - 2026-12-05
 
 Built-in AI agent skill installer (`tinytop skill` / `tinytop integration`) and seamless upgrade restarts in `install.sh`.
