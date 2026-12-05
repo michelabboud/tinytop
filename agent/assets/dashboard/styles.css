@@ -1984,6 +1984,16 @@ h1 {
   cursor: pointer;
 }
 
+.history-series-toggles input,
+.inline-toggle input {
+  cursor: pointer;
+}
+
+.settings-dialog label:has(input[type="checkbox"]) {
+  cursor: pointer;
+}
+
+.settings-dialog label:has(input[type="checkbox"]:disabled),
 .settings-group .toggle-row:has(input:disabled) {
   cursor: not-allowed;
 }
