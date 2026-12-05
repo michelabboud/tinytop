@@ -2,6 +2,7 @@ pub mod alert_settings;
 pub mod archive;
 pub mod disk;
 pub mod filesystem_settings;
+pub mod interface_settings;
 pub mod ladder;
 pub mod maintenance;
 pub mod migration;
@@ -40,6 +41,7 @@ pub use crate::alert_settings::{
     DEFAULT_ALERT_HEADERS_ENV_VAR, MAX_ALERT_CONSECUTIVE_TICKS, MAX_ALERT_COOLDOWN_SEC,
     MIN_ALERT_CONSECUTIVE_TICKS, MIN_ALERT_COOLDOWN_SEC, is_valid_webhook_url,
 };
+pub use crate::interface_settings::InterfaceSettings;
 pub use crate::disk::{
     DiskCheckReport, DiskTransition, FreeBytesProvider, SysinfoFreeBytes, apply_disk_measurement,
     check_disk,
@@ -154,6 +156,8 @@ pub struct DashboardSettings {
     pub filesystems: FilesystemSettings,
     #[serde(default = "AlertSettings::default_for_serde")]
     pub alerts: AlertSettings,
+    #[serde(default = "InterfaceSettings::default_for_serde")]
+    pub interfaces: InterfaceSettings,
     #[serde(default = "default_target_database_bytes")]
     pub target_database_bytes: i64,
     pub top_process_count: i64,
@@ -208,6 +212,7 @@ impl Default for DashboardSettings {
             thermal: ThermalSettings::default(),
             filesystems: FilesystemSettings::default(),
             alerts: AlertSettings::default(),
+            interfaces: InterfaceSettings::default(),
             target_database_bytes: default_target_database_bytes(),
             top_process_count: DEFAULT_TOP_PROCESS_COUNT,
             redaction_default: false,
@@ -263,6 +268,15 @@ impl DashboardSettings {
                 ));
             }
         };
+        let has_interfaces = match document.get("interfaces") {
+            None => false,
+            Some(value) if value.is_object() => true,
+            Some(_) => {
+                return Err(StoreError::Validation(
+                    "interfaces must be an object".to_string(),
+                ));
+            }
+        };
         let (has_filesystems, has_fs_threshold, has_fs_heartbeat) =
             match document.get("filesystems") {
                 None => (false, false, false),
@@ -312,6 +326,11 @@ impl DashboardSettings {
         if !has_alerts {
             settings.alerts = persisted
                 .map(|value| value.alerts.clone())
+                .unwrap_or_default();
+        }
+        if !has_interfaces {
+            settings.interfaces = persisted
+                .map(|value| value.interfaces.clone())
                 .unwrap_or_default();
         }
         if !has_filesystems {
@@ -364,6 +383,9 @@ impl DashboardSettings {
         }
         if previous.alerts != next.alerts {
             changed.push("alerts");
+        }
+        if previous.interfaces != next.interfaces {
+            changed.push("interfaces");
         }
         if previous.target_database_bytes != next.target_database_bytes {
             changed.push("targetDatabaseBytes");

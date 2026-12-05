@@ -235,6 +235,19 @@ pub(crate) async fn handle_post(
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
+    if !state.is_mcp_enabled() {
+        return mcp_json_response(
+            StatusCode::FORBIDDEN,
+            jsonrpc_error(
+                JsonValue::Null,
+                -32000,
+                "MCP endpoint is disabled in TinyTop settings (or by --no-mcp).",
+            ),
+            LATEST_PROTOCOL_VERSION,
+            None,
+        );
+    }
+
     if let Some(origin) = headers.get(header::ORIGIN) {
         let origin_str = origin.to_str().unwrap_or("");
         if !is_origin_allowed(origin_str, state.allow_remote) {
@@ -341,8 +354,20 @@ pub(crate) async fn handle_post(
 }
 
 /// `GET /mcp` — Stateless Streamable HTTP servers return 405 Method Not Allowed
-/// when no server-initiated SSE stream is offered.
-pub(crate) async fn handle_get() -> Response {
+/// when no server-initiated SSE stream is offered (or 403 when MCP is disabled).
+pub(crate) async fn handle_get(State(state): State<AppState>) -> Response {
+    if !state.is_mcp_enabled() {
+        return mcp_json_response(
+            StatusCode::FORBIDDEN,
+            jsonrpc_error(
+                JsonValue::Null,
+                -32000,
+                "MCP endpoint is disabled in TinyTop settings (or by --no-mcp).",
+            ),
+            LATEST_PROTOCOL_VERSION,
+            None,
+        );
+    }
     let mut response = (
         StatusCode::METHOD_NOT_ALLOWED,
         Json(json!({
@@ -359,8 +384,20 @@ pub(crate) async fn handle_get() -> Response {
     response
 }
 
-/// `DELETE /mcp` — Stateless session teardown acknowledgment.
-pub(crate) async fn handle_delete() -> Response {
+/// `DELETE /mcp` — Stateless session teardown acknowledgment (or 403 when disabled).
+pub(crate) async fn handle_delete(State(state): State<AppState>) -> Response {
+    if !state.is_mcp_enabled() {
+        return mcp_json_response(
+            StatusCode::FORBIDDEN,
+            jsonrpc_error(
+                JsonValue::Null,
+                -32000,
+                "MCP endpoint is disabled in TinyTop settings (or by --no-mcp).",
+            ),
+            LATEST_PROTOCOL_VERSION,
+            None,
+        );
+    }
     let mut response = StatusCode::NO_CONTENT.into_response();
     response
         .headers_mut()

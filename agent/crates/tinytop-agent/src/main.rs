@@ -1222,25 +1222,17 @@ where
         Some(raw) => parse_nonzero_poll_ms("HISTORY_POLL_MS", &raw)?,
         None => DEFAULT_POLL_MS,
     };
-    let mut dashboard_assets = if defaults.include_dashboard {
+    let mut dashboard_assets = if defaults.include_dashboard
+        && !env_flag_truthy(lookup("TINYTOP_DISABLE_DASHBOARD").as_deref())
+    {
         dashboard_assets_from_lookup(&lookup)
     } else {
         writer::DashboardAssets::Disabled
     };
-    let mut allow_remote = matches!(
-        lookup("TINYTOP_ALLOW_REMOTE")
-            .as_deref()
-            .map(|v| v.trim().to_ascii_lowercase())
-            .as_deref(),
-        Some("1" | "true" | "yes")
-    );
-    let mut auto_port = matches!(
-        lookup("TINYTOP_AUTO_PORT")
-            .as_deref()
-            .map(|v| v.trim().to_ascii_lowercase())
-            .as_deref(),
-        Some("1" | "true" | "yes")
-    );
+    let mut allow_remote = env_flag_truthy(lookup("TINYTOP_ALLOW_REMOTE").as_deref());
+    let mut auto_port = env_flag_truthy(lookup("TINYTOP_AUTO_PORT").as_deref());
+    let mut disable_mcp = env_flag_truthy(lookup("TINYTOP_DISABLE_MCP").as_deref());
+    let mut disable_api = env_flag_truthy(lookup("TINYTOP_DISABLE_API").as_deref());
 
     let mut index = 0;
     while index < args.len() {
@@ -1275,6 +1267,14 @@ where
                 dashboard_assets = writer::DashboardAssets::Disabled;
                 index += 1;
             }
+            "--no-mcp" => {
+                disable_mcp = true;
+                index += 1;
+            }
+            "--no-api" => {
+                disable_api = true;
+                index += 1;
+            }
             "--allow-remote" => {
                 allow_remote = true;
                 index += 1;
@@ -1305,7 +1305,16 @@ where
             .unwrap_or_else(|| "'self'".to_string()),
         allow_remote,
         auto_port,
+        disable_mcp,
+        disable_api,
     })
+}
+
+fn env_flag_truthy(value: Option<&str>) -> bool {
+    matches!(
+        value.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true" | "yes")
+    )
 }
 
 fn parse_nonzero_port(source: &str, raw: &str) -> Result<u16, Box<dyn std::error::Error>> {

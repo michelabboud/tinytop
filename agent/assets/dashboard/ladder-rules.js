@@ -499,6 +499,16 @@ export function alertsCapabilityFrom(settingsOrNull) {
   );
 }
 
+export function interfacesCapabilityFrom(settingsOrNull) {
+  return Boolean(
+    settingsOrNull &&
+      typeof settingsOrNull === "object" &&
+      settingsOrNull.interfaces &&
+      typeof settingsOrNull.interfaces === "object" &&
+      !Array.isArray(settingsOrNull.interfaces),
+  );
+}
+
 // `info` is last and ALWAYS available: it is read-only status rather than
 // settings, and unlike `metrics`/`thermals` it has no capability to gate on --
 // each of its groups shows an empty-state line instead when the runtime reports
@@ -662,9 +672,11 @@ export function settingsPutPayload(
   otelAvailable = retentionLadderAvailable,
   thermalAvailable = false,
   alertsAvailable = false,
+  interfacesAvailable = false,
 ) {
   const payload = { ...settings };
   if (!alertsAvailable) delete payload.alerts;
+  if (!interfacesAvailable) delete payload.interfaces;
   if (!retentionLadderAvailable) delete payload.retentionLadder;
   if (!otelAvailable) delete payload.otel;
   if (thermalAvailable) {

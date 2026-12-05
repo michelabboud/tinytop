@@ -554,6 +554,19 @@
                     <span>Include container mounts</span>
                   </label>
                 </fieldset>
+                <fieldset class="settings-group daemon-settings-group" id="interfaces-settings-group" hidden>
+                  <legend class="settings-legend">Interfaces &amp; API<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-general-interfaces" aria-label="About interfaces and API">?</button></legend>
+                  <p class="settings-help-text" id="help-general-interfaces" hidden>Both are on by default. Turning off the MCP endpoint disables POST /mcp for AI harnesses immediately. Turning off the External JSON API enters dashboard-only mode: this dashboard and Settings keep working, while direct external requests to /api/*, /snapshot/*, and /history return HTTP 403. CLI flags (--no-mcp, --no-api, --no-dashboard) override these switches for the current run.</p>
+                  <label class="toggle-row">
+                    <input id="daemon-interfaces-mcp-enabled" type="checkbox" role="switch" />
+                    <span>Enable MCP endpoint (/mcp)</span>
+                  </label>
+                  <label class="toggle-row">
+                    <input id="daemon-interfaces-external-api-enabled" type="checkbox" role="switch" />
+                    <span>Enable External JSON API</span>
+                  </label>
+                  <p class="settings-help settings-runtime-note" id="interfaces-status-line" hidden></p>
+                </fieldset>
               </div>
 
               <div class="settings-subtab-panel" id="settings-subpanel-general-thresholds" role="tabpanel" aria-labelledby="settings-subtab-general-thresholds" data-settings-subpanel="thresholds" data-subtab-parent="general" hidden>

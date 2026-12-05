@@ -341,7 +341,7 @@ const SECTIONS: &[Section] = &[
         title: "DAEMON & DASHBOARD",
         rows: &[
             Row {
-                usage: "tinytop serve [--host HOST] [--port PORT] [--auto-port] [--sqlite PATH] [--poll-ms MS] [--public-dir DIR] [--allow-remote]",
+                usage: "tinytop serve [--host HOST] [--port PORT] [--auto-port] [--sqlite PATH] [--poll-ms MS] [--public-dir DIR] [--no-dashboard] [--no-mcp] [--no-api] [--allow-remote]",
                 description: "Run the telemetry daemon, embedded web dashboard, REST API, and Streamable HTTP /mcp endpoint (alias: start).",
             },
             Row {

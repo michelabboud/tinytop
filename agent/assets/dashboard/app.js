@@ -55,6 +55,7 @@ import {
   sortProcessRows,
   thermalCapabilityFrom,
   alertsCapabilityFrom,
+  interfacesCapabilityFrom,
   validateAlertSettings,
   describeAlertStatus,
   moveSettingsTab,
@@ -155,6 +156,29 @@ function apiPath(path) {
   return `${dashboardBasePath(DASHBOARD_URL.pathname)}${normalized}`;
 }
 
+const DASHBOARD_UI_TOKEN =
+  typeof document !== "undefined"
+    ? document.querySelector?.('meta[name="tinytop-ui-token"]')?.getAttribute("content")?.trim() || ""
+    : "";
+
+if (DASHBOARD_UI_TOKEN && typeof window !== "undefined" && typeof window.fetch === "function") {
+  const nativeFetch = window.fetch.bind(window);
+  window.fetch = (input, init = undefined) => {
+    const url = typeof input === "string" ? input : input?.url ?? "";
+    const isLocalApi =
+      url.startsWith("/") ||
+      (typeof window.location?.origin === "string" && url.startsWith(window.location.origin));
+    if (!isLocalApi) return nativeFetch(input, init);
+    const headers = new Headers(
+      init?.headers ?? (typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined),
+    );
+    if (!headers.has("X-TinyTop-UI")) {
+      headers.set("X-TinyTop-UI", DASHBOARD_UI_TOKEN);
+    }
+    return nativeFetch(input, { ...(init ?? {}), headers });
+  };
+}
+
 function applyEmbedShellMode() {
   if (!IS_EMBED_VIEW) return;
   document.documentElement.dataset.embed = "true";
@@ -214,6 +238,10 @@ const DEFAULT_DAEMON_SETTINGS = {
     consecutiveTicks: 3,
     cooldownSec: 300,
     notifyRecovery: true,
+  },
+  interfaces: {
+    mcpEnabled: true,
+    externalApiEnabled: true,
   },
   targetDatabaseBytes: 128 * 1024 * 1024,
   topProcessCount: DEFAULT_TOP_PROCESS_COUNT,
@@ -296,6 +324,7 @@ const state = {
   otelAvailable: false,
   thermalAvailable: false,
   alertsAvailable: false,
+  interfacesAvailable: false,
   metricsAvailable: false,
   settingsDocumentAvailable: false,
   activeSettingsTab: "general",
@@ -543,6 +572,10 @@ const elements = {
   webhookTestButton: document.querySelector("#alerts-test-button"),
   webhookTestStatus: document.querySelector("#alerts-test-status"),
   webhookStatusLine: document.querySelector("#alerts-status-line"),
+  interfacesSettingsGroup: document.querySelector("#interfaces-settings-group"),
+  daemonInterfacesMcpEnabled: document.querySelector("#daemon-interfaces-mcp-enabled"),
+  daemonInterfacesExternalApiEnabled: document.querySelector("#daemon-interfaces-external-api-enabled"),
+  interfacesStatusLine: document.querySelector("#interfaces-status-line"),
   advancedDocumentSettingsGroup: document.querySelector("#advanced-document-settings-group"),
   advancedSettingsUnavailable: document.querySelector("#advanced-settings-unavailable"),
   advancedSettingsDocument: document.querySelector("#advanced-settings-document"),
@@ -763,10 +796,16 @@ function normalizeSettings(settings) {
     ...(settings.alerts && typeof settings.alerts === "object" ? settings.alerts : {}),
   };
 
+  const interfaces = {
+    ...fallback.interfaces,
+    ...(settings.interfaces && typeof settings.interfaces === "object" ? settings.interfaces : {}),
+  };
+
   return {
     ...fallback,
     ...settings,
     alerts,
+    interfaces,
     targetDatabaseBytes: Number(settings.targetDatabaseBytes ?? fallback.targetDatabaseBytes),
     retentionHours: hasProvidedLadder
       ? retentionLadder.l1.keepDays * 24
@@ -826,6 +865,8 @@ function settingsFormControls() {
     elements.daemonAlertsConsecutiveTicks,
     elements.daemonAlertsCooldownSec,
     elements.daemonAlertsNotifyRecovery,
+    elements.daemonInterfacesMcpEnabled,
+    elements.daemonInterfacesExternalApiEnabled,
     elements.daemonDbBudgetMib,
     elements.daemonTopProcessCount,
     elements.daemonIncludeContainerMounts,
@@ -3057,7 +3098,9 @@ async function fetchVersion() {
   try {
     const response = await fetch(apiPath("/api/version"), { cache: "no-store" });
     if (!response.ok) throw new Error(`Version failed with HTTP ${response.status}`);
-    renderVersion(await response.json());
+    const versionDoc = await response.json();
+    renderVersion(versionDoc);
+    renderInterfacesCliNote(versionDoc?.interfaces);
   } catch {
     setText(elements.daemonVersion, "Version unavailable");
     // Say so in Info too, rather than leaving the placeholder dashes there
@@ -3305,6 +3348,14 @@ function populateDaemonSettings(settings, { resetBaseline = true } = {}) {
     setControlValue(elements.daemonAlertsCooldownSec, nextSettings.alerts.cooldownSec);
     setCheckboxValue(elements.daemonAlertsNotifyRecovery, nextSettings.alerts.notifyRecovery);
   }
+  if (state.interfacesAvailable) {
+    setCheckboxValue(elements.daemonInterfacesMcpEnabled, nextSettings.interfaces.mcpEnabled);
+    setCheckboxValue(
+      elements.daemonInterfacesExternalApiEnabled,
+      nextSettings.interfaces.externalApiEnabled,
+    );
+  }
+  renderInterfacesCliNote(state.versionMetadata?.interfaces);
   if (state.retentionLadderAvailable) {
     setControlValue(elements.daemonL1KeepDays, nextSettings.retentionLadder.l1.keepDays);
     setControlValue(elements.daemonL2KeepDays, nextSettings.retentionLadder.l2.keepDays);
@@ -3453,6 +3504,12 @@ function daemonSettingsControlManifest() {
       ["Notify on recovery", elements.daemonAlertsNotifyRecovery],
     );
   }
+  if (state.interfacesAvailable) {
+    entries.push(
+      ["Enable MCP endpoint", elements.daemonInterfacesMcpEnabled],
+      ["Enable External JSON API", elements.daemonInterfacesExternalApiEnabled],
+    );
+  }
   return entries.map(([name, node]) => ({ name, node }));
 }
 
@@ -3494,6 +3551,7 @@ function syncRetentionLadderAvailability() {
   setHidden(elements.otelSettingsGroup, !state.otelAvailable);
   setHidden(elements.thermalSettingsGroup, !state.thermalAvailable);
   setHidden(elements.webhookSettingsGroup, !state.alertsAvailable);
+  setHidden(elements.interfacesSettingsGroup, !state.interfacesAvailable);
   setHidden(elements.advancedDocumentSettingsGroup, !state.settingsDocumentAvailable);
   setHidden(elements.advancedSettingsUnavailable, state.otelAvailable || state.settingsDocumentAvailable);
   // Either half of Advanced can be absent, so its sub-tabs follow their groups.
@@ -3716,6 +3774,13 @@ function collectDaemonSettingsFromForm() {
       notifyRecovery: Boolean(elements.daemonAlertsNotifyRecovery?.checked),
     };
   }
+  let interfaces = cloneSettings(state.daemonSettings).interfaces;
+  if (state.interfacesAvailable) {
+    interfaces = {
+      mcpEnabled: Boolean(elements.daemonInterfacesMcpEnabled?.checked),
+      externalApiEnabled: Boolean(elements.daemonInterfacesExternalApiEnabled?.checked),
+    };
+  }
   return {
     ...cloneSettings(state.daemonSettings),
     defaultTheme: elements.daemonDefaultTheme?.value ?? "midnight",
@@ -3728,6 +3793,7 @@ function collectDaemonSettingsFromForm() {
     otel,
     thermal,
     alerts,
+    interfaces,
     targetDatabaseBytes: numberControlValue(elements.daemonDbBudgetMib, 128) * 1024 * 1024,
     topProcessCount: numberControlValue(elements.daemonTopProcessCount, DEFAULT_TOP_PROCESS_COUNT),
     filesystems: {
@@ -3821,6 +3887,7 @@ async function fetchSettings() {
     state.otelAvailable = otelCapabilityFrom(document);
     state.thermalAvailable = thermalCapabilityFrom(document);
     state.alertsAvailable = alertsCapabilityFrom(document);
+    state.interfacesAvailable = interfacesCapabilityFrom(document);
     const settings = normalizeSettings(document);
     populateDaemonSettings(settings);
     if (!state.retentionLadderAvailable) {
@@ -3833,6 +3900,7 @@ async function fetchSettings() {
     state.otelAvailable = otelCapabilityFrom(null);
     state.thermalAvailable = thermalCapabilityFrom(null);
     state.alertsAvailable = alertsCapabilityFrom(null);
+    state.interfacesAvailable = interfacesCapabilityFrom(null);
     const settings = cloneSettings(DEFAULT_DAEMON_SETTINGS);
     populateDaemonSettings(settings);
     setText(elements.historyLadderUnavailable, "Settings unavailable — ladder controls hidden.");
@@ -4006,6 +4074,7 @@ async function applyAdvancedSettingsDocument() {
     state.otelAvailable = otelCapabilityFrom(result.settings);
     state.thermalAvailable = thermalCapabilityFrom(result.settings);
     state.alertsAvailable = alertsCapabilityFrom(result.settings);
+    state.interfacesAvailable = interfacesCapabilityFrom(result.settings);
     populateDaemonSettings(normalizeSettings(result.settings));
     state.settingsDirty = false;
     renderSettingsDirtyIndicator();
@@ -4036,7 +4105,14 @@ async function saveDaemonSettings() {
     try {
       const plan = await previewSettingsImport({
         tinytopConfigVersion: 1,
-        settings: settingsPutPayload(settings, true, state.otelAvailable, state.thermalAvailable, state.alertsAvailable),
+        settings: settingsPutPayload(
+          settings,
+          true,
+          state.otelAvailable,
+          state.thermalAvailable,
+          state.alertsAvailable,
+          state.interfacesAvailable,
+        ),
       });
       if (plan.valid === false) {
         renderSettingsValidation(Array.isArray(plan.errors) ? plan.errors : []);
@@ -4083,6 +4159,7 @@ async function saveDaemonSettings() {
           state.otelAvailable,
           state.thermalAvailable,
           state.alertsAvailable,
+          state.interfacesAvailable,
         ),
       ),
     });
@@ -4096,12 +4173,13 @@ async function saveDaemonSettings() {
     state.otelAvailable = otelCapabilityFrom(savedDocument);
     state.thermalAvailable = thermalCapabilityFrom(savedDocument);
     state.alertsAvailable = alertsCapabilityFrom(savedDocument);
+    state.interfacesAvailable = interfacesCapabilityFrom(savedDocument);
     const saved = normalizeSettings(savedDocument);
     populateDaemonSettings(saved);
     state.settingsDirty = false;
     renderSettingsDirtyIndicator();
     restartPollingTimer();
-    await fetchHistoryCoverage({ force: true });
+    await Promise.all([fetchHistoryCoverage({ force: true }), fetchVersion()]);
     renderSettingsStatus("Daemon defaults saved.");
   } catch (error) {
     renderSettingsStatus(error instanceof Error ? error.message : "Settings save failed.");
@@ -4194,6 +4272,7 @@ async function importSettingsFile(file) {
     state.otelAvailable = otelCapabilityFrom(result.settings);
     state.thermalAvailable = thermalCapabilityFrom(result.settings);
     state.alertsAvailable = alertsCapabilityFrom(result.settings);
+    state.interfacesAvailable = interfacesCapabilityFrom(result.settings);
     populateDaemonSettings(normalizeSettings(result.settings));
     state.settingsDirty = false;
     renderSettingsDirtyIndicator();
@@ -4410,6 +4489,30 @@ function renderOtelCoverage(otel) {
   }
   elements.historyOtelStatus.textContent = describeOtelCoverage(otel);
   setHidden(elements.historyOtelStatus, false);
+}
+
+function renderInterfacesCliNote(interfacesMeta) {
+  if (!elements.interfacesStatusLine) return;
+  if (!interfacesMeta || typeof interfacesMeta !== "object" || !state.interfacesAvailable) {
+    setHidden(elements.interfacesStatusLine, true);
+    return;
+  }
+  const overrides = [];
+  if (interfacesMeta.cliDisableMcp) overrides.push("MCP disabled by --no-mcp");
+  if (interfacesMeta.cliDisableApi) overrides.push("External API disabled by --no-api");
+  if (elements.daemonInterfacesMcpEnabled) {
+    elements.daemonInterfacesMcpEnabled.disabled = Boolean(interfacesMeta.cliDisableMcp);
+  }
+  if (elements.daemonInterfacesExternalApiEnabled) {
+    elements.daemonInterfacesExternalApiEnabled.disabled = Boolean(interfacesMeta.cliDisableApi);
+  }
+  if (overrides.length > 0) {
+    elements.interfacesStatusLine.textContent = `CLI override active for this run: ${overrides.join("; ")}.`;
+    setHidden(elements.interfacesStatusLine, false);
+  } else {
+    elements.interfacesStatusLine.textContent = "";
+    setHidden(elements.interfacesStatusLine, true);
+  }
 }
 
 function renderAlertCoverage(alerts) {

@@ -1,16 +1,22 @@
 use std::{
     collections::HashSet,
+    collections::hash_map::RandomState,
+    hash::{BuildHasher, Hasher},
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Query, RawQuery, State, rejection::JsonRejection},
-    http::{HeaderValue, StatusCode, header},
+    extract::{DefaultBodyLimit, Query, RawQuery, Request, State, rejection::JsonRejection},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -101,6 +107,111 @@ pub struct ServeOptions {
     pub embed_frame_ancestors: String,
     pub allow_remote: bool,
     pub auto_port: bool,
+    pub disable_mcp: bool,
+    pub disable_api: bool,
+}
+
+pub(crate) const UI_TOKEN_HEADER: &str = "x-tinytop-ui";
+
+pub(crate) struct InterfaceRuntime {
+    mcp_setting: AtomicBool,
+    external_api_setting: AtomicBool,
+    cli_disable_mcp: bool,
+    cli_disable_api: bool,
+    ui_token: String,
+}
+
+impl InterfaceRuntime {
+    pub(crate) fn new(
+        settings: &DashboardSettings,
+        cli_disable_mcp: bool,
+        cli_disable_api: bool,
+    ) -> Self {
+        Self {
+            mcp_setting: AtomicBool::new(settings.interfaces.mcp_enabled),
+            external_api_setting: AtomicBool::new(settings.interfaces.external_api_enabled),
+            cli_disable_mcp,
+            cli_disable_api,
+            ui_token: generate_ui_session_token(),
+        }
+    }
+
+    pub(crate) fn sync_from_settings(&self, settings: &DashboardSettings) {
+        self.mcp_setting
+            .store(settings.interfaces.mcp_enabled, Ordering::Relaxed);
+        self.external_api_setting
+            .store(settings.interfaces.external_api_enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_mcp_enabled(&self) -> bool {
+        !self.cli_disable_mcp && self.mcp_setting.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn is_external_api_enabled(&self) -> bool {
+        !self.cli_disable_api && self.external_api_setting.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn ui_token(&self) -> &str {
+        &self.ui_token
+    }
+
+    pub(crate) fn has_valid_ui_token(&self, headers: &HeaderMap) -> bool {
+        let Some(provided) = headers
+            .get(UI_TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+        else {
+            return false;
+        };
+        constant_time_eq(provided.as_bytes(), self.ui_token.as_bytes())
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn generate_ui_session_token() -> String {
+    let mut bytes = [0u8; 16];
+    let mut filled = false;
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        if let Ok(mut urandom) = std::fs::File::open("/dev/urandom")
+            && urandom.read_exact(&mut bytes).is_ok()
+        {
+            filled = true;
+        }
+    }
+    if !filled {
+        let now_nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut h1 = RandomState::new().build_hasher();
+        h1.write_u128(now_nanos);
+        h1.write_u32(std::process::id());
+        let a = h1.finish().to_be_bytes();
+        let mut h2 = RandomState::new().build_hasher();
+        h2.write_u64(u64::from_be_bytes(a));
+        h2.write_u128(now_nanos.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let b = h2.finish().to_be_bytes();
+        bytes[..8].copy_from_slice(&a);
+        bytes[8..].copy_from_slice(&b);
+    }
+    let mut hex = String::with_capacity(32);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
 const AUTO_PORT_RANGE_START: u16 = 4277;
@@ -267,6 +378,7 @@ pub(crate) struct AppState {
     pub(crate) daemon: DaemonMetadata,
     embed_frame_ancestors: String,
     pub(crate) allow_remote: bool,
+    pub(crate) interfaces: Arc<InterfaceRuntime>,
     pub(crate) otel: Arc<Mutex<OtelStatus>>,
     pub(crate) alerts: Arc<AlertRuntime>,
     pub(crate) latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
@@ -274,6 +386,14 @@ pub(crate) struct AppState {
 }
 
 impl AppState {
+    pub(crate) fn is_mcp_enabled(&self) -> bool {
+        self.interfaces.is_mcp_enabled()
+    }
+
+    pub(crate) fn is_external_api_enabled(&self) -> bool {
+        self.interfaces.is_external_api_enabled()
+    }
+
     pub(crate) fn sampler_health_snapshot(&self) -> SamplerHealth {
         let now = now_ms().unwrap_or_default();
         self.sampler_health
@@ -430,6 +550,16 @@ struct ApplyImportResponse {
     outcome: ImportOutcome,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InterfacesVersionSummary {
+    mcp_enabled: bool,
+    external_api_enabled: bool,
+    dashboard_enabled: bool,
+    cli_disable_mcp: bool,
+    cli_disable_api: bool,
+}
+
 #[derive(Debug, Serialize)]
 struct VersionResponse {
     status: &'static str,
@@ -444,6 +574,7 @@ struct VersionResponse {
     )]
     dashboard_assets_sha256: Option<&'static str>,
     capabilities: Vec<&'static str>,
+    interfaces: InterfacesVersionSummary,
     daemon: DaemonMetadata,
     sampler: SamplerHealth,
 }
@@ -523,6 +654,11 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         daemon: daemon_metadata(&options),
         embed_frame_ancestors: options.embed_frame_ancestors.clone(),
         allow_remote: options.allow_remote,
+        interfaces: Arc::new(InterfaceRuntime::new(
+            &settings,
+            options.disable_mcp,
+            options.disable_api,
+        )),
         otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
         alerts: Arc::new(AlertRuntime::new()),
         latest_snapshot: Arc::new(latest_snapshot),
@@ -565,10 +701,19 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
     ];
 
     let store_for_shutdown = state.store.clone();
+    let mcp_on = state.is_mcp_enabled();
+    let api_on = state.is_external_api_enabled();
     let app = router(state);
 
     println!("TinyTop Rust daemon listening on http://{local_address}");
-    println!("MCP Streamable HTTP endpoint: http://{local_address}/mcp");
+    if mcp_on {
+        println!("MCP Streamable HTTP endpoint: http://{local_address}/mcp");
+    } else {
+        println!("MCP Streamable HTTP endpoint: disabled");
+    }
+    if !api_on {
+        println!("External JSON API: disabled (dashboard-only mode)");
+    }
     println!("History database: {}", options.sqlite_url);
 
     let serve_result = axum::serve(listener, app)
@@ -626,8 +771,37 @@ fn router(state: AppState) -> Router {
         .route("/ladder-rules.js", get(static_file))
         .fallback(route_not_found)
         .method_not_allowed_fallback(method_not_allowed)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            enforce_external_api_gate,
+        ))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
+}
+
+fn is_external_api_gated_path(path: &str) -> bool {
+    (path.starts_with("/api/") && path != "/api/version")
+        || path.starts_with("/snapshot/")
+        || path == "/history"
+}
+
+async fn enforce_external_api_gate(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if is_external_api_gated_path(request.uri().path())
+        && !state.is_external_api_enabled()
+        && !state.interfaces.has_valid_ui_token(request.headers())
+    {
+        return no_store((
+            StatusCode::FORBIDDEN,
+            Json(ErrorResponse {
+                error: "External API is disabled (dashboard-only mode). Enable External API in Settings or restart without --no-api.".to_string(),
+            }),
+        ));
+    }
+    next.run(request).await
 }
 
 async fn route_not_found() -> Response {
@@ -662,7 +836,7 @@ async fn health(State(state): State<AppState>) -> Response {
         status: "ok",
         app: "tinytop",
         version: product_version(),
-        capabilities: capabilities_for_dashboard(&state.dashboard_assets),
+        capabilities: capabilities_for_state(&state),
         daemon: state.daemon,
     }))
 }
@@ -673,6 +847,13 @@ async fn version(State(state): State<AppState>) -> Response {
         DashboardAssets::Embedded => Some(EMBEDDED_DASHBOARD_ASSETS_SHA256),
         DashboardAssets::Directory(_) | DashboardAssets::Disabled => None,
     };
+    let interfaces = InterfacesVersionSummary {
+        mcp_enabled: state.is_mcp_enabled(),
+        external_api_enabled: state.is_external_api_enabled(),
+        dashboard_enabled: !matches!(state.dashboard_assets, DashboardAssets::Disabled),
+        cli_disable_mcp: state.interfaces.cli_disable_mcp,
+        cli_disable_api: state.interfaces.cli_disable_api,
+    };
     no_store(Json(VersionResponse {
         status: "ok",
         app: "tinytop",
@@ -681,7 +862,8 @@ async fn version(State(state): State<AppState>) -> Response {
         component: "collector-dashboard-daemon",
         dashboard: dashboard_asset_label(&state.dashboard_assets),
         dashboard_assets_sha256,
-        capabilities: capabilities_for_dashboard(&state.dashboard_assets),
+        capabilities: capabilities_for_state(&state),
+        interfaces,
         daemon: state.daemon,
         sampler,
     }))
@@ -769,6 +951,7 @@ async fn import_settings(
     }
 
     let outcome = apply_import(&state.store, &document, now).await?;
+    state.interfaces.sync_from_settings(&outcome.settings);
     maintain_history(&state, &outcome.settings).await?;
     let (label, details) = import_marker(&outcome.changed_keys);
     state
@@ -791,6 +974,7 @@ async fn update_settings(
         Err(rejection) => return Ok(json_rejection_response(rejection)),
     };
     let write = state.store.put_settings_document(&payload).await?;
+    state.interfaces.sync_from_settings(&write.saved);
     maintain_history(&state, &write.saved).await?;
     let changed = DashboardSettings::changed_keys(&write.previous, &write.saved);
     state
@@ -979,11 +1163,17 @@ async fn static_file(
         return Err(ServeError::not_found("asset not found"));
     };
 
-    let mut response = dashboard_asset_response(&state.dashboard_assets, relative_path)?;
     if is_dashboard_html_path(uri.path()) {
+        let mut response = dashboard_html_response(
+            &state.dashboard_assets,
+            relative_path,
+            state.interfaces.ui_token(),
+        )?;
         insert_static_frame_ancestors(&mut response);
+        return Ok(response);
     }
-    Ok(response)
+
+    dashboard_asset_response(&state.dashboard_assets, relative_path)
 }
 
 /// The top-level dashboard HTML routes. These get a fixed `frame-ancestors 'self'`
@@ -1004,9 +1194,51 @@ async fn embed_file(
     State(state): State<AppState>,
     axum::extract::OriginalUri(_uri): axum::extract::OriginalUri,
 ) -> Result<Response, ServeError> {
-    let mut response = dashboard_asset_response(&state.dashboard_assets, Path::new("index.html"))?;
+    let mut response = dashboard_html_response(
+        &state.dashboard_assets,
+        Path::new("index.html"),
+        state.interfaces.ui_token(),
+    )?;
     insert_embed_frame_ancestors(&mut response, &state.embed_frame_ancestors);
     Ok(response)
+}
+
+fn dashboard_html_response(
+    dashboard_assets: &DashboardAssets,
+    relative_path: &Path,
+    ui_token: &str,
+) -> Result<Response, ServeError> {
+    let raw_bytes = match dashboard_assets {
+        DashboardAssets::Disabled => {
+            return Err(ServeError::not_found("dashboard assets are disabled"));
+        }
+        DashboardAssets::Embedded => {
+            include_bytes!("../../../assets/dashboard/index.html").to_vec()
+        }
+        DashboardAssets::Directory(public_dir) => {
+            let path = public_dir.join(relative_path);
+            std::fs::read(&path).map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => {
+                    ServeError::not_found(format!("{} is missing", path.display()))
+                }
+                _ => ServeError::Io(error),
+            })?
+        }
+    };
+    let html = String::from_utf8_lossy(&raw_bytes);
+    let meta_tag = format!("<meta name=\"tinytop-ui-token\" content=\"{ui_token}\" />");
+    let injected = if let Some(idx) = html.find("</head>") {
+        let mut out = String::with_capacity(html.len() + meta_tag.len() + 4);
+        out.push_str(&html[..idx]);
+        out.push_str("  ");
+        out.push_str(&meta_tag);
+        out.push('\n');
+        out.push_str(&html[idx..]);
+        out.into_bytes()
+    } else {
+        raw_bytes
+    };
+    Ok(no_store(bytes_response(injected, "text/html; charset=utf-8")))
 }
 
 fn dashboard_asset_response(
@@ -1160,6 +1392,7 @@ async fn configure_collector_if_changed(state: &AppState) {
         }
     };
     state.record_poll_interval_ms(settings.poll_interval_ms);
+    state.interfaces.sync_from_settings(&settings);
     let desired = collector_config_from(&settings);
     if applied.as_ref() == Some(&desired) {
         return;
@@ -1967,12 +2200,14 @@ fn dashboard_asset_label(assets: &DashboardAssets) -> &'static str {
     }
 }
 
-fn capabilities_for_dashboard(assets: &DashboardAssets) -> Vec<&'static str> {
+fn capabilities_for_state(state: &AppState) -> Vec<&'static str> {
     let mut capabilities = vec!["snapshot", "history"];
-    if !matches!(assets, DashboardAssets::Disabled) {
+    if !matches!(state.dashboard_assets, DashboardAssets::Disabled) {
         capabilities.push("embed");
     }
-    capabilities.push("mcp");
+    if state.is_mcp_enabled() {
+        capabilities.push("mcp");
+    }
     capabilities
 }
 
@@ -2381,6 +2616,7 @@ pub(crate) mod tests {
             },
             embed_frame_ancestors: "'self'".to_string(),
             allow_remote: false,
+            interfaces: Arc::new(InterfaceRuntime::new(&settings, false, false)),
             otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
             alerts: Arc::new(AlertRuntime::new()),
             latest_snapshot: Arc::new(latest_snapshot),
@@ -4997,5 +5233,218 @@ pub(crate) mod tests {
                 .await
                 .expect("busy port with auto_port should pick a free port");
         assert_ne!(bound_addr.port(), busy_port);
+    }
+
+    #[tokio::test]
+    async fn mcp_and_external_api_settings_toggle_live_and_dashboard_token_still_works() {
+        let (_fixture, mut state) = test_state("interfaces-gate").await;
+        state.dashboard_assets = DashboardAssets::Embedded;
+        collect_and_store(&state).await.expect("initial sample");
+        let app = router(state.clone());
+
+        // 1. Fetch HTML and extract the runtime UI token meta tag.
+        let html_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/")
+                    .body(Body::empty())
+                    .expect("html request"),
+            )
+            .await
+            .expect("html response");
+        assert_eq!(html_resp.status(), StatusCode::OK);
+        let html_body = String::from_utf8(
+            html_resp
+                .into_body()
+                .collect()
+                .await
+                .expect("html body")
+                .to_bytes()
+                .to_vec(),
+        )
+        .expect("utf8 html");
+        let marker = r#"<meta name="tinytop-ui-token" content=""#;
+        let token_start = html_body.find(marker).expect("ui token meta tag") + marker.len();
+        let token_end = html_body[token_start..].find('"').expect("closing quote") + token_start;
+        let ui_token = html_body[token_start..token_end].to_string();
+        assert_eq!(ui_token.len(), 32);
+
+        // 2. Disable BOTH MCP and External API via PUT /api/settings.
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.interfaces.mcp_enabled = false;
+        settings.interfaces.external_api_enabled = false;
+        let put_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/settings")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(serde_json::to_vec(&settings).expect("json")))
+                    .expect("put request"),
+            )
+            .await
+            .expect("put response");
+        assert_eq!(put_resp.status(), StatusCode::OK);
+
+        // 3. /mcp returns 403 on POST/GET/DELETE and disappears from /api/version capabilities.
+        for (method, body) in [
+            ("POST", r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#),
+            ("GET", ""),
+            ("DELETE", ""),
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri("/mcp")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))
+                        .expect("mcp request"),
+                )
+                .await
+                .expect("mcp response");
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "method={method}");
+        }
+
+        let ver_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/version")
+                    .body(Body::empty())
+                    .expect("version request"),
+            )
+            .await
+            .expect("version response");
+        assert_eq!(ver_resp.status(), StatusCode::OK);
+        let ver_json: JsonValue = serde_json::from_slice(
+            &ver_resp
+                .into_body()
+                .collect()
+                .await
+                .expect("version body")
+                .to_bytes(),
+        )
+        .expect("version json");
+        let caps = ver_json["capabilities"].as_array().expect("caps");
+        assert!(!caps.iter().any(|c| c == "mcp"));
+        assert_eq!(ver_json["interfaces"]["mcpEnabled"], json!(false));
+        assert_eq!(ver_json["interfaces"]["externalApiEnabled"], json!(false));
+
+        // 4. External API calls without X-TinyTop-UI are rejected with 403.
+        for path in [
+            "/api/snapshot",
+            "/api/history/coverage",
+            "/api/settings",
+            "/snapshot/latest",
+            "/history",
+        ] {
+            let blocked = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(path)
+                        .body(Body::empty())
+                        .expect("blocked request"),
+                )
+                .await
+                .expect("blocked response");
+            assert_eq!(blocked.status(), StatusCode::FORBIDDEN, "path={path}");
+        }
+
+        // 5. Dashboard requests carrying X-TinyTop-UI still work and can re-enable External API & MCP.
+        let ui_snap = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/snapshot")
+                    .header(UI_TOKEN_HEADER, &ui_token)
+                    .body(Body::empty())
+                    .expect("ui snap request"),
+            )
+            .await
+            .expect("ui snap response");
+        assert_eq!(ui_snap.status(), StatusCode::OK);
+
+        settings.interfaces.mcp_enabled = true;
+        settings.interfaces.external_api_enabled = true;
+        let reenable = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/api/settings")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(UI_TOKEN_HEADER, &ui_token)
+                    .body(Body::from(serde_json::to_vec(&settings).expect("json")))
+                    .expect("reenable request"),
+            )
+            .await
+            .expect("reenable response");
+        assert_eq!(reenable.status(), StatusCode::OK);
+
+        let unblocked = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/snapshot")
+                    .body(Body::empty())
+                    .expect("unblocked request"),
+            )
+            .await
+            .expect("unblocked response");
+        assert_eq!(unblocked.status(), StatusCode::OK);
+
+        let mcp_ok = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#))
+                    .expect("mcp ok request"),
+            )
+            .await
+            .expect("mcp ok response");
+        assert_eq!(mcp_ok.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn cli_disable_flags_override_enabled_settings() {
+        let (_fixture, mut state) = test_state("cli-disable-overrides").await;
+        let settings = state.store.get_settings().await.expect("default settings");
+        assert!(settings.interfaces.mcp_enabled);
+        assert!(settings.interfaces.external_api_enabled);
+        state.interfaces = Arc::new(InterfaceRuntime::new(&settings, true, true));
+        collect_and_store(&state).await.expect("initial sample");
+        let app = router(state);
+
+        let snap = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/snapshot")
+                    .body(Body::empty())
+                    .expect("snap"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(snap.status(), StatusCode::FORBIDDEN);
+
+        let mcp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+                    .expect("mcp"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(mcp.status(), StatusCode::FORBIDDEN);
     }
 }
