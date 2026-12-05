@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.3 - 2026-12-05
+
+Relocated **Thermals** below the gauges, live History graph, Metric Band, and GPU, and redesigned thermal sensors into a compact, color-coded card grid with grouping and collapsing controls.
+
+- **Dashboard layout relocation (`agent/assets/dashboard/index.html`).** Moved `#gpu-panel` and `#thermal-panel` below `#overview` (gauges), `#history` (live graph & timeline), and `.metric-band` so high-sensor machines (such as Apple Silicon MacBook Pros with 30–70+ sensors) never push live graphs off-screen.
+- **Color-coded thermal cards (`styles.css`, `ladder-rules.js`, `app.js`).** Replaced the tall vertical single-column list with a responsive multi-column card grid showing Cool (`< 50 °C`, green), Warm (`50–69 °C`, cyan), Hot (`70–84 °C`, amber), and Critical (`≥ 85 °C`, red) tier badges, tinted accents, bold numeric readouts, and thermal fill bars (honoring hardware `max`/`crit` thresholds when present and falling back to a `0–100 °C` scale on threshold-free macOS sensors).
+- **Top-12 hottest default, subsystem grouping, and panel collapse.** Shows the 12 hottest sensors by default with a 1-click **Show all N** toggle, adds a **Hottest / Grouped** switcher (grouping generic macOS/Windows sensors into collapsible `CPU / PMU`, `GPU`, `SoC / Die`, `Storage / NAND`, `Battery / Power`, and `System / Board` buckets sorted by peak temperature, while preserving chip names on multi-chip Linux hosts), and adds a **Collapse / Expand** panel toggle with live `Peak / Avg` header summary persisted in `localStorage`.
+- **Homebrew tap root formula (`Formula/tinytop.rb`).** Added `Formula/tinytop.rb` at the repository root (synced with `packaging/homebrew/tinytop.rb`) so macOS Homebrew 4+ users install cleanly via `brew tap michelabboud/tinytop https://github.com/michelabboud/tinytop && brew install michelabboud/tinytop/tinytop`.
+
 ## 0.29.2 - 2026-12-05
 
 Published **`tinytop`** (along with `tinytop-types`, `tinytop-collectors`, and `tinytop-store`) to **crates.io** so users on Linux, macOS, and Windows can install directly with `cargo install tinytop`.

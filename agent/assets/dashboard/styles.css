@@ -832,60 +832,129 @@ h1 {
   padding: 1rem;
 }
 
-.thermal-chips {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 0.8rem;
-  margin-top: 1rem;
+.thermal-panel--collapsed {
+  padding-bottom: 0.9rem;
 }
 
-.thermal-chip {
+.thermal-heading {
+  align-items: center;
+  gap: 0.75rem 1rem;
+}
+
+.thermal-heading-copy {
   min-width: 0;
+}
+
+.thermal-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+.thermal-mode-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 6px;
   background: var(--panel-bg-strong);
-  padding: 1rem;
+  padding: 0.16rem;
 }
 
-.thermal-chip-name {
-  overflow: hidden;
-  margin: 0 0 0.75rem;
-  color: var(--text);
-  font-size: 0.92rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.thermal-readings {
-  display: grid;
-  gap: 0.6rem;
-}
-
-.thermal-reading {
-  --thermal-accent: var(--cyan);
-  display: grid;
-  grid-template-columns: minmax(100px, 1fr) auto minmax(0, auto);
-  align-items: baseline;
-  gap: 0.25rem 0.75rem;
-  min-width: 0;
-  border-left: 3px solid var(--thermal-accent);
+.thermal-mode-nav button {
+  border: 0;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--surface-3) 42%, transparent);
-  padding: 0.55rem 0.65rem;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 0.28rem 0.62rem;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
 
+.thermal-mode-nav button:hover {
+  color: var(--text);
+}
+
+.thermal-mode-nav button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--cyan) 18%, var(--surface-3));
+  color: var(--text);
+}
+
+.thermal-collapse-button,
+.thermal-expand-button {
+  cursor: pointer;
+}
+
+.thermal-body {
+  margin-top: 0.95rem;
+}
+
+.thermal-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 0.65rem;
+}
+
+.thermal-card {
+  --thermal-accent: var(--green);
+  display: grid;
+  gap: 0.36rem;
+  min-width: 0;
+  border: 1px solid color-mix(in srgb, var(--thermal-accent) 28%, var(--border));
+  border-top: 3px solid var(--thermal-accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--thermal-accent) 8%, var(--panel-bg-strong));
+  padding: 0.65rem 0.72rem 0.6rem;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.thermal-card--cool {
+  --thermal-accent: var(--green);
+}
+
+.thermal-card--warm {
+  --thermal-accent: var(--cyan);
+}
+
+.thermal-card--hot,
 .thermal-reading--warn {
   --thermal-accent: var(--amber);
 }
 
+.thermal-card--critical,
 .thermal-reading--critical {
   --thermal-accent: var(--red);
+  background: color-mix(in srgb, var(--red) 14%, var(--panel-bg-strong));
+  border-color: color-mix(in srgb, var(--red) 46%, var(--border));
+  border-top-color: var(--thermal-accent);
 }
 
-.thermal-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.thermal-card--unknown {
+  --thermal-accent: var(--muted);
+}
+
+.thermal-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.thermal-tier-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--thermal-accent) 18%, transparent);
+  color: var(--thermal-accent);
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  line-height: 1;
+  padding: 0.22rem 0.46rem;
 }
 
 .thermal-value,
@@ -895,19 +964,24 @@ h1 {
 }
 
 .thermal-value {
-  color: var(--text);
+  color: var(--thermal-accent);
+  font-size: 1.08rem;
   font-weight: 800;
+  line-height: 1.1;
 }
 
-.thermal-threshold {
-  min-height: 1em;
-  color: var(--muted);
-  font-size: 0.74rem;
+.thermal-label {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .thermal-bar {
   display: block;
-  grid-column: 1 / -1;
   height: 5px;
   overflow: hidden;
   border-radius: 999px;
@@ -919,6 +993,137 @@ h1 {
   height: 100%;
   border-radius: inherit;
   background: var(--thermal-accent);
+}
+
+.thermal-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  min-height: 1em;
+}
+
+.thermal-chip-tag,
+.thermal-threshold {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.69rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thermal-group-list {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.thermal-group {
+  --thermal-accent: var(--green);
+  border: 1px solid color-mix(in srgb, var(--thermal-accent) 26%, var(--border));
+  border-left: 3px solid var(--thermal-accent);
+  border-radius: 8px;
+  background: var(--panel-bg-strong);
+  overflow: hidden;
+}
+
+.thermal-group--cool {
+  --thermal-accent: var(--green);
+}
+
+.thermal-group--warm {
+  --thermal-accent: var(--cyan);
+}
+
+.thermal-group--hot {
+  --thermal-accent: var(--amber);
+}
+
+.thermal-group--critical {
+  --thermal-accent: var(--red);
+}
+
+.thermal-group--unknown {
+  --thermal-accent: var(--muted);
+}
+
+.thermal-group-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.85rem;
+  width: 100%;
+  border: 0;
+  background: color-mix(in srgb, var(--thermal-accent) 7%, transparent);
+  color: var(--text);
+  padding: 0.68rem 0.85rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.thermal-group-toggle:hover {
+  background: color-mix(in srgb, var(--thermal-accent) 13%, transparent);
+}
+
+.thermal-group-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.thermal-group-chevron {
+  display: inline-block;
+  color: var(--muted);
+  font-size: 0.72rem;
+  transition: transform 140ms ease;
+}
+
+.thermal-group-toggle[aria-expanded="true"] .thermal-group-chevron {
+  transform: rotate(90deg);
+}
+
+.thermal-group-name {
+  font-size: 0.88rem;
+  font-weight: 800;
+}
+
+.thermal-group-count {
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.thermal-group-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.thermal-group-peak {
+  color: var(--thermal-accent);
+  font-weight: 800;
+}
+
+.thermal-group-avg {
+  color: var(--muted);
+}
+
+.thermal-group-body {
+  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  padding: 0.75rem;
+}
+
+.thermal-expand-wrap {
+  display: flex;
+  justify-content: center;
+  margin-top: 0.8rem;
+}
+
+.thermal-expand-button {
+  min-width: 220px;
 }
 
 .gauge-panel {
@@ -3105,17 +3310,13 @@ td {
     grid-template-columns: 1fr;
   }
 
-  .thermal-chips {
-    grid-template-columns: minmax(0, 1fr);
+  .thermal-cards {
+    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
   }
 
-  .thermal-reading {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .thermal-threshold {
-    grid-column: 1 / -1;
-    white-space: normal;
+  .thermal-controls {
+    width: 100%;
+    justify-content: flex-start;
   }
 
   .settings-group,

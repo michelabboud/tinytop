@@ -177,28 +177,6 @@
           </article>
         </section>
 
-        <section class="panel gpu-panel" id="gpu-panel" data-section="overview" aria-label="GPU" hidden>
-          <div class="section-heading">
-            <div>
-              <h2>GPU</h2>
-              <p>Detected adapters, sampled every poll.</p>
-            </div>
-            <span class="mini-stat" id="gpu-count">0 adapters</span>
-          </div>
-          <ul class="gpu-adapters" id="gpu-adapters"></ul>
-        </section>
-
-        <section class="panel thermal-panel" id="thermal-panel" data-section="overview" aria-label="Thermals" hidden>
-          <div class="section-heading">
-            <div>
-              <h2>Thermals</h2>
-              <p>Opt-in CPU chip temperature readings.</p>
-            </div>
-            <span class="mini-stat" id="thermal-count">0 sensors</span>
-          </div>
-          <div class="thermal-chips" id="thermal-groups"></div>
-        </section>
-
         <section class="panel history-panel" id="history" data-section="history">
           <div class="section-heading">
             <div>
@@ -314,6 +292,46 @@
             <strong id="network-io-value">—</strong>
             <span id="network-io-detail">No network I/O data</span>
           </article>
+        </section>
+
+        <section class="panel gpu-panel" id="gpu-panel" data-section="overview" aria-label="GPU" hidden>
+          <div class="section-heading">
+            <div>
+              <h2>GPU</h2>
+              <p>Detected adapters, sampled every poll.</p>
+            </div>
+            <span class="mini-stat" id="gpu-count">0 adapters</span>
+          </div>
+          <ul class="gpu-adapters" id="gpu-adapters"></ul>
+        </section>
+
+        <section class="panel thermal-panel" id="thermal-panel" data-section="overview" aria-label="Thermals" hidden>
+          <div class="section-heading thermal-heading">
+            <div class="thermal-heading-copy">
+              <h2>Thermals</h2>
+              <p id="thermal-summary">Live hardware temperatures, sorted hottest first.</p>
+            </div>
+            <div class="thermal-controls">
+              <nav class="thermal-mode-nav" aria-label="Thermal view mode">
+                <button type="button" data-thermal-mode="cards" aria-pressed="true">Hottest</button>
+                <button type="button" data-thermal-mode="grouped" aria-pressed="false">Grouped</button>
+              </nav>
+              <span class="mini-stat" id="thermal-count">0 sensors</span>
+              <button
+                type="button"
+                class="mini-button secondary thermal-collapse-button"
+                id="thermal-collapse-button"
+                aria-expanded="true"
+                aria-controls="thermal-body"
+              >Collapse</button>
+            </div>
+          </div>
+          <div class="thermal-body" id="thermal-body">
+            <div class="thermal-groups" id="thermal-groups"></div>
+            <div class="thermal-expand-wrap" id="thermal-expand-wrap" hidden>
+              <button type="button" class="mini-button secondary thermal-expand-button" id="thermal-expand-button"></button>
+            </div>
+          </div>
         </section>
 
         <section class="content-grid">

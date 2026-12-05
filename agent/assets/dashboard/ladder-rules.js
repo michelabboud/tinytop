@@ -143,16 +143,155 @@ function usableSensorThreshold(value) {
   return Number.isFinite(value) && value > 0 && value <= 200;
 }
 
+export const THERMAL_TOP_CARD_LIMIT = 12;
+
+export const THERMAL_TIER_THRESHOLDS = Object.freeze({
+  warm: 50,
+  hot: 70,
+  critical: 85,
+  fallbackCeiling: 100,
+});
+
+const GENERIC_THERMAL_CHIPS = new Set(["macos", "apple", "windows", "sysinfo", "unknown", ""]);
+
 export function sensorBarPercent(value, max, crit) {
   const ceiling = usableSensorThreshold(crit) ? crit : usableSensorThreshold(max) ? max : null;
   if (ceiling === null || !Number.isFinite(value)) return null;
   return Math.min(100, Math.max(0, (value / ceiling) * 100));
 }
 
+export function sensorCardBarPercent(value, max, crit) {
+  const explicit = sensorBarPercent(value, max, crit);
+  if (explicit !== null) return explicit;
+  if (!Number.isFinite(value)) return null;
+  return Math.min(100, Math.max(0, (value / THERMAL_TIER_THRESHOLDS.fallbackCeiling) * 100));
+}
+
 export function sensorSeverity(value, max, crit) {
   if (usableSensorThreshold(crit) && Number.isFinite(value) && value >= crit) return "critical";
   if (usableSensorThreshold(max) && Number.isFinite(value) && value >= max) return "warn";
   return "normal";
+}
+
+export function sensorThermalTier(value, max, crit) {
+  if (!Number.isFinite(value)) return "unknown";
+  if (usableSensorThreshold(crit) && value >= crit) return "critical";
+  if (usableSensorThreshold(max) && value >= max) return "hot";
+  if (value >= THERMAL_TIER_THRESHOLDS.critical) return "critical";
+  if (value >= THERMAL_TIER_THRESHOLDS.hot) return "hot";
+  if (value >= THERMAL_TIER_THRESHOLDS.warm) return "warm";
+  return "cool";
+}
+
+export function sensorThermalTierLabel(tier) {
+  switch (tier) {
+    case "critical":
+      return "CRIT";
+    case "hot":
+      return "HOT";
+    case "warm":
+      return "WARM";
+    case "cool":
+      return "COOL";
+    default:
+      return "—";
+  }
+}
+
+export function sortSensorsByTemperature(sensors) {
+  if (!Array.isArray(sensors) || sensors.length === 0) return [];
+  return [...sensors].sort((a, b) => {
+    const aFinite = Number.isFinite(a?.value);
+    const bFinite = Number.isFinite(b?.value);
+    if (aFinite !== bFinite) return aFinite ? -1 : 1;
+    if (aFinite && bFinite && b.value !== a.value) return b.value - a.value;
+    const labelDiff = String(a?.label ?? "").localeCompare(String(b?.label ?? ""));
+    if (labelDiff !== 0) return labelDiff;
+    return String(a?.chip ?? "").localeCompare(String(b?.chip ?? ""));
+  });
+}
+
+export function summarizeSensors(sensors) {
+  const list = Array.isArray(sensors) ? sensors : [];
+  if (list.length === 0) {
+    return { count: 0, peak: null, average: null, hotCount: 0, criticalCount: 0 };
+  }
+  const sorted = sortSensorsByTemperature(list);
+  let sum = 0;
+  let finiteCount = 0;
+  let hotCount = 0;
+  let criticalCount = 0;
+  for (const sensor of sorted) {
+    const tier = sensorThermalTier(sensor?.value, sensor?.max, sensor?.crit);
+    if (tier === "critical") criticalCount += 1;
+    else if (tier === "hot") hotCount += 1;
+    if (Number.isFinite(sensor?.value)) {
+      sum += sensor.value;
+      finiteCount += 1;
+    }
+  }
+  const hottest = sorted[0];
+  const peak =
+    hottest && Number.isFinite(hottest.value)
+      ? {
+          label: String(hottest.label ?? "Sensor"),
+          chip: String(hottest.chip ?? ""),
+          value: hottest.value,
+          tier: sensorThermalTier(hottest.value, hottest.max, hottest.crit),
+        }
+      : null;
+  return {
+    count: list.length,
+    peak,
+    average: finiteCount > 0 ? sum / finiteCount : null,
+    hotCount,
+    criticalCount,
+  };
+}
+
+export function classifySensorSubsystem(sensor) {
+  const chip = typeof sensor?.chip === "string" ? sensor.chip.trim() : "";
+  const chipLower = chip.toLowerCase();
+  if (chip.length > 0 && !GENERIC_THERMAL_CHIPS.has(chipLower)) {
+    return chip;
+  }
+  const label = String(sensor?.label ?? "");
+  if (/\bgpu\b|agx|radeon|amdgpu|nvidia|gfx/i.test(label)) return "GPU";
+  if (/\bcpu\b|\bcore\b|package|tdie|tctl|tccd|p-?core|e-?core|peci|efficiency|performance/i.test(label)) {
+    return "CPU / PMU";
+  }
+  if (/\bsoc\b|\bmtr\b|\bane\b|\bisp\b|disp|tdev|pmgr|\bdie\b/i.test(label)) return "SoC / Die";
+  if (/\bnand\b|\bnvme\b|\bssd\b|\bdisk\b|\bdrive\b|composite/i.test(label)) return "Storage / NAND";
+  if (/\bbatt|charger|gas gauge|power|vrm|psu|\bpmu\b/i.test(label)) return "Battery / Power";
+  return "System / Board";
+}
+
+export function groupSensorsForDisplay(sensors) {
+  const sorted = sortSensorsByTemperature(sensors);
+  if (sorted.length === 0) return [];
+  const buckets = new Map();
+  for (const sensor of sorted) {
+    const name = classifySensorSubsystem(sensor);
+    if (!buckets.has(name)) buckets.set(name, []);
+    buckets.get(name).push(sensor);
+  }
+  return Array.from(buckets, ([name, readings]) => {
+    const summary = summarizeSensors(readings);
+    return {
+      key: name.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "") || "other",
+      name,
+      readings,
+      count: readings.length,
+      peak: summary.peak,
+      average: summary.average,
+      tier: summary.peak?.tier ?? "unknown",
+    };
+  }).sort((a, b) => {
+    const aPeak = Number.isFinite(a.peak?.value) ? a.peak.value : -Infinity;
+    const bPeak = Number.isFinite(b.peak?.value) ? b.peak.value : -Infinity;
+    if (bPeak !== aPeak) return bPeak - aPeak;
+    return a.name.localeCompare(b.name);
+  });
 }
 
 export function groupSensorsByChip(sensors) {

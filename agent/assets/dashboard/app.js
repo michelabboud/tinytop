@@ -29,6 +29,7 @@ import {
   groupMetricRegistry,
   groupProcessesByApp,
   groupSensorsByChip,
+  groupSensorsForDisplay,
   formatPressureValue,
   formatResourceAttributes,
   historyWindowFor,
@@ -48,11 +49,17 @@ import {
   processCounterText,
   processViewFor,
   sensorBarPercent,
+  sensorCardBarPercent,
   sensorSeverity,
+  sensorThermalTier,
+  sensorThermalTierLabel,
   settingsIntegrityErrors,
   settingsPutPayload,
   shouldFetchCoverage,
   sortProcessRows,
+  sortSensorsByTemperature,
+  summarizeSensors,
+  THERMAL_TOP_CARD_LIMIT,
   thermalCapabilityFrom,
   alertsCapabilityFrom,
   interfacesCapabilityFrom,
@@ -94,6 +101,8 @@ const STORAGE_KEYS = {
   processGroupMode: "tinytop.processGroupMode",
   processDensity: "tinytop.processDensity",
   filesystemShowSystem: "tinytop.filesystemShowSystem",
+  thermalViewMode: "tinytop.thermalViewMode",
+  thermalCollapsed: "tinytop.thermalCollapsed",
   lastSection: "tinytop.lastSection",
   settingsTab: "tinytop.settingsTab",
   // One object keyed by parent tab, not one key per row: the Metrics row is
@@ -101,6 +110,7 @@ const STORAGE_KEYS = {
   settingsSubTabs: "tinytop.settingsSubTabs",
 };
 const THEMES = new Set(["midnight", "matrix", "aurora", "solar", "ember"]);
+const THERMAL_VIEW_MODES = new Set(["cards", "grouped"]);
 const THEME_ALIASES = new Map([
   ["dark", "midnight"],
   ["light", "solar"],
@@ -349,6 +359,12 @@ const state = {
   expandedProcessGroups: new Set(),
   processDensity: "comfortable",
   filesystemShowSystem: false,
+  thermalViewMode: "cards",
+  thermalCollapsed: false,
+  thermalShowAll: false,
+  thermalExpandedGroups: new Set(),
+  thermalExpandedInitialized: false,
+  renderedSensors: [],
   filesystemHistory: [],
   filesystemHistoryFetchedAtMs: 0,
   filesystemHistoryInFlight: false,
@@ -423,8 +439,14 @@ const elements = {
   gpuCount: document.querySelector("#gpu-count"),
   gpuAdapters: document.querySelector("#gpu-adapters"),
   thermalPanel: document.querySelector("#thermal-panel"),
+  thermalSummary: document.querySelector("#thermal-summary"),
   thermalCount: document.querySelector("#thermal-count"),
+  thermalBody: document.querySelector("#thermal-body"),
   thermalGroups: document.querySelector("#thermal-groups"),
+  thermalCollapseButton: document.querySelector("#thermal-collapse-button"),
+  thermalModeButtons: [...document.querySelectorAll("[data-thermal-mode]")],
+  thermalExpandWrap: document.querySelector("#thermal-expand-wrap"),
+  thermalExpandButton: document.querySelector("#thermal-expand-button"),
   loadOne: document.querySelector("#load-one"),
   loadContext: document.querySelector("#load-context"),
   threadCount: document.querySelector("#thread-count"),
@@ -2527,64 +2549,198 @@ function renderGpus(gpus) {
 function renderThermals(sensors) {
   const list = Array.isArray(sensors) ? sensors : [];
   if (!elements.thermalPanel) return;
+  if (state) state.renderedSensors = list;
   elements.thermalPanel.hidden = list.length === 0;
   elements.thermalPanel.dataset.hasThermal = String(list.length > 0);
   if (state.daemonSettings.enabledSections.overview === false) elements.thermalPanel.hidden = true;
   setText(elements.thermalCount, `${list.length} ${list.length === 1 ? "sensor" : "sensors"}`);
+
+  const viewMode = state.thermalViewMode === "grouped" ? "grouped" : "cards";
+  const collapsed = Boolean(state.thermalCollapsed);
+  const showAll = Boolean(state.thermalShowAll);
+  const summary = summarizeSensors(list);
+
+  if (summary.peak) {
+    const parts = [`Peak ${formatSensorValue(summary.peak.value)} (${summary.peak.label})`];
+    if (Number.isFinite(summary.average)) {
+      parts.push(`Avg ${formatSensorValue(summary.average)}`);
+    }
+    if (summary.criticalCount > 0) {
+      parts.push(`${summary.criticalCount} critical`);
+    } else if (summary.hotCount > 0) {
+      parts.push(`${summary.hotCount} hot`);
+    }
+    setText(elements.thermalSummary, parts.join(" · "));
+  } else {
+    setText(elements.thermalSummary, "Live hardware temperatures, sorted hottest first.");
+  }
+
+  elements.thermalPanel.classList?.toggle("thermal-panel--collapsed", collapsed);
+  if (elements.thermalBody) elements.thermalBody.hidden = collapsed;
+  if (elements.thermalCollapseButton) {
+    elements.thermalCollapseButton.setAttribute("aria-expanded", String(!collapsed));
+    elements.thermalCollapseButton.textContent = collapsed ? "Expand" : "Collapse";
+  }
+  for (const button of elements.thermalModeButtons ?? []) {
+    button.setAttribute("aria-pressed", String(button.dataset?.thermalMode === viewMode));
+  }
+
   if (!elements.thermalGroups) return;
+  if (list.length === 0 || collapsed) {
+    if (elements.thermalExpandWrap) elements.thermalExpandWrap.hidden = true;
+    if (list.length === 0) elements.thermalGroups.replaceChildren();
+    return;
+  }
 
-  elements.thermalGroups.replaceChildren(
-    ...groupSensorsByChip(list).map((group) => {
-      const chip = document.createElement("section");
-      const heading = document.createElement("h3");
-      const readings = document.createElement("div");
-      chip.className = "thermal-chip";
-      heading.className = "thermal-chip-name";
-      heading.textContent = group.chip;
-      readings.className = "thermal-readings";
+  const createSensorCard = (sensor) => {
+    const severity = sensorSeverity(sensor.value, sensor.max, sensor.crit);
+    const tier = sensorThermalTier(sensor.value, sensor.max, sensor.crit);
+    const tierLabel = sensorThermalTierLabel(tier);
+    const severityLabel = severity === "warn" ? "warning" : severity;
+    const valueText = formatSensorValue(sensor.value);
+    const thresholdText = formatSensorThreshold(sensor.max, sensor.crit);
+    const percent = sensorCardBarPercent(sensor.value, sensor.max, sensor.crit);
+    const chipName = typeof sensor.chip === "string" && sensor.chip.length > 0 ? sensor.chip : "unknown";
 
-      readings.replaceChildren(
-        ...group.readings.map((sensor) => {
-          const severity = sensorSeverity(sensor.value, sensor.max, sensor.crit);
-          const severityLabel = severity === "warn" ? "warning" : severity;
-          const valueText = formatSensorValue(sensor.value);
-          const thresholdText = formatSensorThreshold(sensor.max, sensor.crit);
-          const percent = sensorBarPercent(sensor.value, sensor.max, sensor.crit);
-          const row = document.createElement("div");
-          const label = document.createElement("strong");
-          const value = document.createElement("span");
-          const threshold = document.createElement("span");
-          row.className = `thermal-reading thermal-reading--${severity}`;
-          row.dataset.severity = severity;
-          row.setAttribute(
-            "aria-label",
-            `${group.chip} ${sensor.label}: ${valueText}${thresholdText ? `; ${thresholdText}` : ""}; state ${severityLabel}`,
-          );
-          label.className = "thermal-label";
-          label.textContent = sensor.label;
-          value.className = "thermal-value";
-          value.textContent = valueText;
-          threshold.className = "thermal-threshold";
-          threshold.textContent = thresholdText;
-          row.append(label, value, threshold);
+    const card = document.createElement("article");
+    const top = document.createElement("div");
+    const badge = document.createElement("span");
+    const value = document.createElement("strong");
+    const label = document.createElement("div");
+    const meta = document.createElement("div");
+    const chipTag = document.createElement("span");
+    const threshold = document.createElement("span");
 
-          if (percent !== null) {
-            const bar = document.createElement("span");
-            const fill = document.createElement("span");
-            bar.className = "thermal-bar";
-            bar.setAttribute("aria-hidden", "true");
-            fill.className = `thermal-bar-fill thermal-bar-fill--${severity}`;
-            fill.style.setProperty("width", `${percent}%`);
-            bar.append(fill);
-            row.append(bar);
-          }
-          return row;
-        }),
-      );
-      chip.append(heading, readings);
-      return chip;
-    }),
-  );
+    card.className = `thermal-card thermal-card--${tier} thermal-reading thermal-reading--${severity}`;
+    card.dataset.severity = severity;
+    card.dataset.tier = tier;
+    card.setAttribute(
+      "aria-label",
+      `${chipName} ${sensor.label}: ${valueText}${thresholdText ? `; ${thresholdText}` : ""}; state ${severityLabel}`,
+    );
+
+    top.className = "thermal-card-top";
+    badge.className = "thermal-tier-badge";
+    badge.textContent = tierLabel;
+    value.className = "thermal-value";
+    value.textContent = valueText;
+    top.append(badge, value);
+
+    label.className = "thermal-label";
+    label.textContent = sensor.label;
+    label.title = `${chipName} · ${sensor.label}`;
+
+    meta.className = "thermal-card-meta";
+    chipTag.className = "thermal-chip-tag";
+    chipTag.textContent = chipName;
+    threshold.className = "thermal-threshold";
+    threshold.textContent = thresholdText;
+    meta.append(chipTag, threshold);
+
+    card.append(top, label);
+
+    if (percent !== null) {
+      const bar = document.createElement("span");
+      const fill = document.createElement("span");
+      bar.className = "thermal-bar";
+      bar.setAttribute("aria-hidden", "true");
+      fill.className = `thermal-bar-fill thermal-bar-fill--${tier}`;
+      fill.style.setProperty("width", `${percent}%`);
+      bar.append(fill);
+      card.append(bar);
+    }
+
+    card.append(meta);
+    return card;
+  };
+
+  if (viewMode === "grouped") {
+    const groups = groupSensorsForDisplay(list);
+    if (state.thermalExpandedGroups && !state.thermalExpandedInitialized) {
+      state.thermalExpandedInitialized = true;
+      groups.forEach((group, index) => {
+        if (index === 0 || group.tier === "hot" || group.tier === "critical") {
+          state.thermalExpandedGroups.add(group.key);
+        }
+      });
+    }
+    const container = document.createElement("div");
+    container.className = "thermal-group-list";
+    container.replaceChildren(
+      ...groups.map((group) => {
+        const expanded = state.thermalExpandedGroups ? state.thermalExpandedGroups.has(group.key) : true;
+        const section = document.createElement("section");
+        const toggle = document.createElement("button");
+        const titleWrap = document.createElement("span");
+        const chevron = document.createElement("span");
+        const name = document.createElement("span");
+        const count = document.createElement("span");
+        const stats = document.createElement("span");
+        const peak = document.createElement("span");
+        const avg = document.createElement("span");
+        const body = document.createElement("div");
+        const grid = document.createElement("div");
+
+        section.className = `thermal-group thermal-group--${group.tier}`;
+        section.dataset.groupKey = group.key;
+        section.dataset.tier = group.tier;
+
+        toggle.type = "button";
+        toggle.className = "thermal-group-toggle";
+        toggle.dataset.thermalGroupToggle = group.key;
+        toggle.setAttribute("aria-expanded", String(expanded));
+
+        titleWrap.className = "thermal-group-title-wrap";
+        chevron.className = "thermal-group-chevron";
+        chevron.setAttribute("aria-hidden", "true");
+        chevron.textContent = "▸";
+        name.className = "thermal-group-name";
+        name.textContent = group.name;
+        count.className = "thermal-group-count";
+        count.textContent = `${group.count} ${group.count === 1 ? "sensor" : "sensors"}`;
+        titleWrap.append(chevron, name, count);
+
+        stats.className = "thermal-group-stats";
+        peak.className = "thermal-group-peak";
+        peak.textContent = group.peak ? `Peak ${formatSensorValue(group.peak.value)}` : "—";
+        avg.className = "thermal-group-avg";
+        avg.textContent = Number.isFinite(group.average) ? `Avg ${formatSensorValue(group.average)}` : "";
+        stats.append(peak, avg);
+
+        toggle.append(titleWrap, stats);
+
+        body.className = "thermal-group-body";
+        body.hidden = !expanded;
+        grid.className = "thermal-cards";
+        grid.replaceChildren(...group.readings.map(createSensorCard));
+        body.append(grid);
+
+        section.append(toggle, body);
+        return section;
+      }),
+    );
+    elements.thermalGroups.replaceChildren(container);
+    if (elements.thermalExpandWrap) elements.thermalExpandWrap.hidden = true;
+    return;
+  }
+
+  const sorted = sortSensorsByTemperature(list);
+  const limit = Number.isFinite(THERMAL_TOP_CARD_LIMIT) ? THERMAL_TOP_CARD_LIMIT : 12;
+  const visible = showAll || sorted.length <= limit ? sorted : sorted.slice(0, limit);
+  const grid = document.createElement("div");
+  grid.className = "thermal-cards";
+  grid.replaceChildren(...visible.map(createSensorCard));
+  elements.thermalGroups.replaceChildren(grid);
+
+  if (elements.thermalExpandWrap && elements.thermalExpandButton) {
+    const hasOverflow = sorted.length > limit;
+    elements.thermalExpandWrap.hidden = !hasOverflow;
+    if (hasOverflow) {
+      elements.thermalExpandButton.textContent = showAll
+        ? `Show top ${limit} hottest`
+        : `Show all ${sorted.length} sensors (${sorted.length - limit} more)`;
+    }
+  }
 }
 
 // Shows which list is on screen and whether the other one exists for this
@@ -3875,6 +4031,8 @@ function applyInitialBrowserSettings(settings) {
   state.processDensity = readStoredValue(STORAGE_KEYS.processDensity, "comfortable", PROCESS_DENSITIES);
   state.filesystemShowSystem = readStoredBoolean(STORAGE_KEYS.filesystemShowSystem, false);
   setCheckboxValue(elements.filesystemShowSystem, state.filesystemShowSystem);
+  state.thermalViewMode = readStoredValue(STORAGE_KEYS.thermalViewMode, "cards", THERMAL_VIEW_MODES);
+  state.thermalCollapsed = readStoredBoolean(STORAGE_KEYS.thermalCollapsed, false);
   syncProcessControls();
 }
 
@@ -5010,6 +5168,37 @@ elements.filesystemShowSystem?.addEventListener("change", () => {
   state.filesystemShowSystem = Boolean(elements.filesystemShowSystem.checked);
   storeValue(STORAGE_KEYS.filesystemShowSystem, String(state.filesystemShowSystem));
   renderSelectedSample();
+});
+
+for (const button of elements.thermalModeButtons) {
+  button.addEventListener("click", () => {
+    const mode = button.dataset.thermalMode;
+    if (!THERMAL_VIEW_MODES.has(mode)) return;
+    state.thermalViewMode = mode;
+    storeValue(STORAGE_KEYS.thermalViewMode, mode);
+    renderThermals(state.renderedSensors);
+  });
+}
+
+elements.thermalCollapseButton?.addEventListener("click", () => {
+  state.thermalCollapsed = !state.thermalCollapsed;
+  storeValue(STORAGE_KEYS.thermalCollapsed, String(state.thermalCollapsed));
+  renderThermals(state.renderedSensors);
+});
+
+elements.thermalExpandButton?.addEventListener("click", () => {
+  state.thermalShowAll = !state.thermalShowAll;
+  renderThermals(state.renderedSensors);
+});
+
+elements.thermalGroups?.addEventListener("click", (event) => {
+  const toggle = event.target?.closest?.("[data-thermal-group-toggle]");
+  if (!toggle) return;
+  const key = toggle.dataset.thermalGroupToggle;
+  if (!key) return;
+  if (state.thermalExpandedGroups.has(key)) state.thermalExpandedGroups.delete(key);
+  else state.thermalExpandedGroups.add(key);
+  renderThermals(state.renderedSensors);
 });
 
 elements.processSearch?.addEventListener("input", () => {
