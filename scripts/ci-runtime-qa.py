@@ -77,27 +77,29 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
     print(f"[QA] Binary: {binary_path}")
     print(f"[QA] Expected OS: {expected_os}, version: {expected_version}")
 
+    expected_port = "4275" if expected_os == "windows" else "4274"
     # 1. --version, --help, service render & --llm-guide smoke checks
-    ver_res = subprocess.run([str(binary_path), "--version"], capture_output=True, text=True, timeout=15)
+    ver_res = subprocess.run([str(binary_path), "--version"], capture_output=True, text=True, encoding="utf-8", timeout=15)
     assert ver_res.returncode == 0, f"--version failed: {ver_res.stderr}"
     assert expected_version in ver_res.stdout, f"expected {expected_version} in --version: {ver_res.stdout}"
 
-    help_res = subprocess.run([str(binary_path), "--help"], capture_output=True, text=True, timeout=15)
+    help_res = subprocess.run([str(binary_path), "--help"], capture_output=True, text=True, encoding="utf-8", timeout=15)
     assert help_res.returncode == 0, f"--help failed: {help_res.stderr}"
     assert "serve" in help_res.stdout and "--allow-remote" in help_res.stdout and "--llm-guide" in help_res.stdout, (
         "missing serve/--allow-remote/--llm-guide in --help"
     )
     print("[QA] PASS: --version & --help")
 
-    svc_res = subprocess.run([str(binary_path), "service", "render"], capture_output=True, text=True, timeout=15)
+    svc_res = subprocess.run([str(binary_path), "service", "render"], capture_output=True, text=True, encoding="utf-8", timeout=15)
     assert svc_res.returncode == 0, f"service render failed: {svc_res.stderr}"
-    assert "serve" in svc_res.stdout and "4274" in svc_res.stdout, f"unexpected service render: {svc_res.stdout}"
+    assert "serve" in svc_res.stdout and expected_port in svc_res.stdout, f"unexpected service render: {svc_res.stdout}"
     print("[QA] PASS: service render")
 
     guide_res = subprocess.run(
         [str(binary_path), "--llm-guide", "--full"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=20,
     )
     assert guide_res.returncode == 0, f"--llm-guide --full failed: {guide_res.stderr}"
@@ -115,6 +117,7 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
             [str(binary_path), "serve", "--host", "0.0.0.0", "--port", "4299", "--sqlite", str(db_path)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=15,
         )
         assert remote_res.returncode != 0, "0.0.0.0 bind without --allow-remote must fail"
@@ -128,6 +131,7 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
             [str(binary_path), "collect", "--json"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=30,
         )
         assert collect_res.returncode == 0, f"collect --json failed: {collect_res.stderr}"
@@ -298,6 +302,7 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
                 [str(binary_path), "port", "check", "--host", "127.0.0.1", "--port", str(port), "--json"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=10,
             )
             assert pc_self.returncode == 0, f"port check on live daemon failed: {pc_self.stderr}"
@@ -321,6 +326,7 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
                     ],
                     capture_output=True,
                     text=True,
+                    encoding="utf-8",
                     timeout=10,
                 )
                 assert pc_busy.returncode == 0, f"port check --pick-free failed: {pc_busy.stderr}"
@@ -334,6 +340,7 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
                 [str(binary_path), "db", "stats", "--sqlite", str(db_path), "--json"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             assert stats_res.returncode == 0, f"db stats failed: {stats_res.stderr}"
@@ -345,6 +352,7 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
                 [str(binary_path), "db", "backup", str(backup_path), "--sqlite", str(db_path)],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=15,
             )
             assert backup_res.returncode == 0, f"db backup failed: {backup_res.stderr}"
