@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.28.1 - 2026-12-05
+
+Built-in AI agent skill installer (`tinytop skill` / `tinytop integration`) and seamless upgrade restarts in `install.sh`.
+
+- **Built-in Agent Skill / integration installer (`agent/crates/tinytop-agent/src/skill.rs`).** Compiled `skills/tinytop/SKILL.md` directly into the `tinytop` binary and added `tinytop skill status|install|uninstall|print` (alias: `tinytop integration`, shortcut: `tinytop --skill`) supporting 18 AI coding harnesses (`agents`, `claude`, `codex`, `antigravity`, `cursor`, `grok`, `opencode`, `copilot`, `windsurf`, `roo`, `cline`, `amp`, `goose`, `droid`, `qwen`, `kimi`, `kilo`, `pi`), `all` (detected harnesses + shared `agents`), `--dir <path>`, `--outdated-only`, `--dry-run`, and `--json`.
+- **Seamless upgrade restarts in `install.sh`.** Staged verified binaries inside `$INSTALL_DIR/.tinytop.new.$$` before `mv -f` for same-filesystem atomic swaps (preventing `ETXTBSY`), switched Linux `--service` upgrades to `enable` + `restart`, automatically restarted already-active `systemd --user` / `launchd` services during plain upgrades, and added clear restart guidance for unmanaged foreground daemons.
+
 ## 0.28.0 - 2026-12-05
 
 Pure-Rust **`tinytop`** single-binary CLI, archived legacy Bun runtime, native cross-platform service management, built-in `--llm-guide`, and fleet-style ANSI/plain help.
