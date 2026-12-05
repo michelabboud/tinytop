@@ -21,12 +21,20 @@ curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.s
 
 Open `http://127.0.0.1:4274`. (Omit `-s -- --service` to install `~/.local/bin/tinytop` only; re-running `install.sh` on an upgrade automatically restarts an active LaunchAgent.)
 
-### Option 2: Build locally from source + `launchd` LaunchAgent
+### Option 2: Cargo (crates.io) or build from source + `launchd` LaunchAgent
+
+```bash
+cargo install tinytop
+tinytop service install --now
+tinytop status
+```
+
+Or compile from a local git clone:
 
 ```bash
 git clone https://github.com/michelabboud/tinytop.git
 cd tinytop
-cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent --no-default-features --features macos-collector
+cargo build --release --manifest-path agent/Cargo.toml -p tinytop
 install -m 755 agent/target/release/tinytop ~/.local/bin/tinytop
 tinytop service install --now
 tinytop status
@@ -40,12 +48,13 @@ If macOS Gatekeeper quarantines a manually downloaded unsigned release binary, c
 xattr -d com.apple.quarantine ~/.local/bin/tinytop
 ```
 
-### Option 3: Homebrew formula
+### Option 3: Homebrew tap
 
-A ready-to-use Homebrew formula lives at [`packaging/homebrew/tinytop.rb`](../../packaging/homebrew/tinytop.rb):
+Homebrew 4+ installs third-party formulae through a tap (direct remote URLs and bare local `.rb` paths are blocked by Homebrew). TinyTop ships [`Formula/tinytop.rb`](../../Formula/tinytop.rb) at the repository root so this repository works directly as a Homebrew tap:
 
 ```bash
-brew install --formula ./packaging/homebrew/tinytop.rb
+brew tap michelabboud/tinytop https://github.com/michelabboud/tinytop
+brew install michelabboud/tinytop/tinytop
 brew services start tinytop
 ```
 

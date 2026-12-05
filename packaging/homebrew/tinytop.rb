@@ -5,19 +5,21 @@ class Tinytop < Formula
   license "Apache-2.0"
 
   on_macos do
-    if Hardware::CPU.arm?
+    on_arm do
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-macos-aarch64"
-      sha256 "2def7e02be3e6804956025d9cfd36b361d60466c3c456199c455e3943bee8d3f"
-    else
+      sha256 "5392c858fdfaf7bcbb09a5b7209f31963264d28485ca2f0a177c461b5129c717"
+    end
+
+    on_intel do
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-macos-x86_64"
-      sha256 "f5cde144d93fbf122fdbe544542e618a873fca8843ee992c2de4e14f4e98699c"
+      sha256 "9277384194c1d0a6de33c32fd1959b7fe1e4af829f0e1c2d30b01d0029303c52"
     end
   end
 
   on_linux do
-    if Hardware::CPU.intel?
+    on_intel do
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-linux-x86_64"
-      sha256 "d51bf06f21e11a885845916b4e1e7593edcaa17d76c06d4f996850142afee4c7"
+      sha256 "dde9bfa824632263951190209f487008f060a5c0ce581f3eb13efd5f3dabc3f5"
     end
   end
 

@@ -15,7 +15,9 @@ describe("cross-platform packaging manifests (Track 4D)", () => {
   });
 
   test("Homebrew formula matches VERSION and covers macOS ARM64, macOS Intel, and Linux", () => {
-    const formula = readFileSync("packaging/homebrew/tinytop.rb", "utf8");
+    const formula = readFileSync("Formula/tinytop.rb", "utf8");
+    const packagingMirror = readFileSync("packaging/homebrew/tinytop.rb", "utf8");
+    expect(packagingMirror).toBe(formula);
     expect(formula).toContain(`version "${VERSION}"`);
     expect(formula).toContain("tinytop-macos-aarch64");
     expect(formula).toContain("tinytop-macos-x86_64");

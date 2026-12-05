@@ -55,7 +55,8 @@ Then open **http://127.0.0.1:4274** in your browser.
 ### macOS — Homebrew
 
 ```bash
-brew install --formula ./packaging/homebrew/tinytop.rb
+brew tap michelabboud/tinytop https://github.com/michelabboud/tinytop
+brew install michelabboud/tinytop/tinytop
 brew services start tinytop
 ```
 
