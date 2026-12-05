@@ -94,7 +94,7 @@ jobs:
           cargo --version
 
       - name: Build TinyTop binary
-        run: cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent --no-default-features --features ${{ matrix.features }}
+        run: cargo build --release --manifest-path agent/Cargo.toml -p tinytop --no-default-features --features ${{ matrix.features }}
 
       - name: Run native collector unit tests
         run: cargo test --manifest-path agent/Cargo.toml -p tinytop-collectors --no-default-features --features ${{ matrix.features }} --lib

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.2 - 2026-12-05
+
+Published **`tinytop`** (along with `tinytop-types`, `tinytop-collectors`, and `tinytop-store`) to **crates.io** so users on Linux, macOS, and Windows can install directly with `cargo install tinytop`.
+
+- **crates.io workspace packaging (`agent/Cargo.toml`).** Promoted `agent/Cargo.toml` to the root `tinytop` package (retiring the separate `tinytop-agent` manifest), added crates.io metadata (`description`, `homepage`, `readme`, `keywords`, `categories`, versioned internal workspace dependencies, and explicit `include`), bundled `agent/assets/SKILL.md` with compile-time and unit-test byte-equality checks against `skills/tinytop/SKILL.md`, and switched version lookups to `env!("CARGO_PKG_VERSION")`.
+- **Cross-platform default collector features.** Enabled `default = ["linux-collector", "macos-collector", "windows-collector"]` on `tinytop` and `tinytop-collectors` (all OS-specific crates remain target-gated via `target.'cfg(target_os = ...)'`), so `cargo install tinytop` builds the native collector out of the box on Linux, macOS, and Windows.
+- **Self-contained crate tests.** Moved `thermal_end_to_end.rs` into the root `tinytop` integration test suite using `tinytop_collectors::thermal` so `tinytop-store` has no cross-crate relative `include!` paths.
+- **Security dependency refresh (`cargo audit` clean).** Updated `sqlx` (`0.9.0` → `0.9.1`, bringing `libsqlite3-sys` to `0.40.0`), `rustix` (`1.1.4` → `1.1.6`), `tokio` (`1.52.3` → `1.54.1`), and transitive lockfile dependencies (`rustls`, `rustls-webpki`, `webpki-root-certs`, `quinn-proto`, `quinn-udp`, `ctutils`, `url`) to clear all 15 RustSec advisories and warnings (`RUSTSEC-2026-0459`, `RUSTSEC-2026-0385`, `RUSTSEC-2026-0338`, `RUSTSEC-2026-0340`, `RUSTSEC-2026-0343`, `RUSTSEC-2026-0523`, `RUSTSEC-2026-0524`, `RUSTSEC-2026-0538`, `RUSTSEC-2026-0285`, `RUSTSEC-2026-0346`, `RUSTSEC-2026-0348`, `RUSTSEC-2026-0349`, `RUSTSEC-2026-0382`, `RUSTSEC-2026-0383`, `RUSTSEC-2026-0592`, `RUSTSEC-2026-0486`, `RUSTSEC-2026-0386`).
+
 ## 0.29.1 - 2026-12-05
 
 Dashboard UI polish fixing hover cursors and opacity on all toggle switches and checkboxes.

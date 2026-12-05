@@ -18,11 +18,12 @@ pub mod process_rank;
     allow(dead_code)
 )]
 pub(crate) mod sysinfo_helpers;
+#[doc(hidden)]
 #[cfg_attr(
     not(all(feature = "linux-collector", target_os = "linux")),
     allow(dead_code)
 )]
-pub(crate) mod thermal;
+pub mod thermal;
 #[cfg(all(feature = "windows-collector", target_os = "windows"))]
 pub mod windows;
 

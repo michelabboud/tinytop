@@ -16,7 +16,7 @@ const EMBEDDED_DASHBOARD_ASSETS: &[&str] = &[
 ];
 
 fn main() {
-    let assets_root = Path::new("../../assets/dashboard");
+    let assets_root = Path::new("assets/dashboard");
     let mut hasher = Sha256::new();
 
     for rel_path in EMBEDDED_DASHBOARD_ASSETS {
@@ -38,7 +38,7 @@ fn main() {
     let digest = hasher.finalize_hex();
     println!("cargo:rustc-env=TINYTOP_DASHBOARD_ASSETS_SHA256={digest}");
 
-    let skill_path = Path::new("../../../skills/tinytop/SKILL.md");
+    let skill_path = Path::new("assets/SKILL.md");
     println!("cargo:rerun-if-changed={}", skill_path.display());
     let skill_bytes = fs::read(skill_path).unwrap_or_else(|error| {
         panic!(
@@ -46,6 +46,20 @@ fn main() {
             skill_path.display()
         )
     });
+    let repo_skill_path = Path::new("../skills/tinytop/SKILL.md");
+    if repo_skill_path.exists() {
+        println!("cargo:rerun-if-changed={}", repo_skill_path.display());
+        let repo_skill_bytes = fs::read(repo_skill_path).unwrap_or_else(|error| {
+            panic!(
+                "failed to read repository agent skill {}: {error}",
+                repo_skill_path.display()
+            )
+        });
+        assert_eq!(
+            skill_bytes, repo_skill_bytes,
+            "agent/assets/SKILL.md is out of sync with skills/tinytop/SKILL.md — copy skills/tinytop/SKILL.md to agent/assets/SKILL.md"
+        );
+    }
     let mut skill_hasher = Sha256::new();
     skill_hasher.update(&skill_bytes);
     println!(

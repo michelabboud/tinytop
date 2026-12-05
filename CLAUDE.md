@@ -10,7 +10,7 @@ TinyTop is a standalone local workstation monitoring dashboard for **Linux, WSL2
 
 ### Embedded dashboard assets
 
-`agent/assets/dashboard/` is the single dashboard source (`index.html`, `styles.css`, `app.js`, `ladder-rules.js`, `favicon.svg`, `vendor/echarts.min.js`). The Rust agent embeds all 6 assets at compile time (`include_bytes!`), tracked by `agent/crates/tinytop-agent/build.rs` (`cargo:rerun-if-changed` + `dashboardAssetsSha256` on `/api/version`). Rebuild `tinytop-agent` after editing dashboard assets (or pass `--public-dir` during development).
+`agent/assets/dashboard/` is the single dashboard source (`index.html`, `styles.css`, `app.js`, `ladder-rules.js`, `favicon.svg`, `vendor/echarts.min.js`). The Rust agent embeds all 6 assets at compile time (`include_bytes!`), tracked by `agent/crates/tinytop-agent/build.rs` (`cargo:rerun-if-changed` + `dashboardAssetsSha256` on `/api/version`). Rebuild `tinytop` after editing dashboard assets (or pass `--public-dir` during development).
 
 ## Commands
 
@@ -21,9 +21,9 @@ TinyTop is a standalone local workstation monitoring dashboard for **Linux, WSL2
 cargo test --manifest-path agent/Cargo.toml --workspace
 cargo clippy --manifest-path agent/Cargo.toml --workspace --all-targets -- -D warnings
 cargo fmt --manifest-path agent/Cargo.toml --all -- --check
-cargo run  --manifest-path agent/Cargo.toml -p tinytop-agent -- collect --json
-cargo run  --manifest-path agent/Cargo.toml -p tinytop-agent -- serve
-cargo run  --manifest-path agent/Cargo.toml -p tinytop-agent -- mcp
+cargo run  --manifest-path agent/Cargo.toml -p tinytop -- collect --json
+cargo run  --manifest-path agent/Cargo.toml -p tinytop -- serve
+cargo run  --manifest-path agent/Cargo.toml -p tinytop -- mcp
 
 # Dashboard UI, CLI wrapper, installer, packaging & version tests (Node 22+ native, zero deps)
 node --test tests/*.test.ts
@@ -62,4 +62,4 @@ tinytop db stats | backup | check
 - **Dependencies are pinned to exact versions** in `agent/Cargo.toml` (`=x.y.z`). Vet new dependencies in `docs/reports/`.
 - **Architecture decisions are recorded as ADRs** in `docs/adr/`. Supersede, never edit, an existing ADR.
 - **Loopback-only by default**: `serve` refuses non-loopback binds unless `--allow-remote` or `TINYTOP_ALLOW_REMOTE=1` is explicitly passed; `/mcp` enforces loopback `Origin` checks.
-- **Version single source of truth**: `VERSION` must match all four `agent/crates/*/Cargo.toml`, `package.json`, `packaging/`, and the newest `CHANGELOG.md` entry (`tests/version-consistency.test.ts` enforces this).
+- **Version single source of truth**: `VERSION` must match `agent/Cargo.toml` (`tinytop`), all three `agent/crates/*/Cargo.toml`, `package.json`, `packaging/`, and the newest `CHANGELOG.md` entry (`tests/version-consistency.test.ts` enforces this, along with `agent/assets/SKILL.md` matching `skills/tinytop/SKILL.md`).

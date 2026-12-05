@@ -49,7 +49,7 @@ Each matrix row:
 
 1. Checks out the repository.
 2. Selects stable Rust.
-3. Builds the `tinytop` (`tinytop.exe`) binary in release mode (`-p tinytop-agent`) with exactly one platform collector feature.
+3. Builds the `tinytop` (`tinytop.exe`) binary in release mode (`-p tinytop`) with exactly one platform collector feature.
 4. Runs native collector unit tests, binary `--help` / `--version` smoke checks, `scripts/ci-runtime-qa.py` (collect, serve HTTP, MCP `2026-07-28`, `--llm-guide`, `port check`, schema v8, WAL-safe `db backup`), and native OS service + `install.sh` QA.
 5. Copies the binary into `dist/`.
 6. Writes a SHA-256 checksum.

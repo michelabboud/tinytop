@@ -2189,7 +2189,7 @@ fn content_type(path: &Path) -> &'static str {
 }
 
 pub(crate) fn product_version() -> String {
-    include_str!("../../../../VERSION").trim().to_string()
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 fn dashboard_asset_label(assets: &DashboardAssets) -> &'static str {

@@ -2,7 +2,6 @@ use std::{
     fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream},
-    path::PathBuf,
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -501,11 +500,7 @@ fn temp_public_dir() -> std::path::PathBuf {
 }
 
 fn product_version() -> String {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    fs::read_to_string(manifest_dir.join("../../../VERSION"))
-        .expect("workspace VERSION should be readable")
-        .trim()
-        .to_string()
+    env!("CARGO_PKG_VERSION").to_string()
 }
 
 fn wait_for_server(port: u16) -> Result<(), String> {

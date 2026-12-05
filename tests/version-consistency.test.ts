@@ -2,17 +2,28 @@ import { describe, expect, test } from "./harness.ts";
 import { readFileSync } from "node:fs";
 
 const version = readFileSync("VERSION", "utf8").trim();
-const CRATES = ["tinytop-agent", "tinytop-types", "tinytop-store", "tinytop-collectors"];
+const CRATE_MANIFESTS: Array<[string, string]> = [
+  ["tinytop", "agent/Cargo.toml"],
+  ["tinytop-types", "agent/crates/tinytop-types/Cargo.toml"],
+  ["tinytop-store", "agent/crates/tinytop-store/Cargo.toml"],
+  ["tinytop-collectors", "agent/crates/tinytop-collectors/Cargo.toml"],
+];
 
 describe("every restatement of the version agrees with the VERSION file", () => {
   test("VERSION itself is a bare semver string", () => {
     expect(version).toMatch(/^\d+\.\d+\.\d+$/u);
   });
 
-  test.each(CRATES)("crate %s is at the VERSION file's version", (crate) => {
-    const manifest = readFileSync(`agent/crates/${crate}/Cargo.toml`, "utf8");
+  test.each(CRATE_MANIFESTS)("crate %s is at the VERSION file's version", ([_crate, path]) => {
+    const manifest = readFileSync(path, "utf8");
     const declared = /^\s*version\s*=\s*"([^"]+)"/mu.exec(manifest)?.[1];
     expect(declared).toBe(version);
+  });
+
+  test("agent/assets/SKILL.md stays byte-identical to skills/tinytop/SKILL.md", () => {
+    const repoSkill = readFileSync("skills/tinytop/SKILL.md");
+    const bundledSkill = readFileSync("agent/assets/SKILL.md");
+    expect(bundledSkill.equals(repoSkill)).toBe(true);
   });
 
   test("package.json matches VERSION", () => {

@@ -308,8 +308,8 @@ If Rust is installed, direct Rust collector checks are:
 
 ```bash
 cargo test --manifest-path agent/Cargo.toml --workspace
-cargo run --manifest-path agent/Cargo.toml -p tinytop-agent -- collect --json
-cargo run --manifest-path agent/Cargo.toml -p tinytop-agent -- serve
+cargo run --manifest-path agent/Cargo.toml -p tinytop -- collect --json
+cargo run --manifest-path agent/Cargo.toml -p tinytop -- serve
 ```
 
 Check HTTP endpoints:
@@ -393,14 +393,14 @@ tinytop-agent db pre-image remove --yes
 Linux/WSL is the default and verified collector path:
 
 ```bash
-cargo build --manifest-path agent/Cargo.toml -p tinytop-agent
+cargo build --manifest-path agent/Cargo.toml -p tinytop
 ```
 
 Native macOS and Windows collectors are started as feature-gated Rust modules. They currently collect identity, CPU, memory/swap, load equivalent, disks, and processes through `sysinfo`; Linux remains the reference implementation.
 
 ```bash
-cargo build --manifest-path agent/Cargo.toml -p tinytop-agent --no-default-features --features macos-collector
-cargo build --manifest-path agent/Cargo.toml -p tinytop-agent --no-default-features --features windows-collector
+cargo build --manifest-path agent/Cargo.toml -p tinytop --no-default-features --features macos-collector
+cargo build --manifest-path agent/Cargo.toml -p tinytop --no-default-features --features windows-collector
 ```
 
 The command centers select these features for you:

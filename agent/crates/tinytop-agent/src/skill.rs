@@ -15,7 +15,7 @@ use serde::Serialize;
 use crate::{help, writer};
 
 /// The TinyTop Agent Skill compiled directly into the binary.
-pub(crate) const EMBEDDED_SKILL: &str = include_str!("../../../../skills/tinytop/SKILL.md");
+pub(crate) const EMBEDDED_SKILL: &str = include_str!("../../../assets/SKILL.md");
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SkillTarget {

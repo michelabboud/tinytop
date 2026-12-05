@@ -12,11 +12,7 @@ use tinytop_types::{
     SystemSnapshot,
 };
 
-// Reuse the production, OS-independent thermal collector directly. The store crate cannot add a
-// dev-dependency on the collectors crate in this fix lane, and this keeps the proof dependency-free.
-mod thermal_collector {
-    include!("../../tinytop-collectors/src/thermal.rs");
-}
+use tinytop_collectors::thermal as thermal_collector;
 
 struct TempDatabase {
     dir: PathBuf,

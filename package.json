@@ -1,6 +1,6 @@
 {
   "name": "tinytop",
-  "version": "0.29.1",
+  "version": "0.29.2",
   "private": true,
   "license": "Apache-2.0",
   "type": "module",
@@ -9,10 +9,10 @@
     "check:ui": "node --test tests/*.test.ts",
     "check:rust": "cargo fmt --manifest-path agent/Cargo.toml --all -- --check && cargo clippy --manifest-path agent/Cargo.toml --workspace --all-targets -- -D warnings && cargo test --manifest-path agent/Cargo.toml --workspace",
     "check": "npm run check:ui && npm run check:rust",
-    "rust:build": "cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent",
+    "rust:build": "cargo build --release --manifest-path agent/Cargo.toml -p tinytop",
     "rust:test": "cargo test --manifest-path agent/Cargo.toml --workspace",
-    "rust:collect": "cargo run --manifest-path agent/Cargo.toml -p tinytop-agent -- collect --json",
-    "rust:serve": "cargo run --manifest-path agent/Cargo.toml -p tinytop-agent -- serve",
-    "rust:mcp": "cargo run --manifest-path agent/Cargo.toml -p tinytop-agent -- mcp"
+    "rust:collect": "cargo run --manifest-path agent/Cargo.toml -p tinytop -- collect --json",
+    "rust:serve": "cargo run --manifest-path agent/Cargo.toml -p tinytop -- serve",
+    "rust:mcp": "cargo run --manifest-path agent/Cargo.toml -p tinytop -- mcp"
   }
 }

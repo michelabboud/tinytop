@@ -82,24 +82,29 @@ Download `tinytop-windows-x86_64.exe` and its `.sha256` from [GitHub Releases](h
 .\tinytop.exe service install --now
 ```
 
+### Cargo (crates.io — Linux, macOS, Windows)
+
+Requires **Rust 1.95.0+** and a C compiler:
+
+```bash
+cargo install tinytop
+tinytop serve                          # http://127.0.0.1:4274 (Windows: 4275)
+```
+
 <details>
-<summary><strong>Build from source (optional — if you prefer compiling locally with Rust)</strong></summary>
+<summary><strong>Build from source (optional — if you prefer compiling from a git clone)</strong></summary>
 
 Requires **Rust 1.95.0+** and a C compiler (`build-essential` on Debian/Ubuntu, Xcode Command Line Tools on macOS, or Visual Studio C++ Build Tools on Windows):
 
 ```bash
-# Linux / WSL
-cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent
-./agent/target/release/tinytop serve
-
-# macOS
-cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent --no-default-features --features macos-collector
+# Linux / WSL / macOS (default features auto-select the native OS collector)
+cargo build --release --manifest-path agent/Cargo.toml -p tinytop
 ./agent/target/release/tinytop serve
 ```
 
 ```powershell
 # Windows
-cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent --no-default-features --features windows-collector
+cargo build --release --manifest-path agent/Cargo.toml -p tinytop
 .\agent\target\release\tinytop.exe serve
 ```
 

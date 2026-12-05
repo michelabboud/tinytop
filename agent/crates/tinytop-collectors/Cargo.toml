@@ -1,13 +1,17 @@
 [package]
 name = "tinytop-collectors"
-version = "0.29.1"
+version = "0.29.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+description = "Native Linux, macOS, and Windows system telemetry collectors for TinyTop"
+keywords = ["monitoring", "system", "metrics", "tinytop"]
+categories = ["os"]
 
 [features]
-default = ["linux-collector"]
+default = ["linux-collector", "macos-collector", "windows-collector"]
 linux-collector = ["dep:procfs", "dep:rustix"]
 macos-collector = ["dep:objc2-core-foundation", "dep:objc2-io-kit"]
 windows-collector = ["dep:windows"]
@@ -16,7 +20,7 @@ windows-collector = ["dep:windows"]
 serde_json.workspace = true
 sysinfo.workspace = true
 time.workspace = true
-tinytop-types = { path = "../tinytop-types" }
+tinytop-types = { version = "=0.29.2", path = "../tinytop-types" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 procfs = { workspace = true, optional = true }
