@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.1 - 2026-12-05
+
+Dashboard UI polish fixing hover cursors and opacity on all toggle switches and checkboxes.
+
+- **Toggle switch cursor & opacity fix (`agent/assets/dashboard/styles.css`).** Scoped the `.settings-group :read-only` rule strictly to `input[type="number"]:read-only` and `input[type="text"]:read-only` (preventing HTML `:read-only` from matching `<input type="checkbox">` switches and applying `cursor: not-allowed` / `opacity: 0.78`), added `cursor: pointer` across all Settings toggle labels and main dashboard checkboxes, and verified all 22 Settings switches + 5 dashboard checkboxes with headless Playwright.
+
 ## 0.29.0 - 2026-12-05
 
 Live **MCP ON/OFF** and **Dashboard-only External API** controls in Settings plus headless CLI override flags (`--no-mcp`, `--no-api`, `--no-dashboard`).
