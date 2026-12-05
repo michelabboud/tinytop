@@ -36,6 +36,9 @@ if [ -n "${PORT:-}" ]; then
   PORT_EXPLICIT="1"
 fi
 TMP_DIR=""
+STAGED_BIN=""
+EXISTING_DAEMON="0"
+SERVICE_RESTARTED="0"
 
 say() {
   printf '%s\n' "$*"
@@ -51,6 +54,9 @@ die() {
 }
 
 cleanup() {
+  if [ -n "$STAGED_BIN" ] && [ -f "$STAGED_BIN" ]; then
+    rm -f "$STAGED_BIN"
+  fi
   if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
     rm -rf "$TMP_DIR"
   fi
@@ -262,6 +268,7 @@ resolve_install_port() {
 
   case "$port_status" in
     tinytop)
+      EXISTING_DAEMON="1"
       say "Existing TinyTop daemon detected on ${BIND_HOST}:${BIND_PORT}; keeping port ${BIND_PORT}."
       ;;
     in_use)
@@ -312,10 +319,11 @@ EOF
 
   if [ "$START_SERVICE" = "1" ]; then
     if command -v systemctl >/dev/null 2>&1; then
-      if systemctl --user daemon-reload && systemctl --user enable --now tinytop.service; then
+      if systemctl --user daemon-reload && systemctl --user enable tinytop.service && systemctl --user restart tinytop.service; then
+        SERVICE_RESTARTED="1"
         say "Started TinyTop via systemd --user (http://${BIND_HOST}:${BIND_PORT})"
       else
-        warn "Could not start systemd --user automatically. Run: systemctl --user daemon-reload && systemctl --user enable --now tinytop.service"
+        warn "Could not start systemd --user automatically. Run: systemctl --user daemon-reload && systemctl --user enable tinytop.service && systemctl --user restart tinytop.service"
       fi
     else
       warn "systemctl not found. Start manually with: ${dest_bin} serve --host ${BIND_HOST} --port ${BIND_PORT}"
@@ -384,12 +392,46 @@ EOF
       domain="gui/$(id -u)"
       launchctl bootout "$domain" "$plist_path" >/dev/null 2>&1 || true
       if launchctl bootstrap "$domain" "$plist_path"; then
+        SERVICE_RESTARTED="1"
         say "Started TinyTop LaunchAgent (http://${BIND_HOST}:${BIND_PORT})"
       else
         warn "Could not load LaunchAgent automatically. Run: launchctl bootstrap $domain \"$plist_path\""
       fi
     else
       warn "launchctl not found. Start manually with: ${dest_bin} serve --host ${BIND_HOST} --port ${BIND_PORT}"
+    fi
+  fi
+}
+
+restart_installed_service_if_running() {
+  [ "$START_SERVICE" = "1" ] || return 0
+  if [ "$TARGET_OS" = "linux" ]; then
+    unit_dir="${TINYTOP_SYSTEMD_UNIT_DIR:-$HOME/.config/systemd/user}"
+    unit_path="$unit_dir/tinytop.service"
+    if [ -f "$unit_path" ] && command -v systemctl >/dev/null 2>&1; then
+      if systemctl --user is-active --quiet tinytop.service 2>/dev/null; then
+        if systemctl --user restart tinytop.service; then
+          SERVICE_RESTARTED="1"
+          say "Restarted existing systemd user service (tinytop.service) with the new binary."
+        else
+          warn "Installed new binary, but could not restart tinytop.service automatically. Run: tinytop service restart"
+        fi
+      fi
+    fi
+  elif [ "$TARGET_OS" = "macos" ]; then
+    launchd_dir="${TINYTOP_LAUNCHD_DIR:-$HOME/Library/LaunchAgents}"
+    plist_path="$launchd_dir/io.tinytop.agent.plist"
+    if [ -f "$plist_path" ] && command -v launchctl >/dev/null 2>&1; then
+      domain="gui/$(id -u)"
+      target="${domain}/io.tinytop.agent"
+      if launchctl print "$target" >/dev/null 2>&1; then
+        if launchctl kickstart -k "$target" >/dev/null 2>&1 || { launchctl bootout "$target" >/dev/null 2>&1 || true; launchctl bootstrap "$domain" "$plist_path"; }; then
+          SERVICE_RESTARTED="1"
+          say "Restarted existing macOS LaunchAgent (io.tinytop.agent) with the new binary."
+        else
+          warn "Installed new binary, but could not restart io.tinytop.agent automatically. Run: tinytop service restart"
+        fi
+      fi
     fi
   fi
 }
@@ -435,8 +477,12 @@ main() {
 
   mkdir -p "$INSTALL_DIR"
   dest_bin="${INSTALL_DIR}/${BINARY_NAME}"
-  chmod 755 "${TMP_DIR}/${ASSET_NAME}"
-  mv -f "${TMP_DIR}/${ASSET_NAME}" "$dest_bin"
+  # Stage inside INSTALL_DIR so the final rename is same-filesystem atomic (never ETXTBSY).
+  STAGED_BIN="${INSTALL_DIR}/.${BINARY_NAME}.new.$$"
+  cp "${TMP_DIR}/${ASSET_NAME}" "$STAGED_BIN"
+  chmod 755 "$STAGED_BIN"
+  mv -f "$STAGED_BIN" "$dest_bin"
+  STAGED_BIN=""
 
   if [ "$TARGET_OS" = "macos" ] && command -v xattr >/dev/null 2>&1; then
     xattr -d com.apple.quarantine "$dest_bin" >/dev/null 2>&1 || true
@@ -453,6 +499,8 @@ main() {
     elif [ "$TARGET_OS" = "macos" ]; then
       install_macos_launchd "$dest_bin"
     fi
+  else
+    restart_installed_service_if_running
   fi
 
   case ":${PATH:-}:" in
@@ -465,7 +513,13 @@ main() {
   esac
 
   say ""
-  if [ "$INSTALL_SERVICE" != "1" ]; then
+  if [ "$SERVICE_RESTARTED" = "1" ]; then
+    :
+  elif [ "$EXISTING_DAEMON" = "1" ] && [ "$INSTALL_SERVICE" != "1" ]; then
+    say "Note: An existing foreground TinyTop daemon is still running on ${BIND_HOST}:${BIND_PORT}."
+    say "Restart it (Ctrl+C and rerun 'tinytop serve') to switch to the new binary."
+    say ""
+  elif [ "$INSTALL_SERVICE" != "1" ]; then
     say "Start TinyTop now:"
     if [ "$in_path" = "1" ]; then
       if [ "$BIND_PORT" = "4274" ]; then

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, runCommandAsync, startFixtureServer, test } from "./harness.ts";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -203,6 +203,79 @@ exit 0
       expect(explicitRes.exitCode).not.toBe(0);
       expect(explicitRes.stderr).toContain("already in use");
       expect(explicitRes.stderr).toContain("4277");
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("restarts an already-active systemd user service on upgrade (with or without --service) and warns on unmanaged daemon", async () => {
+    const mockAgent = `#!/bin/sh
+if [ "$1" = "port" ] && [ "$2" = "check" ]; then
+  printf '{"host":"127.0.0.1","requestedPort":4274,"status":"tinytop","selectedPort":4274,"tinytopVersion":"0.27.0"}\\n'
+  exit 0
+fi
+exit 0
+`;
+    const digest = sha256Hex(mockAgent);
+    const server = await startFixtureServer((path) => {
+      if (path === "/tinytop-linux-x86_64") return { body: mockAgent };
+      if (path === "/tinytop-linux-x86_64.sha256") return { body: `${digest}  tinytop-linux-x86_64\n` };
+      return null;
+    });
+
+    try {
+      // 1. Plain upgrade when tinytop.service is already installed and active -> restarts it cleanly
+      const homeManaged = makeTempDir("tinytop-install-upgrade-managed-");
+      const fakeBin = join(homeManaged, "fake-bin");
+      const logFile = join(homeManaged, "systemctl.log");
+      mkdirSync(fakeBin, { recursive: true });
+      mkdirSync(join(homeManaged, ".config/systemd/user"), { recursive: true });
+      writeFileSync(join(homeManaged, ".config/systemd/user/tinytop.service"), "[Unit]\nDescription=old\n");
+      const fakeSystemctl = join(fakeBin, "systemctl");
+      writeFileSync(
+        fakeSystemctl,
+        `#!/bin/sh\necho "$*" >> "${logFile}"\nexit 0\n`,
+      );
+      chmodSync(fakeSystemctl, 0o755);
+
+      const managedRes = await runSh(["./install.sh"], {
+        HOME: homeManaged,
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        TINYTOP_OS: "Linux",
+        TINYTOP_ARCH: "x86_64",
+        TINYTOP_DOWNLOAD_BASE_URL: `http://127.0.0.1:${server.port}`,
+      });
+      expect(managedRes.exitCode).toBe(0);
+      expect(managedRes.stdout).toContain("Restarted existing systemd user service (tinytop.service)");
+      const calls = readFileSync(logFile, "utf8");
+      expect(calls).toContain("--user is-active --quiet tinytop.service");
+      expect(calls).toContain("--user restart tinytop.service");
+
+      // 2. --service upgrade uses enable + restart (not enable --now)
+      writeFileSync(logFile, "");
+      const svcRes = await runSh(["./install.sh", "--service"], {
+        HOME: homeManaged,
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        TINYTOP_OS: "Linux",
+        TINYTOP_ARCH: "x86_64",
+        TINYTOP_DOWNLOAD_BASE_URL: `http://127.0.0.1:${server.port}`,
+      });
+      expect(svcRes.exitCode).toBe(0);
+      const svcCalls = readFileSync(logFile, "utf8");
+      expect(svcCalls).toContain("--user daemon-reload");
+      expect(svcCalls).toContain("--user enable tinytop.service");
+      expect(svcCalls).toContain("--user restart tinytop.service");
+
+      // 3. Unmanaged foreground daemon (no unit file) -> prints restart note, does not invoke systemctl
+      const homeForeground = makeTempDir("tinytop-install-upgrade-fg-");
+      const fgRes = await runSh(["./install.sh"], {
+        HOME: homeForeground,
+        TINYTOP_OS: "Linux",
+        TINYTOP_ARCH: "x86_64",
+        TINYTOP_DOWNLOAD_BASE_URL: `http://127.0.0.1:${server.port}`,
+      });
+      expect(fgRes.exitCode).toBe(0);
+      expect(fgRes.stdout).toContain("foreground TinyTop daemon is still running");
     } finally {
       await server.close();
     }
