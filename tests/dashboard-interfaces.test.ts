@@ -39,4 +39,11 @@ describe("interface & API settings (MCP + dashboard-only External API)", () => {
     expect(app).toContain('"X-TinyTop-UI"');
     expect(app).toContain("renderInterfacesCliNote");
   });
+
+  test("settings toggle switches never match an unqualified input:read-only not-allowed cursor", () => {
+    const styles = readFileSync("agent/assets/dashboard/styles.css", "utf8");
+    expect(styles).not.toMatch(/\.settings-group\s+input:read-only\b/u);
+    expect(styles).toMatch(/\.settings-group\s+input\[type="number"\]:read-only/u);
+    expect(styles).toMatch(/\.settings-group\s+\.toggle-row\s*\{[^}]*cursor:\s*pointer/u);
+  });
 });

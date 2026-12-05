@@ -1981,6 +1981,11 @@ h1 {
   gap: 0.55rem;
   min-height: 36px;
   grid-column: 1 / -1;
+  cursor: pointer;
+}
+
+.settings-group .toggle-row:has(input:disabled) {
+  cursor: not-allowed;
 }
 
 .daemon-settings-group .toggle-row,
@@ -1993,7 +1998,8 @@ h1 {
   padding: 0.55rem 0.65rem;
 }
 
-.settings-group input:read-only,
+.settings-group input[type="number"]:read-only,
+.settings-group input[type="text"]:read-only,
 .settings-group input:disabled {
   color: var(--muted);
   cursor: not-allowed;
