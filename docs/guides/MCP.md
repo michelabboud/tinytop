@@ -119,16 +119,23 @@ The `LIVE STATE` footer probes the local daemon (`version`, `pid`, `capabilities
 
 ## AI Harness Skill (`SKILL.md` for Claude Code, Codex & Antigravity)
 
-TinyTop ships a ready-to-install Agent Skill at [`skills/tinytop/SKILL.md`](../../skills/tinytop/SKILL.md) that teaches AI coding assistants when and how to use TinyTop's MCP tools, HTTP JSON API, or CLI fallback (`tinytop-agent collect --json`) for workstation diagnostics.
+TinyTop embeds its Agent Skill ([`skills/tinytop/SKILL.md`](../../skills/tinytop/SKILL.md)) directly inside the `tinytop` binary, teaching AI coding assistants when and how to use TinyTop's MCP tools, HTTP JSON API, or CLI fallback (`tinytop collect --json`) for workstation diagnostics.
 
-Install globally with one command:
+Manage it directly from the CLI (alias: `tinytop integration`):
 
 ```sh
-# Codex / Antigravity / Open Agent Skills (~/.agents/skills)
-mkdir -p ~/.agents/skills/tinytop && curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/skills/tinytop/SKILL.md -o ~/.agents/skills/tinytop/SKILL.md
+# Check installation status across detected AI harnesses
+tinytop skill status
 
-# Claude Code (~/.claude/skills)
-mkdir -p ~/.claude/skills/tinytop && curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/skills/tinytop/SKILL.md -o ~/.claude/skills/tinytop/SKILL.md
+# Install into all detected harnesses, or target a specific one
+# Targets: agents, claude, codex, antigravity, cursor, grok, opencode, copilot, all
+tinytop skill install all
+tinytop skill install claude
+tinytop skill install codex
+
+# Remove or print raw SKILL.md
+tinytop skill uninstall claude
+tinytop --skill
 ```
 
 ---

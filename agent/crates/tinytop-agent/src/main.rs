@@ -24,6 +24,7 @@ mod llm_guide;
 mod mcp;
 mod otel;
 mod service;
+mod skill;
 mod writer;
 
 const DEFAULT_HOST: &str = "127.0.0.1";
@@ -101,6 +102,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "db" => db(rest).await,
         "config" => config(rest).await,
         "mcp" => run_mcp(rest).await,
+        "skill" | "integration" => skill::run_skill_cmd(rest),
+        "--skill" => {
+            print!("{}", skill::EMBEDDED_SKILL);
+            Ok(())
+        }
         "port" => run_port(rest).await,
         "service" | "systemd" | "launchd" | "task" => run_service_cmd(rest).await,
         "status" | "doctor" => run_status_cmd(rest).await,

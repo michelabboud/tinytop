@@ -120,3 +120,99 @@ fn help_json_and_bare_banner_and_subcommand_help_work() {
     assert_eq!(ver_doc["name"], "tinytop");
     assert!(ver_doc["version"].as_str().is_some());
 }
+
+#[test]
+fn skill_and_integration_cli_install_status_uninstall_and_print_work() {
+    let temp_home = std::env::temp_dir().join(format!(
+        "tinytop-skill-cli-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(temp_home.join(".claude")).expect("create .claude");
+    std::fs::create_dir_all(temp_home.join(".codex")).expect("create .codex");
+
+    // 1. --skill prints embedded markdown
+    let raw_skill = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .arg("--skill")
+        .output()
+        .expect("tinytop --skill should run");
+    assert!(raw_skill.status.success());
+    let skill_text = String::from_utf8(raw_skill.stdout).expect("UTF-8");
+    assert!(skill_text.starts_with("---\n"));
+    assert!(skill_text.contains("name: tinytop"));
+
+    // 2. integration status --json shows not_installed initially
+    let status_before = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .args(["integration", "status", "--json"])
+        .env("HOME", &temp_home)
+        .env("USERPROFILE", &temp_home)
+        .output()
+        .expect("integration status should run");
+    assert!(status_before.status.success());
+    let before_doc: serde_json::Value =
+        serde_json::from_slice(&status_before.stdout).expect("status JSON");
+    let claude_before = before_doc["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["target"] == "claude")
+        .expect("claude target");
+    assert_eq!(claude_before["detected"], true);
+    assert_eq!(claude_before["state"], "not_installed");
+
+    // 3. skill install all installs into detected harnesses (.claude, .codex) + shared agents
+    let install_all = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .args(["skill", "install", "all", "--json"])
+        .env("HOME", &temp_home)
+        .env("USERPROFILE", &temp_home)
+        .output()
+        .expect("skill install all should run");
+    assert!(install_all.status.success());
+    let installed_doc: serde_json::Value =
+        serde_json::from_slice(&install_all.stdout).expect("install JSON");
+    let installed_targets: Vec<&str> = installed_doc["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["target"].as_str().unwrap())
+        .collect();
+    assert!(installed_targets.contains(&"agents"));
+    assert!(installed_targets.contains(&"claude"));
+    assert!(installed_targets.contains(&"codex"));
+    assert!(!installed_targets.contains(&"cursor"));
+    assert!(temp_home.join(".claude/skills/tinytop/SKILL.md").exists());
+
+    // 4. Re-running status shows current
+    let status_after = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .args(["skill", "status", "--json"])
+        .env("HOME", &temp_home)
+        .env("USERPROFILE", &temp_home)
+        .output()
+        .expect("skill status after should run");
+    assert!(status_after.status.success());
+    let after_doc: serde_json::Value =
+        serde_json::from_slice(&status_after.stdout).expect("status JSON");
+    let claude_after = after_doc["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["target"] == "claude")
+        .unwrap();
+    assert_eq!(claude_after["state"], "current");
+
+    // 5. Uninstall claude cleanly removes SKILL.md and empty tinytop/ dir
+    let uninstall = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .args(["integration", "uninstall", "claude", "--json"])
+        .env("HOME", &temp_home)
+        .env("USERPROFILE", &temp_home)
+        .output()
+        .expect("uninstall should run");
+    assert!(uninstall.status.success());
+    assert!(!temp_home.join(".claude/skills/tinytop/SKILL.md").exists());
+    assert!(!temp_home.join(".claude/skills/tinytop").exists());
+
+    let _ = std::fs::remove_dir_all(&temp_home);
+}

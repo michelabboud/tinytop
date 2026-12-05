@@ -374,6 +374,22 @@ const SECTIONS: &[Section] = &[
                 usage: "tinytop mcp [--url DAEMON_URL] [--sqlite PATH] [--standalone]",
                 description: "Run the MCP 2026-07-28 stdio server (proxies live daemon or falls back to native collector + SQLite).",
             },
+            Row {
+                usage: "tinytop skill status [--outdated-only] [--json]",
+                description: "Show installed TinyTop agent skills across detected AI harnesses (alias: integration).",
+            },
+            Row {
+                usage: "tinytop skill install <TARGET|all> [--dir PATH] [--dry-run] [--json]",
+                description: "Install or update TinyTop's embedded SKILL.md (18 harnesses: agents, claude, codex, antigravity, cursor, grok, opencode, copilot, windsurf, roo, cline, amp, goose, droid, qwen, kimi, kilo, pi, or all).",
+            },
+            Row {
+                usage: "tinytop skill uninstall <TARGET|all> [--dir PATH] [--dry-run] [--json]",
+                description: "Remove TinyTop's installed SKILL.md from one harness, all installed harnesses, or a custom --dir.",
+            },
+            Row {
+                usage: "tinytop skill print",
+                description: "Print the embedded TinyTop SKILL.md to stdout (shortcut: tinytop --skill).",
+            },
         ],
     },
     Section {
@@ -612,7 +628,7 @@ pub(crate) fn subcommand_section(command: &str) -> Option<&'static Section> {
     match command {
         "serve" | "start" | "serve-writer" => Some(&SECTIONS[1]),
         "status" | "doctor" | "collect" | "port" => Some(&SECTIONS[2]),
-        "mcp" => Some(&SECTIONS[3]),
+        "mcp" | "skill" | "integration" => Some(&SECTIONS[3]),
         "service" | "systemd" | "launchd" | "task" => Some(&SECTIONS[4]),
         "db" | "config" => Some(&SECTIONS[5]),
         _ => None,

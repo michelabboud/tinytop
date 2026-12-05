@@ -150,14 +150,15 @@ TinyTop ships a built-in, read-only **Model Context Protocol (MCP)** server impl
 
 Exposes 7 read-only tools (`get_system_snapshot`, `get_top_processes`, `get_filesystems`, `get_gpu_status`, `get_history_points`, `get_history_markers`, `get_health`), 3 JSON resources (`tinytop://snapshot`, `tinytop://health`, `tinytop://settings`), and 2 diagnostic prompts.
 
-**Install the Agent Skill (`SKILL.md`)** so Claude Code, Codex, or Antigravity automatically know how to query TinyTop via MCP, HTTP API, or CLI:
+**Install the Agent Skill (`SKILL.md`)** directly from the CLI so Claude Code, Codex, Antigravity, Cursor, Grok, OpenCode, or Copilot automatically know how to query TinyTop via MCP, HTTP API, or CLI:
 
 ```sh
-# Codex / Antigravity (~/.agents/skills)
-mkdir -p ~/.agents/skills/tinytop && curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/skills/tinytop/SKILL.md -o ~/.agents/skills/tinytop/SKILL.md
+# Check status across detected AI harnesses (alias: `tinytop integration status`)
+tinytop skill status
 
-# Claude Code (~/.claude/skills)
-mkdir -p ~/.claude/skills/tinytop && curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/skills/tinytop/SKILL.md -o ~/.claude/skills/tinytop/SKILL.md
+# Install into all detected harnesses (or pick one: agents, claude, codex, antigravity, cursor, grok, opencode, copilot)
+tinytop skill install all
+tinytop skill install claude
 ```
 
 See [docs/guides/MCP.md](docs/guides/MCP.md) and [skills/tinytop/SKILL.md](skills/tinytop/SKILL.md).

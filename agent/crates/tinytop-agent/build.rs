@@ -37,6 +37,21 @@ fn main() {
 
     let digest = hasher.finalize_hex();
     println!("cargo:rustc-env=TINYTOP_DASHBOARD_ASSETS_SHA256={digest}");
+
+    let skill_path = Path::new("../../../skills/tinytop/SKILL.md");
+    println!("cargo:rerun-if-changed={}", skill_path.display());
+    let skill_bytes = fs::read(skill_path).unwrap_or_else(|error| {
+        panic!(
+            "failed to read embedded agent skill {}: {error}",
+            skill_path.display()
+        )
+    });
+    let mut skill_hasher = Sha256::new();
+    skill_hasher.update(&skill_bytes);
+    println!(
+        "cargo:rustc-env=TINYTOP_SKILL_SHA256={}",
+        skill_hasher.finalize_hex()
+    );
 }
 
 // Minimal pure-stdlib FIPS 180-4 SHA-256 so `build.rs` needs zero build-dependencies.
