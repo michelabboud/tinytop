@@ -139,6 +139,35 @@ body[data-theme="ember"] {
   --chart-load: #fbbf24;
 }
 
+/* FLIR Ironbow-inspired thermal imaging theme: deep obsidian-indigo surfaces
+   with cold-blue -> thermal-gold -> molten-orange -> crimson-magenta scale. */
+body[data-theme="thermal"] {
+  --bg: #070514;
+  --surface: #100c24;
+  --surface-2: #161133;
+  --surface-3: #22194a;
+  --text: #f5f3ff;
+  --muted: #c4b5fd;
+  --subtle: #8b7ec8;
+  --border: #3b2d6b;
+  --green: #38bdf8;
+  --cyan: #facc15;
+  --violet: #c084fc;
+  --amber: #fb923c;
+  --red: #ff2d55;
+  --bg-wash-1: rgba(56, 189, 248, 0.11);
+  --bg-wash-2: rgba(255, 45, 85, 0.1);
+  --panel-bg: rgba(16, 12, 36, 0.86);
+  --panel-bg-strong: rgba(22, 17, 51, 0.9);
+  --control-bg: rgba(196, 181, 253, 0.1);
+  --control-active-bg: rgba(251, 146, 60, 0.2);
+  --control-active-border: rgba(251, 146, 60, 0.65);
+  --chart-cpu: #38bdf8;
+  --chart-ram: #c084fc;
+  --chart-swap: #facc15;
+  --chart-load: #ff2d55;
+}
+
 html[data-embed="true"],
 html[data-embed="true"] body {
   min-height: 100%;
@@ -850,52 +879,116 @@ h1 {
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 0.5rem;
+  gap: 0.4rem;
 }
 
-.thermal-mode-nav {
+.thermal-mode-nav,
+.thermal-sort-nav {
   display: inline-flex;
   align-items: center;
-  gap: 0.2rem;
+  gap: 0.14rem;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--panel-bg-strong);
-  padding: 0.16rem;
+  padding: 0.14rem;
 }
 
-.thermal-mode-nav button {
+.thermal-mode-nav button,
+.thermal-sort-nav button {
   border: 0;
   border-radius: 4px;
   background: transparent;
   color: var(--muted);
-  font-size: 0.76rem;
+  font-size: 0.73rem;
   font-weight: 700;
-  padding: 0.28rem 0.62rem;
+  padding: 0.24rem 0.48rem;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease;
 }
 
-.thermal-mode-nav button:hover {
+.thermal-mode-nav button:hover,
+.thermal-sort-nav button:hover {
   color: var(--text);
 }
 
-.thermal-mode-nav button[aria-pressed="true"] {
+.thermal-mode-nav button[aria-pressed="true"],
+.thermal-sort-nav button[aria-pressed="true"] {
   background: color-mix(in srgb, var(--cyan) 18%, var(--surface-3));
   color: var(--text);
 }
 
 .thermal-collapse-button,
-.thermal-expand-button {
+.thermal-expand-button,
+.thermal-reset-peak-button {
   cursor: pointer;
 }
 
 .thermal-body {
-  margin-top: 0.95rem;
+  margin-top: 0.85rem;
+}
+
+.thermal-bar-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.65rem;
+  color: var(--muted);
+  font-size: 0.72rem;
+}
+
+.thermal-legend-items {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.thermal-legend-items span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+}
+
+.thermal-legend-tick {
+  display: inline-block;
+  width: 2px;
+  height: 11px;
+  border-radius: 1px;
+}
+
+.thermal-legend-tick--warn {
+  background: var(--amber);
+}
+
+.thermal-legend-tick--crit {
+  background: var(--red);
+}
+
+.thermal-legend-tick--peak {
+  background: var(--text);
+  opacity: 0.82;
+}
+
+.thermal-reset-peak-button {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 0.18rem 0.5rem;
+}
+
+.thermal-reset-peak-button:hover {
+  border-color: var(--cyan);
+  color: var(--text);
 }
 
 .thermal-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(174px, 1fr));
   gap: 0.65rem;
 }
 
@@ -980,12 +1073,19 @@ h1 {
   white-space: nowrap;
 }
 
+.thermal-card--critical .thermal-tier-badge {
+  background: var(--red);
+  color: #ffffff;
+}
+
 .thermal-bar {
+  position: relative;
   display: block;
-  height: 5px;
-  overflow: hidden;
+  height: 6px;
+  overflow: visible;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--border) 64%, transparent);
+  background: color-mix(in srgb, var(--border) 68%, transparent);
+  margin: 0.14rem 0;
 }
 
 .thermal-bar-fill {
@@ -993,6 +1093,314 @@ h1 {
   height: 100%;
   border-radius: inherit;
   background: var(--thermal-accent);
+  transition: width 240ms ease;
+}
+
+.thermal-bar-tick {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 1.5px;
+  border-radius: 1px;
+  pointer-events: none;
+}
+
+.thermal-bar-tick--warn {
+  background: var(--amber);
+  opacity: 0.85;
+}
+
+.thermal-bar-tick--crit {
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: var(--red);
+}
+
+.thermal-bar-tick--peak {
+  width: 2px;
+  background: var(--text);
+  opacity: 0.8;
+}
+
+.thermal-card-spark-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.thermal-mini-spark {
+  flex: 1 1 auto;
+  display: block;
+  width: 100%;
+  height: 20px;
+}
+
+.thermal-rate {
+  font-size: 0.68rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.thermal-rate--rising {
+  color: var(--red);
+}
+
+.thermal-rate--cooling {
+  color: var(--green);
+}
+
+.thermal-core-strip-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  margin-bottom: 0.55rem;
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.thermal-core-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
+  gap: 0.38rem;
+}
+
+.thermal-core-cell {
+  --thermal-accent: var(--green);
+  display: grid;
+  gap: 0.08rem;
+  border: 1px solid color-mix(in srgb, var(--thermal-accent) 38%, var(--border));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--thermal-accent) 13%, var(--panel-bg-strong));
+  padding: 0.34rem 0.28rem;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.thermal-core-cell--cool { --thermal-accent: var(--green); }
+.thermal-core-cell--warm { --thermal-accent: var(--cyan); }
+.thermal-core-cell--hot { --thermal-accent: var(--amber); }
+.thermal-core-cell--critical {
+  --thermal-accent: var(--red);
+  background: color-mix(in srgb, var(--red) 24%, var(--panel-bg-strong));
+}
+.thermal-core-cell--unknown { --thermal-accent: var(--muted); }
+
+.thermal-core-cell-label {
+  color: var(--muted);
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+
+.thermal-core-cell-value {
+  color: var(--thermal-accent);
+  font-size: 0.84rem;
+  font-weight: 800;
+}
+
+/* Trends view (Page 6) */
+.thermal-trends-list {
+  display: grid;
+  gap: 0.42rem;
+}
+
+.thermal-trend-row {
+  --thermal-accent: var(--green);
+  display: grid;
+  grid-template-columns: minmax(130px, 180px) 74px minmax(120px, 1fr) 86px 76px;
+  align-items: center;
+  gap: 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--thermal-accent) 26%, var(--border));
+  border-left: 3px solid var(--thermal-accent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--thermal-accent) 6%, var(--panel-bg-strong));
+  padding: 0.48rem 0.72rem;
+}
+
+.thermal-trend-row--cool { --thermal-accent: var(--green); }
+.thermal-trend-row--warm { --thermal-accent: var(--cyan); }
+.thermal-trend-row--hot { --thermal-accent: var(--amber); }
+.thermal-trend-row--critical { --thermal-accent: var(--red); }
+.thermal-trend-row--unknown { --thermal-accent: var(--muted); }
+
+.thermal-trend-identity {
+  min-width: 0;
+}
+
+.thermal-trend-sub {
+  color: var(--muted);
+  font-size: 0.69rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thermal-trend-spark {
+  display: block;
+  width: 100%;
+  height: 28px;
+}
+
+.thermal-trend-room {
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Mini radial arcs view (Page 2) */
+.thermal-arcs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+  gap: 0.7rem;
+}
+
+.thermal-arc-card {
+  --thermal-accent: var(--green);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  min-width: 0;
+  border: 1px solid color-mix(in srgb, var(--thermal-accent) 28%, var(--border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--thermal-accent) 7%, var(--panel-bg-strong));
+  padding: 0.65rem 0.5rem 0.55rem;
+  text-align: center;
+}
+
+.thermal-arc-card--cool { --thermal-accent: var(--green); }
+.thermal-arc-card--warm { --thermal-accent: var(--cyan); }
+.thermal-arc-card--hot { --thermal-accent: var(--amber); }
+.thermal-arc-card--critical { --thermal-accent: var(--red); }
+.thermal-arc-card--unknown { --thermal-accent: var(--muted); }
+
+.thermal-arc-wrap {
+  position: relative;
+  width: 78px;
+  height: 78px;
+}
+
+.thermal-arc-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+
+.thermal-arc-center strong {
+  color: var(--thermal-accent);
+  font-size: 1.02rem;
+  font-weight: 800;
+}
+
+.thermal-arc-center small {
+  color: var(--muted);
+  font-size: 0.62rem;
+  margin-top: 2px;
+}
+
+.thermal-arc-label {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thermal-arc-sub {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.66rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Segmented LED meters view (Page 7) */
+.thermal-leds-list {
+  display: grid;
+  gap: 0.52rem;
+}
+
+.thermal-led-row {
+  --thermal-accent: var(--green);
+  display: grid;
+  grid-template-columns: minmax(120px, 165px) minmax(0, 1fr) 64px 72px;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.thermal-led-row--cool { --thermal-accent: var(--green); }
+.thermal-led-row--warm { --thermal-accent: var(--cyan); }
+.thermal-led-row--hot { --thermal-accent: var(--amber); }
+.thermal-led-row--critical { --thermal-accent: var(--red); }
+.thermal-led-row--unknown { --thermal-accent: var(--muted); }
+
+.thermal-led-track {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  gap: 2px;
+  height: 14px;
+}
+
+.thermal-led-seg {
+  border-radius: 2px;
+}
+
+.thermal-led-cores {
+  margin-top: 0.9rem;
+  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  padding-top: 0.75rem;
+}
+
+.thermal-led-eq {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(22px, 1fr));
+  gap: 4px;
+  margin-top: 0.5rem;
+}
+
+.thermal-led-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.thermal-led-vbars {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 2px;
+  width: 100%;
+}
+
+.thermal-led-vseg {
+  height: 5px;
+  border-radius: 1px;
+}
+
+/* Extra FLIR infrared glow when the special Thermal theme is active */
+body[data-theme="thermal"] .thermal-panel {
+  border-color: color-mix(in srgb, var(--amber) 34%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--cyan) 12%, transparent), var(--shadow);
+}
+
+body[data-theme="thermal"] .thermal-card--critical {
+  box-shadow: 0 0 18px rgba(255, 45, 85, 0.22);
 }
 
 .thermal-card-meta {
@@ -2973,6 +3381,12 @@ body[data-theme="ember"] .process-controls select option {
   color: #fff7ed;
 }
 
+body[data-theme="thermal"] .settings-group select option,
+body[data-theme="thermal"] .process-controls select option {
+  background: #100c24;
+  color: #f5f3ff;
+}
+
 table {
   width: 100%;
   min-width: 650px;
@@ -3311,7 +3725,23 @@ td {
   }
 
   .thermal-cards {
-    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  }
+
+  .thermal-trend-row {
+    grid-template-columns: minmax(100px, 130px) 62px minmax(70px, 1fr) 72px;
+  }
+
+  .thermal-trend-room {
+    display: none;
+  }
+
+  .thermal-led-row {
+    grid-template-columns: minmax(90px, 120px) minmax(0, 1fr) 56px;
+  }
+
+  .thermal-led-row .thermal-trend-room {
+    display: none;
   }
 
   .thermal-controls {

@@ -1238,7 +1238,10 @@ fn dashboard_html_response(
     } else {
         raw_bytes
     };
-    Ok(no_store(bytes_response(injected, "text/html; charset=utf-8")))
+    Ok(no_store(bytes_response(
+        injected,
+        "text/html; charset=utf-8",
+    )))
 }
 
 fn dashboard_asset_response(
@@ -5097,9 +5100,17 @@ pub(crate) mod tests {
             .and_then(|v| v.to_str().ok())
             .expect("ETag header on tools/list")
             .to_string();
-        let list_bytes = list_resp.into_body().collect().await.expect("body").to_bytes();
+        let list_bytes = list_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
         let list_json: JsonValue = serde_json::from_slice(&list_bytes).expect("json");
-        assert_eq!(list_json["result"]["tools"].as_array().map(Vec::len), Some(7));
+        assert_eq!(
+            list_json["result"]["tools"].as_array().map(Vec::len),
+            Some(7)
+        );
         assert_eq!(
             list_json["result"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
             "2026-07-28"
@@ -5150,7 +5161,12 @@ pub(crate) mod tests {
             .await
             .expect("response");
         assert_eq!(call_resp.status(), StatusCode::OK);
-        let call_bytes = call_resp.into_body().collect().await.expect("body").to_bytes();
+        let call_bytes = call_resp
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes();
         let call_json: JsonValue = serde_json::from_slice(&call_bytes).expect("json");
         assert_eq!(call_json["result"]["isError"], false);
         assert_eq!(call_json["result"]["structuredContent"]["mode"], "daemon");

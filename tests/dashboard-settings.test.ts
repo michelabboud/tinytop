@@ -201,6 +201,7 @@ describe("dashboard settings", () => {
       'body[data-theme="aurora"] .settings-group select option',
       'body[data-theme="solar"] .settings-group select option',
       'body[data-theme="ember"] .settings-group select option',
+      'body[data-theme="thermal"] .settings-group select option',
     ]) {
       expect(styles).toContain(selector);
     }

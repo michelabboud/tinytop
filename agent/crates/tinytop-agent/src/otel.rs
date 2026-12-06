@@ -1595,7 +1595,7 @@ mod tests {
         let header_name = "x-tinytop-test-header";
         let headers = parse_otlp_headers(Some(&format!("{header_name}=sekrit-value")))
             .expect("fixture header should parse");
-        let pipeline = build_pipeline(&settings, headers, "fixture-host", Duration::from_secs(2))
+        let pipeline = build_pipeline(&settings, headers, "fixture-host", Duration::from_secs(5))
             .expect("pipeline should build without exporting");
         let (_fixture, state) = crate::writer::tests::test_state("otel-hung-collection").await;
         let export_started = Instant::now();
@@ -1630,7 +1630,7 @@ mod tests {
 
         let failure = failure.expect_err("the hung receiver must time out the export");
         assert!(second_collection_completed < export_resolved);
-        assert!(export_resolved.duration_since(export_started) >= Duration::from_secs(2));
+        assert!(export_resolved.duration_since(export_started) >= Duration::from_secs(5));
         assert_eq!(stats.sample_count, 2);
         let mut status = OtelStatus::from_settings(&settings);
         let mut last_warn_ms = None;

@@ -5,13 +5,9 @@
 //! - **macOS:** `launchd` LaunchAgent (`~/Library/LaunchAgents/io.tinytop.agent.plist`, ADR 0043)
 //! - **Windows:** Per-user Scheduled Task (`TinyTop`, zero-admin, ADR 0043)
 
-use std::{
-    path::Path,
-    process::Command,
-    time::Duration,
-};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::path::PathBuf;
+use std::{path::Path, process::Command, time::Duration};
 
 use serde_json::Value as JsonValue;
 use tinytop_store::database_path_from_url;
@@ -200,10 +196,7 @@ fn launchd_domain() -> String {
     format!("gui/{uid}")
 }
 
-pub fn run_service(
-    action: &str,
-    cfg: &ServiceConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run_service(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     {
         run_linux_systemd(action, cfg)
@@ -224,10 +217,7 @@ pub fn run_service(
 }
 
 #[cfg(target_os = "linux")]
-fn run_linux_systemd(
-    action: &str,
-    cfg: &ServiceConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn run_linux_systemd(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn std::error::Error>> {
     let unit_path = systemd_unit_path()?;
     match action {
         "render" => {
@@ -301,10 +291,7 @@ fn run_linux_systemd(
 }
 
 #[cfg(target_os = "macos")]
-fn run_macos_launchd(
-    action: &str,
-    cfg: &ServiceConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn run_macos_launchd(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn std::error::Error>> {
     let plist_path = launchd_plist_path()?;
     let log_dir = launchd_log_dir()?;
     match action {
@@ -417,7 +404,13 @@ fn run_powershell(script: &str) -> Result<(), Box<dyn std::error::Error>> {
     // even when tinytop is invoked from PowerShell 7 (pwsh).
     let status = Command::new("powershell.exe")
         .env_remove("PSModulePath")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
         .status()?;
     if !status.success() {
         return Err(format!("PowerShell ScheduledTask command failed with status {status}").into());
@@ -431,10 +424,7 @@ fn ps_single_quote(value: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn run_windows_task(
-    action: &str,
-    cfg: &ServiceConfig,
-) -> Result<(), Box<dyn std::error::Error>> {
+fn run_windows_task(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn std::error::Error>> {
     let args_str = format!(
         "serve --host {} --port {} --sqlite \"{}\"",
         cfg.host, cfg.port, cfg.sqlite_path
@@ -649,10 +639,16 @@ pub async fn run_status(
             help::GOOD,
             color,
         );
-        println!("{} {state}", help::paint("Daemon:       ", help::DIM, color));
+        println!(
+            "{} {state}",
+            help::paint("Daemon:       ", help::DIM, color)
+        );
     } else {
         let state = help::paint(&format!("not running ({port_state})"), help::WARN, color);
-        println!("{} {state}", help::paint("Daemon:       ", help::DIM, color));
+        println!(
+            "{} {state}",
+            help::paint("Daemon:       ", help::DIM, color)
+        );
     }
 
     let db_line = match db_bytes {
@@ -698,7 +694,9 @@ mod tests {
             no_ctl: true,
         };
         let unit = render_systemd_unit(&cfg).expect("systemd unit");
-        assert!(unit.contains("ExecStart=/home/user/.local/bin/tinytop serve --host 127.0.0.1 --port 4274"));
+        assert!(unit.contains(
+            "ExecStart=/home/user/.local/bin/tinytop serve --host 127.0.0.1 --port 4274"
+        ));
         assert!(unit.contains("TINYTOP_HISTORY_DB=/home/user/.local/share/tinytop/history.sqlite"));
 
         let bad = ServiceConfig {

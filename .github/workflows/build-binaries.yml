@@ -22,6 +22,16 @@ on:
         required: true
         type: boolean
         default: false
+      sync_manifests:
+        description: "Auto-commit updated Homebrew and Scoop SHA-256 checksums to main when uploading all platforms"
+        required: false
+        type: boolean
+        default: true
+      publish_crates:
+        description: "Publish all four workspace crates to crates.io (requires CARGO_REGISTRY_TOKEN secret)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -44,17 +54,18 @@ jobs:
             exit 1
           fi
 
-          linux='{"platform":"linux","runner":"ubuntu-24.04","asset_name":"tinytop-linux-x86_64","binary_path":"agent/target/release/tinytop","features":"linux-collector"}'
+          linux='{"platform":"linux-x86_64","runner":"ubuntu-24.04","asset_name":"tinytop-linux-x86_64","binary_path":"agent/target/release/tinytop","features":"linux-collector"}'
+          linux_arm='{"platform":"linux-aarch64","runner":"ubuntu-24.04-arm","asset_name":"tinytop-linux-aarch64","binary_path":"agent/target/release/tinytop","features":"linux-collector"}'
           windows='{"platform":"windows","runner":"windows-2025","asset_name":"tinytop-windows-x86_64.exe","binary_path":"agent/target/release/tinytop.exe","features":"windows-collector"}'
           macos_x86='{"platform":"macos-x86_64","runner":"macos-15-intel","asset_name":"tinytop-macos-x86_64","binary_path":"agent/target/release/tinytop","features":"macos-collector"}'
           macos_arm='{"platform":"macos-aarch64","runner":"macos-15","asset_name":"tinytop-macos-aarch64","binary_path":"agent/target/release/tinytop","features":"macos-collector"}'
 
           case "${{ inputs.platform }}" in
             all)
-              matrix="[$linux,$windows,$macos_x86,$macos_arm]"
+              matrix="[$linux,$linux_arm,$windows,$macos_x86,$macos_arm]"
               ;;
             linux)
-              matrix="[$linux]"
+              matrix="[$linux,$linux_arm]"
               ;;
             windows)
               matrix="[$windows]"
@@ -170,7 +181,7 @@ jobs:
           plutil -lint "$QA_HOME/sh-home/Library/LaunchAgents/io.tinytop.agent.plist"
 
       - name: Linux native service and install.sh QA (systemd render/install, SHA-256 install)
-        if: ${{ matrix.platform == 'linux' }}
+        if: ${{ startsWith(matrix.platform, 'linux') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -223,3 +234,70 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: gh release upload "${{ inputs.release_tag }}" "dist/${{ matrix.asset_name }}" "dist/${{ matrix.asset_name }}.sha256" --clobber
+
+  sync-manifests:
+    name: Sync Homebrew and Scoop SHA-256 checksums
+    needs: build
+    if: ${{ inputs.upload_to_release == true && inputs.sync_manifests == true && inputs.platform == 'all' && inputs.release_tag != '' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Download built release artifacts
+        uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+
+      - name: Update Homebrew formula and Scoop manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/sync-release-checksums.py \
+            --version "${{ inputs.release_tag }}" \
+            --checksums-dir artifacts
+          ruby -c Formula/tinytop.rb
+
+      - name: Commit and push synced checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/tinytop.rb packaging/homebrew/tinytop.rb packaging/scoop/tinytop.json
+          if git diff --cached --quiet; then
+            echo "Manifests already up to date."
+          else
+            git commit -m "Sync ${{ inputs.release_tag }} Homebrew and Scoop SHA-256 checksums"
+            git push origin main
+          fi
+
+  publish-crates:
+    name: Publish workspace crates to crates.io
+    needs: build
+    if: ${{ inputs.publish_crates == true }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Select stable Rust
+        run: |
+          rustup update stable
+          rustup default stable
+
+      - name: Publish crates in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${CARGO_REGISTRY_TOKEN:-}" ]]; then
+            echo "::error::CARGO_REGISTRY_TOKEN secret is not configured"
+            exit 1
+          fi
+          for pkg in tinytop-types tinytop-collectors tinytop-store tinytop; do
+            cargo publish --manifest-path agent/Cargo.toml -p "$pkg"
+          done

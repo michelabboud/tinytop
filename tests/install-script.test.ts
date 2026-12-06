@@ -78,18 +78,31 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
   test("selects macOS aarch64/x86_64 assets (and falls back to legacy tinytop-agent-* names for <=v0.27.0)", async () => {
     const armPayload = "#!/bin/sh\necho tinytop-macos-arm64\n";
     const armDigest = sha256Hex(armPayload);
+    const linuxArmPayload = "#!/bin/sh\necho tinytop-linux-arm64\n";
+    const linuxArmDigest = sha256Hex(linuxArmPayload);
     const x86LegacyPayload = "#!/bin/sh\necho tinytop-macos-x86_64-legacy\n";
     const x86LegacyDigest = sha256Hex(x86LegacyPayload);
 
     const server = await startFixtureServer((path) => {
       if (path === "/tinytop-macos-aarch64") return { body: armPayload };
       if (path === "/tinytop-macos-aarch64.sha256") return { body: `${armDigest}  tinytop-macos-aarch64\n` };
+      if (path === "/tinytop-linux-aarch64") return { body: linuxArmPayload };
+      if (path === "/tinytop-linux-aarch64.sha256") return { body: `${linuxArmDigest}  tinytop-linux-aarch64\n` };
       if (path === "/tinytop-agent-macos-x86_64") return { body: x86LegacyPayload };
       if (path === "/tinytop-agent-macos-x86_64.sha256") return { body: `${x86LegacyDigest}  tinytop-agent-macos-x86_64\n` };
       return null;
     });
 
     try {
+      const homeLinuxArm = makeTempDir("tinytop-install-linux-arm-");
+      const resLinuxArm = await runSh(["./install.sh"], {
+        HOME: homeLinuxArm,
+        TINYTOP_OS: "Linux",
+        TINYTOP_ARCH: "aarch64",
+        TINYTOP_DOWNLOAD_BASE_URL: `http://127.0.0.1:${server.port}`,
+      });
+      expect(resLinuxArm.exitCode).toBe(0);
+      expect(readFileSync(join(homeLinuxArm, ".local/bin/tinytop"), "utf8")).toBe(linuxArmPayload);
       const homeArm = makeTempDir("tinytop-install-mac-arm-");
       const resArm = await runSh(["./install.sh", "--service", "--no-start"], {
         HOME: homeArm,

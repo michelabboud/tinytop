@@ -121,22 +121,23 @@ fn serve_exposes_embed_dashboard_with_configurable_frame_ancestors() {
         .spawn()
         .expect("tinytop-agent serve should start");
 
-    let result =
-        wait_for_server(port)
-            .and_then(|_| http_get_raw(port, "/embed?theme=dark"))
-            .map(|response| {
-                assert!(response.contains("http/1.1 200 ok"));
-                assert!(response.contains(
+    let result = wait_for_server(port)
+        .and_then(|_| http_get_raw(port, "/embed?theme=dark"))
+        .map(|response| {
+            assert!(response.contains("http/1.1 200 ok"));
+            assert!(
+                response.contains(
                     "content-security-policy: frame-ancestors 'self' http://127.0.0.1:9323"
-                ));
-                assert!(response.contains("<title>tinytop</title>"));
-                assert!(response.contains(r#"id="main""#));
-            })
-            .and_then(|_| http_get(port, "/api/version"))
-            .map(|response| {
-                assert!(response.contains(r#""dashboard":"embedded""#));
-                assert!(response.contains(r#""capabilities":["snapshot","history","embed","mcp"]"#));
-            });
+                )
+            );
+            assert!(response.contains("<title>tinytop</title>"));
+            assert!(response.contains(r#"id="main""#));
+        })
+        .and_then(|_| http_get(port, "/api/version"))
+        .map(|response| {
+            assert!(response.contains(r#""dashboard":"embedded""#));
+            assert!(response.contains(r#""capabilities":["snapshot","history","embed","mcp"]"#));
+        });
 
     stop_child(&mut child);
 

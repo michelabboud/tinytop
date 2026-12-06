@@ -163,7 +163,10 @@ pub async fn render(options: &LlmGuideOptions) -> String {
         mcp::SUPPORTED_PROTOCOL_VERSIONS.join(", ")
     ));
     out.push_str(&format!("Default URL: {}\n", options.daemon_url));
-    out.push_str(&format!("MCP Streamable HTTP: {}/mcp\n", options.daemon_url));
+    out.push_str(&format!(
+        "MCP Streamable HTTP: {}/mcp\n",
+        options.daemon_url
+    ));
 
     // Probe live daemon (read-only GET /api/version, 600ms timeout)
     let daemon_info = probe_daemon(&options.daemon_url).await;
@@ -374,7 +377,9 @@ fn append_json_snapshot_summary(out: &mut String, snap: &JsonValue) {
         })
         .unwrap_or_else(|| "unavailable".to_string());
 
-    out.push_str(&format!("- host: {host} ({platform}, runtime={runtime}, cores={cores})\n"));
+    out.push_str(&format!(
+        "- host: {host} ({platform}, runtime={runtime}, cores={cores})\n"
+    ));
     out.push_str(&format!(
         "- cpu: {cpu_pct:.1}%, load_1m: {load1:.2}, ram: {ram_pct:.1}% ({avail_mib} MiB available), swap: {swap_pct:.1}%\n"
     ));

@@ -505,9 +505,7 @@ async fn dispatch_json_value(
 
     match request.method.as_str() {
         "initialize" => {
-            let requested = params
-                .get("protocolVersion")
-                .and_then(JsonValue::as_str);
+            let requested = params.get("protocolVersion").and_then(JsonValue::as_str);
             let negotiated = negotiate_protocol_version(requested);
             let result = json!({
                 "protocolVersion": negotiated,
@@ -539,7 +537,11 @@ async fn dispatch_json_value(
         "tools/call" => {
             let Some(name) = params.get("name").and_then(JsonValue::as_str) else {
                 return DispatchOutcome::Response(
-                    jsonrpc_error(id, JSONRPC_INVALID_PARAMS, "tools/call requires a string 'name'"),
+                    jsonrpc_error(
+                        id,
+                        JSONRPC_INVALID_PARAMS,
+                        "tools/call requires a string 'name'",
+                    ),
                     Some(effective_version),
                 );
             };
@@ -547,7 +549,10 @@ async fn dispatch_json_value(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let outcome = attach_stateless_meta(call_tool(backend, name, &arguments).await, effective_version);
+            let outcome = attach_stateless_meta(
+                call_tool(backend, name, &arguments).await,
+                effective_version,
+            );
             DispatchOutcome::Response(jsonrpc_result(id, outcome), Some(effective_version))
         }
         "resources/list" => DispatchOutcome::Response(
@@ -563,7 +568,11 @@ async fn dispatch_json_value(
         "resources/read" => {
             let Some(uri) = params.get("uri").and_then(JsonValue::as_str) else {
                 return DispatchOutcome::Response(
-                    jsonrpc_error(id, JSONRPC_INVALID_PARAMS, "resources/read requires a string 'uri'"),
+                    jsonrpc_error(
+                        id,
+                        JSONRPC_INVALID_PARAMS,
+                        "resources/read requires a string 'uri'",
+                    ),
                     Some(effective_version),
                 );
             };
@@ -584,14 +593,21 @@ async fn dispatch_json_value(
         "prompts/list" => DispatchOutcome::Response(
             jsonrpc_result(
                 id,
-                attach_stateless_meta(json!({ "prompts": prompt_definitions() }), effective_version),
+                attach_stateless_meta(
+                    json!({ "prompts": prompt_definitions() }),
+                    effective_version,
+                ),
             ),
             Some(effective_version),
         ),
         "prompts/get" => {
             let Some(name) = params.get("name").and_then(JsonValue::as_str) else {
                 return DispatchOutcome::Response(
-                    jsonrpc_error(id, JSONRPC_INVALID_PARAMS, "prompts/get requires a string 'name'"),
+                    jsonrpc_error(
+                        id,
+                        JSONRPC_INVALID_PARAMS,
+                        "prompts/get requires a string 'name'",
+                    ),
                     Some(effective_version),
                 );
             };
@@ -1079,7 +1095,9 @@ async fn call_tool(backend: &McpBackend, name: &str, args: &JsonValue) -> JsonVa
                 .and_then(JsonValue::as_str)
                 .unwrap_or("cpu");
             if !matches!(sort_by, "cpu" | "memory") {
-                return tool_err(format!("sortBy must be 'cpu' or 'memory' (got {sort_by:?})"));
+                return tool_err(format!(
+                    "sortBy must be 'cpu' or 'memory' (got {sort_by:?})"
+                ));
             }
             let limit = args
                 .get("limit")
@@ -1220,7 +1238,9 @@ async fn call_tool(backend: &McpBackend, name: &str, args: &JsonValue) -> JsonVa
                 McpBackend::Standalone { store, .. } => store.as_ref(),
             };
             let Some(store) = store else {
-                return tool_err("No SQLite history database is open in standalone mode; pass --sqlite <path> or connect to a running TinyTop daemon.");
+                return tool_err(
+                    "No SQLite history database is open in standalone mode; pass --sqlite <path> or connect to a running TinyTop daemon.",
+                );
             };
             let window_minutes = args
                 .get("windowMinutes")
@@ -1342,10 +1362,7 @@ async fn call_tool(backend: &McpBackend, name: &str, args: &JsonValue) -> JsonVa
             )
         }
         "get_health" => match current_health(backend).await {
-            Ok(health) => tool_ok(
-                format!("TinyTop v{} healthy", product_version()),
-                health,
-            ),
+            Ok(health) => tool_ok(format!("TinyTop v{} healthy", product_version()), health),
             Err(err) => tool_err(err),
         },
         unknown => tool_err(format!("Unknown tool: {unknown}")),
@@ -1404,7 +1421,9 @@ pub async fn run_stdio(options: StdioOptions) -> Result<(), Box<dyn std::error::
             Some(url) => match SqliteHistoryStore::connect(url).await {
                 Ok(store) => Some(store),
                 Err(error) => {
-                    eprintln!("tinytop mcp: could not open SQLite store ({error}); history tools unavailable");
+                    eprintln!(
+                        "tinytop mcp: could not open SQLite store ({error}); history tools unavailable"
+                    );
                     None
                 }
             },
@@ -1720,11 +1739,15 @@ mod tests {
         };
         assert_eq!(negotiated, Some("2025-11-25"));
         assert_eq!(
-            init_body.pointer("/result/protocolVersion").and_then(JsonValue::as_str),
+            init_body
+                .pointer("/result/protocolVersion")
+                .and_then(JsonValue::as_str),
             Some("2025-11-25")
         );
         assert_eq!(
-            init_body.pointer("/result/serverInfo/name").and_then(JsonValue::as_str),
+            init_body
+                .pointer("/result/serverInfo/name")
+                .and_then(JsonValue::as_str),
             Some("tinytop")
         );
 
@@ -1759,7 +1782,9 @@ mod tests {
             panic!("expected tool call response");
         };
         assert_eq!(
-            call_body.pointer("/result/isError").and_then(JsonValue::as_bool),
+            call_body
+                .pointer("/result/isError")
+                .and_then(JsonValue::as_bool),
             Some(false)
         );
         assert!(
@@ -1812,6 +1837,10 @@ mod tests {
         let DispatchOutcome::Response(prompt_body, _) = prompt else {
             panic!("expected prompt response");
         };
-        assert!(prompt_body.pointer("/result/messages/0/content/text").is_some());
+        assert!(
+            prompt_body
+                .pointer("/result/messages/0/content/text")
+                .is_some()
+        );
     }
 }

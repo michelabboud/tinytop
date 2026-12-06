@@ -20,9 +20,11 @@ The workflow file is:
 
 | Input | Required | Values | Purpose |
 | --- | --- | --- | --- |
-| `platform` | Yes | `all`, `linux`, `windows`, `macos` | Selects which platform family to build. |
-| `release_tag` | No | Existing tag, for example `v0.1.35` | Release tag to attach assets to when release upload is enabled. |
+| `platform` | Yes | `all`, `linux`, `windows`, `macos` | Selects which platform family to build (`linux` builds both `x86_64` and `aarch64`). |
+| `release_tag` | No | Existing tag, for example `v0.30.0` | Release tag to attach assets to when release upload is enabled. |
 | `upload_to_release` | Yes | `true` or `false` | When true, uploads built assets to `release_tag` with overwrite behavior. |
+| `sync_manifests` | No | `true` (default) or `false` | When `upload_to_release=true` and `platform=all`, automatically updates and commits `Formula/tinytop.rb`, `packaging/homebrew/tinytop.rb`, and `packaging/scoop/tinytop.json` with the new SHA-256 hashes. |
+| `publish_crates` | No | `false` (default) or `true` | Publishes all four workspace crates to crates.io in dependency order (requires `CARGO_REGISTRY_TOKEN` repository secret). |
 
 If `upload_to_release` is true, `release_tag` must be set and the release must already exist.
 
@@ -31,6 +33,7 @@ If `upload_to_release` is true, `release_tag` must be set and the release must a
 | Platform input | Runner | Feature | Asset |
 | --- | --- | --- | --- |
 | `linux` | `ubuntu-24.04` | `linux-collector` | `tinytop-linux-x86_64` |
+| `linux` | `ubuntu-24.04-arm` | `linux-collector` | `tinytop-linux-aarch64` |
 | `windows` | `windows-2025` | `windows-collector` | `tinytop-windows-x86_64.exe` |
 | `macos` | `macos-15-intel` | `macos-collector` | `tinytop-macos-x86_64` |
 | `macos` | `macos-15` | `macos-collector` | `tinytop-macos-aarch64` |

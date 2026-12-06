@@ -41,7 +41,6 @@ pub use crate::alert_settings::{
     DEFAULT_ALERT_HEADERS_ENV_VAR, MAX_ALERT_CONSECUTIVE_TICKS, MAX_ALERT_COOLDOWN_SEC,
     MIN_ALERT_CONSECUTIVE_TICKS, MIN_ALERT_COOLDOWN_SEC, is_valid_webhook_url,
 };
-pub use crate::interface_settings::InterfaceSettings;
 pub use crate::disk::{
     DiskCheckReport, DiskTransition, FreeBytesProvider, SysinfoFreeBytes, apply_disk_measurement,
     check_disk,
@@ -51,6 +50,7 @@ pub use crate::filesystem_settings::{
     FilesystemSettings, MAX_FS_SAMPLE_CHANGE_THRESHOLD_BYTES, MAX_FS_SAMPLE_HEARTBEAT_MINUTES,
     MIN_FS_SAMPLE_CHANGE_THRESHOLD_BYTES, MIN_FS_SAMPLE_HEARTBEAT_MINUTES,
 };
+pub use crate::interface_settings::InterfaceSettings;
 use crate::ladder::{RawSampleRow, Stat, Tier, TierBucket, fold, raw_is_partial, raw_to_bucket};
 pub use crate::migration::{pre_image_path, pre_v6_image_path};
 use crate::otel_settings::OtelSettings;
@@ -409,7 +409,7 @@ impl DashboardSettings {
         validate_one_of(
             "defaultTheme",
             &self.default_theme,
-            &["midnight", "matrix", "aurora", "solar", "ember"],
+            &["midnight", "matrix", "aurora", "solar", "ember", "thermal"],
         )?;
         validate_one_of(
             "defaultGraphMode",

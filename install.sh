@@ -186,7 +186,8 @@ detect_platform() {
       LEGACY_ASSET_NAME="tinytop-agent-macos-x86_64"
       ;;
     linux-aarch64)
-      die "Prebuilt Linux arm64 binaries are not published yet. Install with Cargo: cargo install tinytop"
+      ASSET_NAME="tinytop-linux-aarch64"
+      LEGACY_ASSET_NAME="tinytop-agent-linux-aarch64"
       ;;
     *)
       die "No prebuilt release binary for ${TARGET_OS}-${TARGET_ARCH}"

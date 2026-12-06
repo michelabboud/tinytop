@@ -54,7 +54,7 @@ tinytop db stats | backup | check
 | `agent/crates/tinytop-collectors` | Native OS collectors (`linux-collector` default; `windows-collector` DXGI+PDH; `macos-collector` IOKit) |
 | `agent/crates/tinytop-store` | SQLx SQLite v8 store (L1–L4 retention ladder, rollups, archives, settings, `interface_settings.rs`, alerts/OTel config) |
 | `agent/crates/tinytop-agent` | CLI + daemon: sampler, HTTP API + dashboard-only gate (`writer.rs`), MCP `2026-07-28` (`mcp.rs`), native service manager (`service.rs`), skill installer (`skill.rs`), ANSI/plain help (`help.rs`), `--llm-guide` (`llm_guide.rs`), alerts (`alerts.rs`), OTLP (`otel.rs`) |
-| `agent/assets/dashboard/` | Embedded web dashboard (ECharts, 5 themes, Settings dialog) |
+| `agent/assets/dashboard/` | Embedded web dashboard (ECharts, 6 themes including Thermal FLIR, 5-mode Thermals suite, Settings dialog) |
 | `skills/tinytop/SKILL.md` | Agent Skill teaching AI harnesses how to query TinyTop via MCP, HTTP API, or CLI |
 
 ## Conventions specific to this repo

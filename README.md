@@ -27,7 +27,7 @@ TinyTop ships prebuilt, SHA-256 verified Rust binaries for every major desktop p
 
 | Platform | Default Dashboard URL | Background Service | Release Binary |
 | --- | --- | --- | --- |
-| **Linux & WSL2** (`x86_64`) | `http://127.0.0.1:4274` | `tinytop service install --now` (`systemd --user`) | `tinytop-linux-x86_64` |
+| **Linux & WSL2** (`x86_64` & `ARM64`) | `http://127.0.0.1:4274` | `tinytop service install --now` (`systemd --user`) | `tinytop-linux-x86_64` · `tinytop-linux-aarch64` |
 | **macOS** (`Apple Silicon` & `Intel`) | `http://127.0.0.1:4274` | `tinytop service install --now` (`launchd`) / Homebrew | `tinytop-macos-aarch64` · `tinytop-macos-x86_64` |
 | **Windows** (`x86_64`) | `http://127.0.0.1:4275` | `tinytop service install --now` (per-user Scheduled Task) / Scoop | `tinytop-windows-x86_64.exe` |
 
@@ -37,7 +37,7 @@ TinyTop ships prebuilt, SHA-256 verified Rust binaries for every major desktop p
 
 ### Linux, WSL2 & macOS — One-Line Installer
 
-Works on **Linux (`x86_64`)**, **WSL2**, and **macOS (Apple Silicon & Intel)** with automatic SHA-256 verification and no `git clone` needed:
+Works on **Linux (`x86_64` & `aarch64`)**, **WSL2**, and **macOS (Apple Silicon & Intel)** with automatic SHA-256 verification and no `git clone` needed:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.sh | sh
@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.s
 
 Then open **http://127.0.0.1:4274** in your browser.
 
-*(Pin a specific release with `sh -s -- --version v0.29.4` or inspect the script directly at [install.sh](https://github.com/michelabboud/tinytop/blob/main/install.sh).)*
+*(Pin a specific release with `sh -s -- --version v0.30.0` or inspect the script directly at [install.sh](https://github.com/michelabboud/tinytop/blob/main/install.sh).)*
 
 ### macOS — Homebrew
 
@@ -123,7 +123,7 @@ See [INSTALL.md](https://github.com/michelabboud/tinytop/blob/main/INSTALL.md) f
   - **Disk & Network I/O:** Live read/write throughput, IOPS, and non-loopback RX/TX traffic rates.
   - **Native GPU monitoring:** Linux DRM/fdinfo (busy %, VRAM, temp, per-PID usage), Windows DXGI + PDH (adapter VRAM + per-PID utilization), and macOS IOKit `IOAccelerator` (Apple Silicon & Intel/AMD).
   - **Processes & Filesystems:** Dual **By CPU / By memory** (RSS + swap) and **Grouped by app** process views with search, sort, and detail drawer; filesystem capacity, inode usage, per-volume growth sparklines, and collapsed system/container mounts.
-  - **Linux PSI & Opt-in Thermals:** CPU/memory/IO pressure (`/proc/pressure/*`) on Linux, plus opt-in hardware temperature sensors (off by default).
+  - **Linux PSI & Opt-in Thermals v2:** CPU/memory/IO pressure (`/proc/pressure/*`) on Linux, plus opt-in hardware temperature sensors (off by default) with 5 interactive views (`Cards`, `Grouped` + compact core heatmap strip, `Trends`, `Arcs`, `LEDs`), per-subsystem headroom limits, 60s sparklines, and a dedicated **Thermal (FLIR)** infrared dashboard theme (6 built-in themes total).
 - **Rich local history powered by SQLite:**
   - Single embedded SQLite file (schema v8) with a 4-tier retention ladder (**raw → 1m → 5m → 1h**), disk-space guard, optional queryable/cold archive, and online WAL-safe backups (`VACUUM INTO`).
   - Scrub seamlessly from **Live**, **15m**, **1h**, **6h**, **24h**, **7d**, **30d**, **90d**, **1y**, up to **All** with daemon-start, settings-change, and disk-pressure timeline markers.
@@ -175,14 +175,14 @@ See [docs/guides/MCP.md](https://github.com/michelabboud/tinytop/blob/main/docs/
 
 ## Live Screenshots
 
-Captured directly from a running `tinytop` daemon on Ubuntu 24.04 (WSL2, 28 cores):
+**Midnight theme** (overview gauges & live ECharts history) and **Thermal (FLIR) theme** (full dashboard with GPU, 5-mode Thermals v2 cards, sparklines, filesystems, and processes):
 
-![TinyTop live dashboard](https://raw.githubusercontent.com/michelabboud/tinytop/main/docs/assets/tinytop-dashboard-v0.17.0.png)
+![TinyTop live dashboard (Midnight theme)](https://raw.githubusercontent.com/michelabboud/tinytop/main/docs/assets/tinytop-dashboard-v0.30.0.png)
 
 <details>
-<summary><strong>View full dashboard screenshot &amp; sample <code>/api/snapshot</code> JSON</strong></summary>
+<summary><strong>View full dashboard screenshot (Thermal FLIR theme) &amp; sample <code>/api/snapshot</code> JSON</strong></summary>
 
-![TinyTop full dashboard view](https://raw.githubusercontent.com/michelabboud/tinytop/main/docs/assets/tinytop-dashboard-full-v0.17.0.png)
+![TinyTop full dashboard view (Thermal FLIR theme)](https://raw.githubusercontent.com/michelabboud/tinytop/main/docs/assets/tinytop-dashboard-full-v0.30.0.png)
 
 Trimmed real response from `curl http://127.0.0.1:4274/api/snapshot`:
 

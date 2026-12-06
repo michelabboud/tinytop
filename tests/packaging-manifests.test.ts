@@ -21,6 +21,7 @@ describe("cross-platform packaging manifests (Track 4D)", () => {
     expect(formula).toContain(`version "${VERSION}"`);
     expect(formula).toContain("tinytop-macos-aarch64");
     expect(formula).toContain("tinytop-macos-x86_64");
+    expect(formula).toContain("tinytop-linux-aarch64");
     expect(formula).toContain("tinytop-linux-x86_64");
     expect(formula).toContain('bin.install binary => "tinytop"');
     expect(formula).toContain("service do");

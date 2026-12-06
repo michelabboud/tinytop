@@ -53,13 +53,8 @@ pub(crate) const OUTPUT_MODE_ENV: &str = "TINYTOP_OUTPUT";
 /// Environment variables set by AI coding agents and CI systems.
 /// When any of these is set to a truthy value in `auto` mode, output stays plain
 /// even inside a PTY so bots and machines never parse ANSI escape sequences.
-pub(crate) const AGENT_MARKERS: [&str; 5] = [
-    "CLAUDECODE",
-    "GEMINI_CLI",
-    "CURSOR_AGENT",
-    "CODEX_CI",
-    "CI",
-];
+pub(crate) const AGENT_MARKERS: [&str; 5] =
+    ["CLAUDECODE", "GEMINI_CLI", "CURSOR_AGENT", "CODEX_CI", "CI"];
 
 /// Every spelling of the global "no color" flag (matching fleet convention).
 pub(crate) const NO_COLOR_FLAGS: [&str; 3] = ["--no-color", "--no-colors", "--no-ansi-colors"];
@@ -144,7 +139,9 @@ impl Presentation {
     /// Scan global presentation flags from `raw_args`, install the active policy,
     /// and return the remaining arguments with global presentation flags removed
     /// (preserving `--json` for commands that inspect it).
-    pub(crate) fn initialize_and_filter(raw_args: &[String]) -> Result<(Self, Vec<String>), String> {
+    pub(crate) fn initialize_and_filter(
+        raw_args: &[String],
+    ) -> Result<(Self, Vec<String>), String> {
         let (requested, filtered) = parse_global_flags(raw_args)?;
         let resolved = Self::resolve(requested, TerminalFacts::from_process());
         let _ = ACTIVE_PRESENTATION.set(resolved);
@@ -689,7 +686,9 @@ mod tests {
             mode: OutputMode::Auto,
             agent: false,
         };
-        assert!(Presentation::resolve(RequestedPresentation::default(), tty_human).stdout_colored());
+        assert!(
+            Presentation::resolve(RequestedPresentation::default(), tty_human).stdout_colored()
+        );
 
         // Piped stdout gets no ANSI even without flags.
         let piped = TerminalFacts {
@@ -704,14 +703,18 @@ mod tests {
             agent: true,
             ..tty_human
         };
-        assert!(!Presentation::resolve(RequestedPresentation::default(), agent_tty).stdout_colored());
+        assert!(
+            !Presentation::resolve(RequestedPresentation::default(), agent_tty).stdout_colored()
+        );
 
         // Explicit TINYTOP_OUTPUT=human overrides agent marker on a TTY.
         let forced_human = TerminalFacts {
             mode: OutputMode::Human,
             ..agent_tty
         };
-        assert!(Presentation::resolve(RequestedPresentation::default(), forced_human).stdout_colored());
+        assert!(
+            Presentation::resolve(RequestedPresentation::default(), forced_human).stdout_colored()
+        );
 
         // Hard plain constraints ALWAYS beat --color=always.
         let always = RequestedPresentation {
@@ -774,7 +777,10 @@ mod tests {
     #[test]
     fn plain_help_has_zero_ansi_and_colored_help_has_gradient_and_sections() {
         let plain = render_long(false);
-        assert!(!plain.contains('\u{1b}'), "plain help must never contain ESC");
+        assert!(
+            !plain.contains('\u{1b}'),
+            "plain help must never contain ESC"
+        );
         assert!(plain.contains("IF YOU ARE AN LLM:"));
         assert!(plain.contains("tinytop serve"));
         assert!(plain.contains("--no-ansi-colors"));
@@ -819,7 +825,10 @@ mod tests {
         assert!(sections.len() >= 6);
         for sec in sections {
             let title = sec["title"].as_str().expect("title");
-            assert!(plain.contains(&format!("\n  {title}:\n")), "missing {title}");
+            assert!(
+                plain.contains(&format!("\n  {title}:\n")),
+                "missing {title}"
+            );
         }
     }
 }

@@ -246,10 +246,7 @@ fn write_atomic(path: &Path, content: &[u8]) -> Result<(), Box<dyn std::error::E
         return Err(format!("invalid skill path: {}", path.display()).into());
     };
     fs::create_dir_all(parent)?;
-    let tmp_name = format!(
-        ".SKILL.md.tmp.{}",
-        std::process::id()
-    );
+    let tmp_name = format!(".SKILL.md.tmp.{}", std::process::id());
     let tmp_path = parent.join(tmp_name);
     fs::write(&tmp_path, content)?;
     if let Err(err) = fs::rename(&tmp_path, path) {
@@ -384,16 +381,22 @@ fn run_status(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if entries.is_empty() && outdated_only {
         println!(
             "{}",
-            help::paint("All installed TinyTop skills are up to date.", help::GOOD, color)
+            help::paint(
+                "All installed TinyTop skills are up to date.",
+                help::GOOD,
+                color
+            )
         );
         return Ok(());
     }
 
     for entry in &entries {
         let state_str = match entry.state {
-            SkillState::Current => {
-                help::paint(&format!("current (v{})", writer::product_version()), help::GOOD, color)
-            }
+            SkillState::Current => help::paint(
+                &format!("current (v{})", writer::product_version()),
+                help::GOOD,
+                color,
+            ),
             SkillState::Outdated => help::paint("outdated", help::WARN, color),
             SkillState::NotInstalled => help::paint(entry.state.as_label(), help::DIM, color),
         };
@@ -588,7 +591,11 @@ fn run_uninstall(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if results.is_empty() {
         println!(
             "{}",
-            help::paint("No installed TinyTop skills found to remove.", help::DIM, color)
+            help::paint(
+                "No installed TinyTop skills found to remove.",
+                help::DIM,
+                color
+            )
         );
         return Ok(());
     }

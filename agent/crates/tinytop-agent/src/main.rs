@@ -1604,7 +1604,9 @@ async fn run_port(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             println!("{p}");
             return Ok(());
         }
-        return Err(format!("port {port} on {host} is already in use and no free port was found").into());
+        return Err(
+            format!("port {port} on {host} is already in use and no free port was found").into(),
+        );
     }
 
     let output = PortCheckOutput {
@@ -1722,9 +1724,7 @@ async fn run_service_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         Some(url) => url,
         None => default_sqlite_url()?,
     };
-    let sqlite_path = database_path_from_url(&sqlite_url)?
-        .display()
-        .to_string();
+    let sqlite_path = database_path_from_url(&sqlite_url)?.display().to_string();
     let executable = std::env::current_exe()?.display().to_string();
 
     service::run_service(

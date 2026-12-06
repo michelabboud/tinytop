@@ -66,6 +66,7 @@ class FakeElement {
 
   setAttribute(name: string, value: string): void {
     this.attributes.set(name, value);
+    if (name === "class") this.className = value;
   }
 }
 
@@ -83,12 +84,23 @@ function thermalRenderer(overrides: Record<string, unknown> = {}) {
   const summary = new FakeElement("p");
   const count = new FakeElement("span");
   const body = new FakeElement("div");
+  const barLegend = new FakeElement("div");
   const groups = new FakeElement("div");
   const collapseButton = new FakeElement("button");
   const cardsModeButton = new FakeElement("button");
   cardsModeButton.dataset.thermalMode = "cards";
   const groupedModeButton = new FakeElement("button");
   groupedModeButton.dataset.thermalMode = "grouped";
+  const trendsModeButton = new FakeElement("button");
+  trendsModeButton.dataset.thermalMode = "trends";
+  const arcsModeButton = new FakeElement("button");
+  arcsModeButton.dataset.thermalMode = "arcs";
+  const ledsModeButton = new FakeElement("button");
+  ledsModeButton.dataset.thermalMode = "leds";
+  const headroomSortButton = new FakeElement("button");
+  headroomSortButton.dataset.thermalSort = "headroom";
+  const tempSortButton = new FakeElement("button");
+  tempSortButton.dataset.thermalSort = "temp";
   const expandWrap = new FakeElement("div");
   const expandButton = new FakeElement("button");
   const elements = {
@@ -96,23 +108,31 @@ function thermalRenderer(overrides: Record<string, unknown> = {}) {
     thermalSummary: summary,
     thermalCount: count,
     thermalBody: body,
+    thermalBarLegend: barLegend,
     thermalGroups: groups,
     thermalCollapseButton: collapseButton,
-    thermalModeButtons: [cardsModeButton, groupedModeButton],
+    thermalModeButtons: [cardsModeButton, groupedModeButton, trendsModeButton, arcsModeButton, ledsModeButton],
+    thermalSortButtons: [headroomSortButton, tempSortButton],
     thermalExpandWrap: expandWrap,
     thermalExpandButton: expandButton,
   };
   const state = {
     daemonSettings: { enabledSections: { overview: true } },
     thermalViewMode: "cards",
+    thermalSortMode: "headroom",
     thermalCollapsed: false,
     thermalShowAll: false,
     thermalExpandedGroups: new Set<string>(),
     thermalExpandedInitialized: false,
+    thermalHistory: new Map<string, Array<{ atMs: number; value: number }>>(),
+    thermalSessionMax: new Map<string, number>(),
     renderedSensors: [] as unknown[],
     ...overrides,
   };
-  const document = { createElement: (tagName: string) => new FakeElement(tagName) };
+  const document = {
+    createElement: (tagName: string) => new FakeElement(tagName),
+    createElementNS: (_ns: string, tagName: string) => new FakeElement(tagName),
+  };
   const setText = (node: FakeElement | undefined, value: string) => {
     if (node) node.textContent = value;
   };
@@ -121,43 +141,65 @@ function thermalRenderer(overrides: Record<string, unknown> = {}) {
     "state",
     "document",
     "setText",
+    "classifySensorSubsystem",
     "formatSensorThreshold",
     "formatSensorValue",
     "groupSensorsForDisplay",
-    "sensorCardBarPercent",
+    "isCoreLikeSensor",
+    "sensorEffectiveLimits",
+    "sensorHeadroomC",
+    "sensorHeadroomTier",
+    "sensorIdentityKey",
+    "sensorRatePerMin",
+    "sensorScalePercent",
     "sensorSeverity",
-    "sensorThermalTier",
     "sensorThermalTierLabel",
+    "shortCoreLabel",
     "sortSensorsByTemperature",
+    "sortSensorsForView",
     "summarizeSensors",
     "THERMAL_TOP_CARD_LIMIT",
+    "THERMAL_HISTORY_MAX_POINTS",
     `${extractFunction(source, "renderThermals")}; return renderThermals;`,
   )(
     elements,
     state,
     document,
     setText,
+    rules.classifySensorSubsystem,
     rules.formatSensorThreshold,
     rules.formatSensorValue,
     rules.groupSensorsForDisplay,
-    rules.sensorCardBarPercent,
+    rules.isCoreLikeSensor,
+    rules.sensorEffectiveLimits,
+    rules.sensorHeadroomC,
+    rules.sensorHeadroomTier,
+    rules.sensorIdentityKey,
+    rules.sensorRatePerMin,
+    rules.sensorScalePercent,
     rules.sensorSeverity,
-    rules.sensorThermalTier,
     rules.sensorThermalTierLabel,
+    rules.shortCoreLabel,
     rules.sortSensorsByTemperature,
+    rules.sortSensorsForView,
     rules.summarizeSensors,
     rules.THERMAL_TOP_CARD_LIMIT,
-  ) as (sensors?: unknown[]) => void;
+    40,
+  ) as (sensors?: unknown[], options?: Record<string, unknown>) => void;
   return {
     render,
     panel,
     summary,
     count,
     body,
+    barLegend,
     groups,
     collapseButton,
     cardsModeButton,
     groupedModeButton,
+    trendsModeButton,
+    arcsModeButton,
+    ledsModeButton,
     expandWrap,
     expandButton,
     state,
@@ -253,27 +295,38 @@ describe("dashboard thermal formatting rules", () => {
     expect(rules.sensorCardBarPercent(Number.NaN, undefined, undefined)).toBeNull();
   });
 
-  test("groups generic macOS Apple Silicon sensors into subsystems sorted hottest peak first", () => {
+  test("groups generic macOS Apple Silicon sensors into subsystems sorted by least headroom first", () => {
     const macSensors = [
-      { chip: "macos", kind: "temp", label: "Battery 1", value: 35.2 },
+      { chip: "macos", kind: "temp", label: "Battery 1", value: 47.0 },
       { chip: "macos", kind: "temp", label: "PMU tdie3", value: 86.4 },
       { chip: "macos", kind: "temp", label: "GPU MTR Temp Sensor0", value: 76.1 },
       { chip: "macos", kind: "temp", label: "SOC MTR Temp Sensor1", value: 64.0 },
-      { chip: "macos", kind: "temp", label: "NAND CH0 temp", value: 44.5 },
+      { chip: "macos", kind: "temp", label: "NAND CH0 temp", value: 68.5 },
       { chip: "macos", kind: "temp", label: "Airport", value: 39.0 },
     ];
     const grouped = rules.groupSensorsForDisplay(macSensors);
+    // Battery (55-47=8° left), CPU (95-86.4=8.6° left), NAND (80-68.5=11.5° left), GPU (88-76.1=11.9° left)
     expect(grouped.map((g) => g.name)).toEqual([
+      "Battery",
       "CPU / PMU",
+      "Storage / NAND",
       "GPU",
       "SoC / Die",
-      "Storage / NAND",
       "System / Board",
-      "Battery / Power",
     ]);
-    expect(grouped[0]?.peak?.value).toBe(86.4);
-    expect(grouped[0]?.tier).toBe("critical");
+    expect(grouped[0]?.tier).toBe("hot");
     expect(grouped[1]?.tier).toBe("hot");
+    expect(grouped[2]?.tier).toBe("warm");
+  });
+
+  test("computes per-subsystem headroom limits and velocity rate cleanly", () => {
+    const nand = { chip: "macos", kind: "temp", label: "NAND CH0 temp", value: 68.0 };
+    const cpu = { chip: "macos", kind: "temp", label: "PMU tdie1", value: 68.0 };
+    expect(rules.sensorHeadroomTier(nand)).toBe("warm");
+    expect(rules.sensorHeadroomTier(cpu)).toBe("cool");
+    expect(rules.sensorHeadroomC(nand)).toBe(12);
+    expect(rules.sensorHeadroomC(cpu)).toBe(27);
+    expect(rules.sensorRatePerMin([{ atMs: 0, value: 60 }, { atMs: 30_000, value: 62 }])).toBeCloseTo(4, 5);
   });
 
   test("parses comma and newline separated chip names without hiding duplicates", () => {
@@ -376,6 +429,12 @@ describe("dashboard thermal DOM contracts", () => {
     expect(html).toContain('id="thermal-collapse-button"');
     expect(html).toContain('data-thermal-mode="cards"');
     expect(html).toContain('data-thermal-mode="grouped"');
+    expect(html).toContain('data-thermal-mode="trends"');
+    expect(html).toContain('data-thermal-mode="arcs"');
+    expect(html).toContain('data-thermal-mode="leds"');
+    expect(html).toContain('data-thermal-sort="headroom"');
+    expect(html).toContain('data-thermal-sort="temp"');
+    expect(html).toContain('data-theme-option="thermal"');
     expect(html).toContain('id="thermal-expand-button"');
     expect(html).toContain('id="thermal-settings-group" hidden');
     expect(html).toContain('id="daemon-thermal-enabled"');
@@ -441,7 +500,7 @@ describe("dashboard thermal DOM contracts", () => {
     expect(elements.advancedDocumentSubTab.hidden).toBe(true);
   });
 
-  test("hides the thermal panel for absent and empty sensors and renders color-coded cards hottest first", () => {
+  test("hides the thermal panel for absent and empty sensors and renders headroom-aware color cards", () => {
     const { render, panel, summary, count, groups, expandWrap } = thermalRenderer();
     render(undefined);
     expect(panel.hidden).toBe(true);
@@ -450,16 +509,18 @@ describe("dashboard thermal DOM contracts", () => {
     render(sheepSensors);
     expect(panel.hidden).toBe(false);
     expect(count.textContent).toBe("5 sensors");
-    expect(summary.textContent).toBe("Peak 54.0 °C (Package id 0) · Avg 52.0 °C");
+    expect(summary.textContent).toBe("Least headroom: Package id 0 54.0 °C (51° left) · Avg 52.0 °C");
     const cards = withClass(groups, "thermal-card");
     expect(cards).toHaveLength(5);
-    expect(cards[0]?.dataset.tier).toBe("warm");
+    expect(cards[0]?.dataset.tier).toBe("cool");
     expect(withClass(groups, "thermal-threshold")[0]?.textContent).toBe("max 105 °C · crit 105 °C");
     expect(withClass(groups, "thermal-bar")).toHaveLength(5);
+    expect(withClass(groups, "thermal-bar-tick--warn")).toHaveLength(5);
+    expect(withClass(groups, "thermal-bar-tick--crit")).toHaveLength(5);
     expect(expandWrap.hidden).toBe(true);
   });
 
-  test("limits large MacBook sensor lists to top 12 hottest cards with Show all, Grouped, and Collapse controls", () => {
+  test("supports all five thermal views (Cards, Grouped + Core Strip, Trends, Arcs, LEDs), Show all, and Collapse", () => {
     const manySensors = Array.from({ length: 20 }, (_, i) => ({
       chip: "macos",
       kind: "temp",
@@ -468,37 +529,55 @@ describe("dashboard thermal DOM contracts", () => {
     }));
 
     const { render, body, groups, expandWrap, expandButton, collapseButton, state } = thermalRenderer();
-    render(manySensors);
+    render(manySensors, { nowMs: 1_000 });
+    render(manySensors, { nowMs: 10_000 });
     expect(withClass(groups, "thermal-card")).toHaveLength(12);
+    expect(withClass(groups, "thermal-mini-spark")).toHaveLength(12);
     expect(expandWrap.hidden).toBe(false);
     expect(expandButton.textContent).toBe("Show all 20 sensors (8 more)");
 
     state.thermalShowAll = true;
-    render(manySensors);
+    render(manySensors, { record: false });
     expect(withClass(groups, "thermal-card")).toHaveLength(20);
-    expect(expandButton.textContent).toBe("Show top 12 hottest");
+    expect(expandButton.textContent).toBe("Show top 12");
 
+    state.thermalShowAll = false;
     state.thermalViewMode = "grouped";
-    render(manySensors);
+    render(manySensors, { record: false });
     expect(withClass(groups, "thermal-group").length).toBe(2);
+    expect(withClass(groups, "thermal-core-cell").length).toBe(19);
     expect(expandWrap.hidden).toBe(true);
 
+    state.thermalViewMode = "trends";
+    render(manySensors, { record: false });
+    expect(withClass(groups, "thermal-trend-row")).toHaveLength(12);
+    expect(expandWrap.hidden).toBe(false);
+
+    state.thermalViewMode = "arcs";
+    render(manySensors, { record: false });
+    expect(withClass(groups, "thermal-arc-card")).toHaveLength(12);
+
+    state.thermalViewMode = "leds";
+    render(manySensors, { record: false });
+    expect(withClass(groups, "thermal-led-row")).toHaveLength(12);
+    expect(withClass(groups, "thermal-led-col")).toHaveLength(19);
+
     state.thermalCollapsed = true;
-    render(manySensors);
+    render(manySensors, { record: false });
     expect(body.hidden).toBe(true);
     expect(collapseButton.textContent).toBe("Expand");
     expect(collapseButton.attributes.get("aria-expanded")).toBe("false");
   });
 
-  test("renders a threshold-free macOS card with tier color, fallback bar, and empty threshold text", () => {
+  test("renders a threshold-free macOS card with per-subsystem headroom tier, bar ticks, and headroom text", () => {
     const { render, groups } = thermalRenderer();
-    render([{ chip: "macos", kind: "temp", label: "PMU tdie3", value: 74 }]);
+    render([{ chip: "macos", kind: "temp", label: "NAND CH0 temp", value: 74 }]);
     const cards = withClass(groups, "thermal-card");
     expect(cards).toHaveLength(1);
     expect(cards[0]?.dataset.tier).toBe("hot");
-    expect(cards[0]?.attributes.get("aria-label")).toBe("macos PMU tdie3: 74.0 °C; state normal");
+    expect(cards[0]?.attributes.get("aria-label")).toBe("macos NAND CH0 temp: 74.0 °C; state normal");
     expect(withClass(cards[0]!, "thermal-tier-badge")[0]?.textContent).toBe("HOT");
-    expect(withClass(cards[0]!, "thermal-threshold")[0]?.textContent).toBe("");
+    expect(withClass(cards[0]!, "thermal-threshold")[0]?.textContent).toBe("6° left");
     expect(withClass(cards[0]!, "thermal-bar")).toHaveLength(1);
   });
 

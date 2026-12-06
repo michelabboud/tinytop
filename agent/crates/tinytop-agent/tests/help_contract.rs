@@ -76,7 +76,11 @@ fn help_color_always_emits_ansi_and_opt_outs_strip_it() {
         .output()
         .expect("NO_COLOR invocation should run");
     assert!(no_color_env.status.success());
-    assert!(!String::from_utf8(no_color_env.stdout).unwrap().contains('\u{1b}'));
+    assert!(
+        !String::from_utf8(no_color_env.stdout)
+            .unwrap()
+            .contains('\u{1b}')
+    );
 }
 
 #[test]

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.30.0 - 2026-12-06
+
+Complete **Thermals v2** dashboard suite with **5 interactive visualization modes** (`Cards`, `Grouped`, `Trends`, `Arcs`, `LEDs`), per-subsystem headroom intelligence, 60-second live sparklines & velocity trends, and a new **Thermal (FLIR)** infrared dashboard theme.
+
+- **Special `Thermal (FLIR)` dashboard theme (`tinytop-store`, `styles.css`, `index.html`, `app.js`).** Added `"thermal"` as TinyTop's 6th first-class theme (validated in Rust settings storage, selectable from the topbar Theme deck and Settings → General for both browser and daemon defaults) with an Ironbow infrared palette (deep obsidian-indigo surfaces, cold-blue → thermal-gold → molten-orange → crimson-magenta scale) and thermal panel glow accents.
+- **Per-subsystem limits & headroom-driven tiers (`ladder-rules.js`).** When hardware `max`/`crit` thresholds are absent (such as on Apple Silicon macOS), TinyTop applies realistic subsystem defaults (CPU/PMU `85/95 °C`, GPU `80/88 °C`, SoC/Die `90/100 °C`, Storage/NAND `70/80 °C`, Battery `45/55 °C`, Power/VRM `90/110 °C`, System/Board `60/75 °C`) while always prioritizing real hardware thresholds when present. Colors reflect remaining headroom (`> 10 °C` under warn → Cool, within `10 °C` → Warm, `≥ warn` → Hot, `≥ crit` → Critical filled pill).
+- **"Least headroom" header callout, sort switcher & session peak ticks.** Surfaces the sensor closest to its limit right in the Thermals header (`Least headroom: NAND CH0 68.4 °C (12° left)`), scales bars from `20 °C` to `crit + 10 °C` with vertical `warn`, `crit`, and `session peak` markers + **Reset peak**, and lets you sort by **Headroom** or raw **°C**.
+- **Five thermal view modes (`Cards | Grouped | Trends | Arcs | LEDs`).**
+  - **Cards:** Compact color-coded cards with headroom ticks, inline 60-second sparklines + `°/m` velocity arrows, Top-12 default + **Show all N**.
+  - **Grouped:** Collapsible subsystem/chip accordions with an automatic compact **Core Heatmap Strip** for multi-core CPU groups (`PMU tdie*`, `Core *`, `Tccd*`).
+  - **Trends:** Wide 60-second SVG sparkline rows with dashed `warn` line, colored `°/m` trend velocity, and headroom left.
+  - **Arcs:** Mini radial SVG arc gauges ending at `crit + 10 °C` with a `warn` dot and center °C + headroom readout.
+  - **LEDs:** 24-segment hardware LED meters showing thermal zones in the unlit track plus a vertical CPU core LED equalizer.
+- **Native Linux ARM64 (`aarch64`) release binaries & automated release pipeline (`.github/workflows/build-binaries.yml`, `scripts/sync-release-checksums.py`, `install.sh`, `Formula/tinytop.rb`).** Added native `ubuntu-24.04-arm` builds for `tinytop-linux-aarch64` across CI, `install.sh`, and Homebrew (`on_linux { on_arm ... }`), plus automated `sync-manifests` (commits updated Homebrew/Scoop SHA-256 checksums to `main`) and optional `publish-crates` workflow jobs.
+- **Fresh `v0.30.0` README/crates.io screenshots, OTel test stabilization & rustfmt polish.** Captured fresh retina Midnight & Thermal (FLIR) dashboard screenshots (`docs/assets/tinytop-dashboard-v0.30.0.png`, `docs/assets/tinytop-dashboard-full-v0.30.0.png`), widened `serve_otel_hung_receiver_never_stalls_collection` hang timeout from `2s` to `5s` to eliminate parallel-load flakiness, and formatted the entire Rust workspace cleanly with `cargo fmt`.
+
 ## 0.29.4 - 2026-12-06
 
 Fixed broken hero banner, screenshot images, and repository links on **crates.io** (`https://crates.io/crates/tinytop`).

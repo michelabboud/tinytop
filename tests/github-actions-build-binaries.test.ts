@@ -27,10 +27,12 @@ describe("on-demand binary build workflow", () => {
     const workflow = readWorkflow();
 
     expect(workflow).toContain("ubuntu-24.04");
+    expect(workflow).toContain("ubuntu-24.04-arm");
     expect(workflow).toContain("windows-2025");
     expect(workflow).toContain("macos-15-intel");
     expect(workflow).toContain("macos-15");
     expect(workflow).toContain("tinytop-linux-x86_64");
+    expect(workflow).toContain("tinytop-linux-aarch64");
     expect(workflow).toContain("tinytop-windows-x86_64.exe");
     expect(workflow).toContain("tinytop-macos-x86_64");
     expect(workflow).toContain("tinytop-macos-aarch64");
@@ -51,6 +53,10 @@ describe("on-demand binary build workflow", () => {
     expect(workflow).toContain("gh release upload");
     expect(workflow).toContain("--clobber");
     expect(workflow).toContain("contents: write");
+    expect(workflow).toContain("sync-manifests:");
+    expect(workflow).toContain("scripts/sync-release-checksums.py");
+    expect(workflow).toContain("publish-crates:");
+    expect(workflow).toContain("CARGO_REGISTRY_TOKEN");
   });
 
   test("runs native collector tests, runtime QA, and native OS service QA on every platform", () => {
