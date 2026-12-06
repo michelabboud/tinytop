@@ -7,24 +7,24 @@ class Tinytop < Formula
   on_macos do
     on_arm do
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-macos-aarch64"
-      sha256 "bf43accc1ca477ec3043d023d7590a79b1f20c0f9489f2e6485feb17d5d8e4c8"
+      sha256 "24b4c3b515df920a76e09b67f622e8a6fd33e2c97c9b67f6440c63ee2025ddf6"
     end
 
     on_intel do
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-macos-x86_64"
-      sha256 "93fa0ec80783a0c93fefdb51f626826dc53eff8e4c2fbf9cd2e0938b95939e96"
+      sha256 "ed02deaef5ee06ebb4c876285a9cfb7953aa8fe27308c42ea48a1a4c9c909250"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-linux-aarch64"
-      sha256 "2c947ad52d08e28f21b8845e2882d10e81856d0eadf32b02968152efe6cade17"
+      sha256 "5c6ea1d3ff5634709b29424e6f4081967bfebdecbf09aaf0dc37f946557a0d37"
     end
 
     on_intel do
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-linux-x86_64"
-      sha256 "2d4e6256be9fc1ef6e417ae40ec00707f501b589bac4c21288c0beb498ea9af1"
+      sha256 "71f46784b945b7055776582047e9d730d3624dec1402f790cadffdc7ee831aa0"
     end
   end
 
