@@ -1,14 +1,15 @@
 <div align="center">
 
-![TinyTop — Fast, local system monitor in a single Rust binary](docs/assets/tinytop-hero.png)
+![TinyTop — Fast, local system monitor in a single Rust binary](https://raw.githubusercontent.com/michelabboud/tinytop/main/docs/assets/tinytop-hero.png)
 
 # TinyTop
 
 **A fast, private, local system monitor for Linux, WSL, macOS, and Windows — shipped as a single Rust binary with an embedded web dashboard and built-in SQLite history.**
 
 [![Release](https://img.shields.io/github/v/release/michelabboud/tinytop?color=3dd6c6&label=release)](https://github.com/michelabboud/tinytop/releases/latest)
+[![crates.io](https://img.shields.io/crates/v/tinytop?color=f59e0b)](https://crates.io/crates/tinytop)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20WSL%20%7C%20macOS%20%7C%20Windows-0f172a)](#install-tinytop)
-[![License](https://img.shields.io/badge/license-Apache--2.0-ff8a3d)](LICENSE)
+[![License](https://img.shields.io/badge/license-Apache--2.0-ff8a3d)](https://github.com/michelabboud/tinytop/blob/main/LICENSE)
 
 [Install](#install-tinytop) · [What You Get](#what-you-get) · [AI & MCP](#ai--mcp-integration) · [Live Screenshots](#live-screenshots) · [Everyday Commands](#everyday-commands) · [Configuration](#configuration) · [Docs](#documentation)
 
@@ -50,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.s
 
 Then open **http://127.0.0.1:4274** in your browser.
 
-*(Pin a specific release with `sh -s -- --version v0.27.0` or inspect the script directly at [install.sh](install.sh).)*
+*(Pin a specific release with `sh -s -- --version v0.29.4` or inspect the script directly at [install.sh](https://github.com/michelabboud/tinytop/blob/main/install.sh).)*
 
 ### macOS — Homebrew
 
@@ -67,7 +68,7 @@ Open **http://127.0.0.1:4274**. *(If macOS Gatekeeper flags an unsigned binary d
 **Option 1 — Scoop (recommended):**
 
 ```powershell
-scoop install .\packaging\scoop\tinytop.json
+scoop install https://raw.githubusercontent.com/michelabboud/tinytop/main/packaging/scoop/tinytop.json
 tinytop service install --now          # zero-admin per-user startup task (port 4275)
 ```
 
@@ -109,7 +110,7 @@ cargo build --release --manifest-path agent/Cargo.toml -p tinytop
 .\agent\target\release\tinytop.exe serve
 ```
 
-See [INSTALL.md](INSTALL.md) for full build prerequisites. *(The archived legacy Bun runtime and Bash/PowerShell wrappers are preserved on the [`legacy/bun`](https://github.com/michelabboud/tinytop/tree/legacy/bun) branch; `main` is pure Rust.)*
+See [INSTALL.md](https://github.com/michelabboud/tinytop/blob/main/INSTALL.md) for full build prerequisites. *(The archived legacy Bun runtime and Bash/PowerShell wrappers are preserved on the [`legacy/bun`](https://github.com/michelabboud/tinytop/tree/legacy/bun) branch; `main` is pure Rust.)*
 
 </details>
 
@@ -168,7 +169,7 @@ tinytop skill install all
 tinytop skill install claude
 ```
 
-See [docs/guides/MCP.md](docs/guides/MCP.md) and [skills/tinytop/SKILL.md](skills/tinytop/SKILL.md).
+See [docs/guides/MCP.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/MCP.md) and [skills/tinytop/SKILL.md](https://github.com/michelabboud/tinytop/blob/main/skills/tinytop/SKILL.md).
 
 ---
 
@@ -176,12 +177,12 @@ See [docs/guides/MCP.md](docs/guides/MCP.md) and [skills/tinytop/SKILL.md](skill
 
 Captured directly from a running `tinytop` daemon on Ubuntu 24.04 (WSL2, 28 cores):
 
-![TinyTop live dashboard](docs/assets/tinytop-dashboard-v0.17.0.png)
+![TinyTop live dashboard](https://raw.githubusercontent.com/michelabboud/tinytop/main/docs/assets/tinytop-dashboard-v0.17.0.png)
 
 <details>
 <summary><strong>View full dashboard screenshot &amp; sample <code>/api/snapshot</code> JSON</strong></summary>
 
-![TinyTop full dashboard view](docs/assets/tinytop-dashboard-full-v0.17.0.png)
+![TinyTop full dashboard view](https://raw.githubusercontent.com/michelabboud/tinytop/main/docs/assets/tinytop-dashboard-full-v0.17.0.png)
 
 Trimmed real response from `curl http://127.0.0.1:4274/api/snapshot`:
 
@@ -285,23 +286,23 @@ Disabled by default (`otel.enabled = false`). Pushes `METRIC_REGISTRY` gauges (i
 
 | Guide | What's Inside |
 | --- | --- |
-| [INSTALL.md](INSTALL.md) | Detailed setup, prerequisites, environment variables, upgrades, and uninstall |
-| [GUIDE.md](GUIDE.md) | Day-to-day dashboard walkthrough, chart modes, timeline scrubbing, and themes |
-| [docs/guides/MACOS.md](docs/guides/MACOS.md) | macOS `launchd` lifecycle, Homebrew formula, IOKit GPU, and Gatekeeper notes |
-| [docs/guides/WINDOWS.md](docs/guides/WINDOWS.md) | Native Windows `tinytop.exe`, per-user Scheduled Tasks, Scoop, DXGI/PDH GPU, and WSL side-by-side |
-| [docs/guides/API.md](docs/guides/API.md) | HTTP endpoints (`/api/version`, `/api/snapshot`, `/api/history/*`, `/api/settings`) |
-| [docs/guides/MCP.md](docs/guides/MCP.md) | Model Context Protocol (`2026-07-28`) Streamable HTTP `/mcp` & stdio server guide |
-| [skills/tinytop/SKILL.md](skills/tinytop/SKILL.md) | Agent Skill teaching Claude Code, Codex & AI harnesses how to query TinyTop |
-| [docs/guides/OPERATIONS.md](docs/guides/OPERATIONS.md) | Diagnostics, SQLite maintenance, backups, and troubleshooting |
-| [docs/INTEGRATION.md](docs/INTEGRATION.md) | Embedding `/embed` in host dashboards and reverse-proxy setups |
-| [ARCHITECTURE.md](ARCHITECTURE.md) | Process model, module layout, and safety boundaries |
-| [docs/sqlite-history-architecture.md](docs/sqlite-history-architecture.md) | SQLite schema v8, rollup promotion, pruning, and archive design |
-| [docs/guides/RELEASE_BUILDS.md](docs/guides/RELEASE_BUILDS.md) | Cross-platform GitHub Actions release builds and runtime/setup QA |
-| [CHANGELOG.md](CHANGELOG.md) | Versioned release history |
-| [docs/adr/README.md](docs/adr/README.md) | Architecture Decision Records |
+| [INSTALL.md](https://github.com/michelabboud/tinytop/blob/main/INSTALL.md) | Detailed setup, prerequisites, environment variables, upgrades, and uninstall |
+| [GUIDE.md](https://github.com/michelabboud/tinytop/blob/main/GUIDE.md) | Day-to-day dashboard walkthrough, chart modes, timeline scrubbing, and themes |
+| [docs/guides/MACOS.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/MACOS.md) | macOS `launchd` lifecycle, Homebrew formula, IOKit GPU, and Gatekeeper notes |
+| [docs/guides/WINDOWS.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/WINDOWS.md) | Native Windows `tinytop.exe`, per-user Scheduled Tasks, Scoop, DXGI/PDH GPU, and WSL side-by-side |
+| [docs/guides/API.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/API.md) | HTTP endpoints (`/api/version`, `/api/snapshot`, `/api/history/*`, `/api/settings`) |
+| [docs/guides/MCP.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/MCP.md) | Model Context Protocol (`2026-07-28`) Streamable HTTP `/mcp` & stdio server guide |
+| [skills/tinytop/SKILL.md](https://github.com/michelabboud/tinytop/blob/main/skills/tinytop/SKILL.md) | Agent Skill teaching Claude Code, Codex & AI harnesses how to query TinyTop |
+| [docs/guides/OPERATIONS.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/OPERATIONS.md) | Diagnostics, SQLite maintenance, backups, and troubleshooting |
+| [docs/INTEGRATION.md](https://github.com/michelabboud/tinytop/blob/main/docs/INTEGRATION.md) | Embedding `/embed` in host dashboards and reverse-proxy setups |
+| [ARCHITECTURE.md](https://github.com/michelabboud/tinytop/blob/main/ARCHITECTURE.md) | Process model, module layout, and safety boundaries |
+| [docs/sqlite-history-architecture.md](https://github.com/michelabboud/tinytop/blob/main/docs/sqlite-history-architecture.md) | SQLite schema v8, rollup promotion, pruning, and archive design |
+| [docs/guides/RELEASE_BUILDS.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/RELEASE_BUILDS.md) | Cross-platform GitHub Actions release builds and runtime/setup QA |
+| [CHANGELOG.md](https://github.com/michelabboud/tinytop/blob/main/CHANGELOG.md) | Versioned release history |
+| [docs/adr/README.md](https://github.com/michelabboud/tinytop/blob/main/docs/adr/README.md) | Architecture Decision Records |
 
 ---
 
 ## License
 
-TinyTop is licensed under the **Apache License, Version 2.0**. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+TinyTop is licensed under the **Apache License, Version 2.0**. See [LICENSE](https://github.com/michelabboud/tinytop/blob/main/LICENSE) and [NOTICE](https://github.com/michelabboud/tinytop/blob/main/NOTICE).

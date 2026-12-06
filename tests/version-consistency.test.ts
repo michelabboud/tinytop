@@ -35,4 +35,12 @@ describe("every restatement of the version agrees with the VERSION file", () => 
     const changelog = readFileSync("CHANGELOG.md", "utf8");
     expect(/^## (\d+\.\d+\.\d+)/mu.exec(changelog)?.[1]).toBe(version);
   });
+
+  test("README.md uses absolute GitHub URLs so images and links render cleanly on crates.io", () => {
+    const readme = readFileSync("README.md", "utf8");
+    // Because agent/Cargo.toml lives under agent/, crates.io rewrites relative paths
+    // under .../HEAD/agent/...; every image and file link in README.md must be absolute.
+    const relativeLinks = [...readme.matchAll(/\]\((?!https?:\/\/|#)([^)]+)\)/gu)].map((m) => m[1]);
+    expect(relativeLinks).toEqual([]);
+  });
 });

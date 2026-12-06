@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.29.4 - 2026-12-06
+
+Fixed broken hero banner, screenshot images, and repository links on **crates.io** (`https://crates.io/crates/tinytop`).
+
+- **Absolute GitHub URLs in `README.md`.** Replaced all relative image and documentation paths (`docs/assets/tinytop-hero.png`, screenshots, `INSTALL.md`, `docs/guides/*`, `LICENSE`, `NOTICE`) with absolute GitHub raw/blob URLs so crates.io no longer rewrites them under `.../HEAD/agent/...`. Added a crates.io version badge, switched the Windows Scoop install command to the direct raw manifest URL (no git clone required), and added a regression test in `tests/version-consistency.test.ts` preventing relative URLs in `README.md`.
+
 ## 0.29.3 - 2026-12-05
 
 Relocated **Thermals** below the gauges, live History graph, Metric Band, and GPU, and redesigned thermal sensors into a compact, color-coded card grid with grouping and collapsing controls.
