@@ -1,6 +1,6 @@
 [package]
 name = "tinytop-collectors"
-version = "0.31.0"
+version = "0.31.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -20,7 +20,7 @@ windows-collector = ["dep:windows"]
 serde_json.workspace = true
 sysinfo.workspace = true
 time.workspace = true
-tinytop-types = { version = "=0.31.0", path = "../tinytop-types" }
+tinytop-types = { version = "=0.31.1", path = "../tinytop-types" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 procfs = { workspace = true, optional = true }

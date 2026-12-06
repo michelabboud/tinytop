@@ -1,11 +1,11 @@
 {
-  "version": "0.31.0",
+  "version": "0.31.1",
   "description": "Standalone local workstation monitoring dashboard and Rust telemetry daemon",
   "homepage": "https://github.com/michelabboud/tinytop",
   "license": "Apache-2.0",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/michelabboud/tinytop/releases/download/v0.31.0/tinytop-windows-x86_64.exe#/tinytop.exe",
+      "url": "https://github.com/michelabboud/tinytop/releases/download/v0.31.1/tinytop-windows-x86_64.exe#/tinytop.exe",
       "hash": "7292c2b777d824c0818033598555921a849bbe096082c7136cc0742a2a0e495c"
     }
   },

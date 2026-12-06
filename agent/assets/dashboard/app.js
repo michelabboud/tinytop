@@ -6466,7 +6466,18 @@ function buildCockpitKpiCard(title, subText, valueText, detailText, percent, col
   mid.append(valCol);
 
   card.append(top, mid);
-  if (!big && Array.isArray(historyArr)) card.append(cockpitSparkSvg(historyArr, color));
+  if (Array.isArray(historyArr) && historyArr.length > 0) {
+    card.append(cockpitSparkSvg(historyArr, color));
+  } else {
+    const barTrack = document.createElement("div");
+    barTrack.className = "cockpit-meter-track";
+    const barFill = document.createElement("div");
+    barFill.className = "cockpit-meter-fill";
+    barFill.style.width = `${clampPercent(percent).toFixed(1)}%`;
+    barFill.style.background = color;
+    barTrack.append(barFill);
+    card.append(barTrack);
+  }
   return card;
 }
 
@@ -6723,16 +6734,18 @@ function buildCockpitProcessesCard(snapshot, maxRows = 6) {
   });
 
   const showGpu = gpuColumnVisible(procs);
+  const wrap = document.createElement("div");
+  wrap.className = "cockpit-proc-wrap";
   const table = document.createElement("table");
   table.className = "cockpit-proc-table";
   const thead = document.createElement("thead");
   const hr = document.createElement("tr");
   for (const [label, cls, width] of [
-    ["PID", "", "48px"],
+    ["PID", "col-pid", "60px"],
     ["Command", "", ""],
-    ["CPU", "num", "96px"],
-    ["RSS", "num", "66px"],
-    ...(showGpu ? [["GPU", "num", "48px"]] : []),
+    ["CPU", "num", "92px"],
+    ["RSS", "num", "64px"],
+    ...(showGpu ? [["GPU", "num", "46px"]] : []),
   ]) {
     const th = document.createElement("th");
     if (cls) th.className = cls;
@@ -6746,6 +6759,7 @@ function buildCockpitProcessesCard(snapshot, maxRows = 6) {
   for (const p of procs.slice(0, maxRows)) {
     const tr = document.createElement("tr");
     const tdPid = document.createElement("td");
+    tdPid.className = "col-pid";
     tdPid.style.color = "var(--subtle)";
     tdPid.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, monospace";
     tdPid.textContent = String(p.pid);
@@ -6783,7 +6797,8 @@ function buildCockpitProcessesCard(snapshot, maxRows = 6) {
     tbody.append(tr);
   }
   table.append(thead, tbody);
-  card.append(table);
+  wrap.append(table);
+  card.append(wrap);
   return card;
 }
 
@@ -6833,12 +6848,14 @@ function buildCockpitSecondaryCard(snapshot) {
   if (slideIndex === 0) {
     const allFs = Array.isArray(snapshot?.filesystems) ? snapshot.filesystems : [];
     const { visible } = partitionFilesystems(allFs, state.filesystemShowSystem);
-    const list = (visible.length > 0 ? visible : allFs).slice(0, 3);
+    const list = (visible.length > 0 ? visible : allFs).slice(0, 5);
+    const fsWrap = document.createElement("div");
+    fsWrap.className = "cockpit-fs-rows";
     if (list.length === 0) {
       const empty = document.createElement("div");
       empty.className = "cockpit-empty";
       empty.textContent = "No filesystems reported.";
-      stack.append(empty);
+      fsWrap.append(empty);
     } else {
       for (const fs of list) {
         const row = document.createElement("div");
@@ -6848,7 +6865,8 @@ function buildCockpitSecondaryCard(snapshot) {
         left.textContent = fs.mount;
         const right = document.createElement("span");
         right.style.color = "var(--muted)";
-        right.textContent = `${formatBytes(fs.usedBytes ?? 0)} / ${formatBytes(fs.totalBytes ?? 0)} · ${formatPercent(fs.usedPercent ?? 0)}`;
+        const totalBytes = fs.sizeBytes ?? fs.totalBytes ?? 0;
+        right.textContent = `${formatBytes(fs.usedBytes ?? 0)} / ${formatBytes(totalBytes)} · ${formatPercent(fs.usedPercent ?? 0)}`;
         top.append(left, right);
         const track = document.createElement("div");
         track.className = "cockpit-meter-track";
@@ -6860,9 +6878,43 @@ function buildCockpitSecondaryCard(snapshot) {
         }
         track.append(fill);
         row.append(top, track);
-        stack.append(row);
+        fsWrap.append(row);
       }
     }
+    stack.append(fsWrap);
+
+    const io = describeIoSummary(snapshot);
+    const psiCpu = formatPressureValue(snapshot ? pressureValue(snapshot, "cpu") : null);
+    const psiMem = formatPressureValue(snapshot ? pressureValue(snapshot, "memory") : null);
+    const psiIo = formatPressureValue(snapshot ? pressureValue(snapshot, "io") : null);
+    const hasPsi = psiCpu !== "—" || psiMem !== "—" || psiIo !== "—";
+    const foot = document.createElement("div");
+    foot.className = "cockpit-secondary-foot";
+    const footGrid = document.createElement("div");
+    footGrid.className = "cockpit-stat-grid";
+    const footItems = hasPsi
+      ? [
+          ["DISK I/O", io.diskValue],
+          ["NET I/O", io.networkValue],
+          ["PSI (C/M/I)", `${psiCpu} · ${psiMem} · ${psiIo}`],
+        ]
+      : [
+          ["DISK I/O", io.diskValue],
+          ["NET I/O", io.networkValue],
+          ["THREADS", snapshot ? formatCount(snapshot.load.totalThreads) : "—"],
+        ];
+    for (const [k, v] of footItems) {
+      const chip = document.createElement("div");
+      chip.className = "cockpit-stat-chip";
+      const s = document.createElement("span");
+      s.textContent = k;
+      const st = document.createElement("strong");
+      st.textContent = v;
+      chip.append(s, st);
+      footGrid.append(chip);
+    }
+    foot.append(footGrid);
+    stack.append(foot);
   } else if (slideIndex === 1) {
     const io = describeIoSummary(snapshot);
     const grid = document.createElement("div");
@@ -6886,9 +6938,9 @@ function buildCockpitSecondaryCard(snapshot) {
     }
     stack.append(grid);
   } else {
-    const psiCpu = formatPressureValue(pressureValue(snapshot, "cpu"));
-    const psiMem = formatPressureValue(pressureValue(snapshot, "memory"));
-    const psiIo = formatPressureValue(pressureValue(snapshot, "io"));
+    const psiCpu = formatPressureValue(snapshot ? pressureValue(snapshot, "cpu") : null);
+    const psiMem = formatPressureValue(snapshot ? pressureValue(snapshot, "memory") : null);
+    const psiIo = formatPressureValue(snapshot ? pressureValue(snapshot, "io") : null);
     const hasPsi = psiCpu !== "—" || psiMem !== "—" || psiIo !== "—";
     const row1 = document.createElement("div");
     row1.className = "cockpit-stat-grid";
@@ -6953,14 +7005,78 @@ function renderCockpit(snapshot) {
   }
 
   const gpus = Array.isArray(snapshot?.gpus) ? snapshot.gpus : [];
+  const sensors = Array.isArray(snapshot?.sensors) ? snapshot.sensors : [];
   const primaryGpu = gpus[0] ?? null;
   const showGpu = sec.gpu !== false && primaryGpu !== null;
   const showStatus = sec.status !== false;
   const showOverview = sec.overview !== false;
   const showHistory = sec.history !== false;
-  const showThermals = sec.thermals !== false;
+  // Auto-collapse Thermals when the host reports zero thermal sensors (e.g. WSL/VMs)
+  // so neighboring panels expand cleanly instead of leaving an empty placeholder box.
+  const showThermals = sec.thermals !== false && sensors.length > 0;
   const showProcesses = sec.processes !== false;
   const showSecondary = sec.filesystem !== false || sec.pressure !== false;
+
+  const buildIoHealthCard = () => {
+    const card = document.createElement("article");
+    card.className = "cockpit-card";
+    const io = describeIoSummary(snapshot);
+    const sub = document.createElement("span");
+    sub.className = "cockpit-card-sub";
+    sub.textContent = snapshot ? `up ${formatUptime(snapshot.identity.uptimeSeconds)}` : "-";
+    card.append(buildCockpitCardHead("I/O & Runtime Health", "pressure", sub));
+    const stack = document.createElement("div");
+    stack.className = "cockpit-meter-stack";
+    const ioGrid = document.createElement("div");
+    ioGrid.className = "cockpit-stat-grid";
+    ioGrid.style.gridTemplateColumns = "repeat(2, minmax(0, 1fr))";
+    for (const [lbl, val, det] of [
+      ["DISK I/O", io.diskValue, io.diskDetail],
+      ["NETWORK I/O", io.networkValue, io.networkDetail],
+    ]) {
+      const chip = document.createElement("div");
+      chip.className = "cockpit-stat-chip";
+      const s = document.createElement("span");
+      s.textContent = lbl;
+      const st = document.createElement("strong");
+      st.textContent = val;
+      const d = document.createElement("div");
+      d.className = "cockpit-kpi-det";
+      d.textContent = det;
+      chip.append(s, st, d);
+      ioGrid.append(chip);
+    }
+    const psiCpu = formatPressureValue(snapshot ? pressureValue(snapshot, "cpu") : null);
+    const psiMem = formatPressureValue(snapshot ? pressureValue(snapshot, "memory") : null);
+    const psiIo = formatPressureValue(snapshot ? pressureValue(snapshot, "io") : null);
+    const hasPsi = psiCpu !== "—" || psiMem !== "—" || psiIo !== "—";
+    const psiGrid = document.createElement("div");
+    psiGrid.className = "cockpit-stat-grid";
+    const stats = hasPsi
+      ? [
+          ["PSI CPU", psiCpu],
+          ["PSI MEM", psiMem],
+          ["PSI I/O", psiIo],
+        ]
+      : [
+          ["LOAD 5/15M", snapshot ? `${snapshot.load.five.toFixed(1)} · ${snapshot.load.fifteen.toFixed(1)}` : "—"],
+          ["THREADS", snapshot ? formatCount(snapshot.load.totalThreads) : "—"],
+          ["RUNNABLE", snapshot ? formatCount(snapshot.load.runnable) : "—"],
+        ];
+    for (const [k, v] of stats) {
+      const chip = document.createElement("div");
+      chip.className = "cockpit-stat-chip";
+      const s = document.createElement("span");
+      s.textContent = k;
+      const st = document.createElement("strong");
+      st.textContent = v;
+      chip.append(s, st);
+      psiGrid.append(chip);
+    }
+    stack.append(ioGrid, psiGrid);
+    card.append(stack);
+    return card;
+  };
 
   const makeKpiNodes = (big) => {
     const nodes = [];
@@ -7057,11 +7173,11 @@ function renderCockpit(snapshot) {
       card.append(buildCockpitCardHead("Compute & Memory", "overview", sub));
       const stack = document.createElement("div");
       stack.className = "cockpit-meter-stack";
-      for (const [label, text, pct, color] of [
-        ["CPU", snapshot ? formatPercent(cpuVal) : "-", cpuVal, "var(--chart-cpu)"],
-        ["RAM", snapshot ? `${formatPercent(ramVal)} (${formatBytes(snapshot.memory.usedBytes)})` : "-", ramVal, "var(--chart-ram)"],
-        ["SWAP", snapshot ? `${formatPercent(swapVal)} (${formatBytes(snapshot.swap.usedBytes)})` : "-", swapVal, "var(--chart-swap)"],
-        ["LOAD", snapshot ? `${snapshot.load.one.toFixed(2)} (${formatPercent(loadPct)})` : "-", loadPct, "var(--chart-load)"],
+      for (const [label, text, pct, color, hist] of [
+        ["CPU", snapshot ? formatPercent(cpuVal) : "-", cpuVal, "var(--chart-cpu)", state.history.cpu],
+        ["RAM", snapshot ? `${formatPercent(ramVal)} (${formatBytes(snapshot.memory.usedBytes)})` : "-", ramVal, "var(--chart-ram)", state.history.ram],
+        ["SWAP", snapshot ? `${formatPercent(swapVal)} (${formatBytes(snapshot.swap.usedBytes)})` : "-", swapVal, "var(--chart-swap)", state.history.swap],
+        ["LOAD", snapshot ? `${snapshot.load.one.toFixed(2)} (${formatPercent(loadPct)})` : "-", loadPct, "var(--chart-load)", state.history.load],
       ]) {
         const row = document.createElement("div");
         const top = document.createElement("div");
@@ -7080,6 +7196,11 @@ function renderCockpit(snapshot) {
         fill.style.background = color;
         track.append(fill);
         row.append(top, track);
+        if (Array.isArray(hist) && hist.length > 1) {
+          const spark = cockpitSparkSvg(hist, color);
+          spark.style.marginTop = "4px";
+          row.append(spark);
+        }
         stack.append(row);
       }
       card.append(stack);
@@ -7103,14 +7224,21 @@ function renderCockpit(snapshot) {
         ),
       );
     }
+    if (!showGpu || !showThermals) {
+      leftCards.push(buildIoHealthCard());
+    }
 
     const centerCards = [];
     if (showHistory) centerCards.push(buildCockpitHistoryCard(snapshot));
-    if (showProcesses) centerCards.push(buildCockpitProcessesCard(snapshot, 8));
+    if (showProcesses) centerCards.push(buildCockpitProcessesCard(snapshot, 14));
 
     const rightCards = [];
     if (showThermals) rightCards.push(buildCockpitThermalsPanel(snapshot));
     if (showSecondary) rightCards.push(buildCockpitSecondaryCard(snapshot));
+    if (!showThermals && showSecondary && leftCards.length > 1) {
+      // Balance columns cleanly when no thermal sensors exist: move I/O & Health into right column.
+      rightCards.unshift(leftCards.pop());
+    }
 
     const columns = [leftCards, centerCards, rightCards].filter((col) => col.length > 0);
     if (columns.length > 0) {
@@ -7138,8 +7266,9 @@ function renderCockpit(snapshot) {
     const lower = [];
     if (showHistory) lower.push(buildCockpitHistoryCard(snapshot));
     if (showThermals) lower.push(buildCockpitThermalsPanel(snapshot));
-    if (showProcesses) lower.push(buildCockpitProcessesCard(snapshot, 5));
-    else if (showSecondary) lower.push(buildCockpitSecondaryCard(snapshot));
+    if (showProcesses) lower.push(buildCockpitProcessesCard(snapshot, 16));
+    if (!showThermals && showSecondary) lower.push(buildCockpitSecondaryCard(snapshot));
+    else if (!showProcesses && showSecondary) lower.push(buildCockpitSecondaryCard(snapshot));
     if (lower.length > 0) {
       const row = document.createElement("section");
       row.className = "cockpit-wb-lower";
@@ -7168,7 +7297,7 @@ function renderCockpit(snapshot) {
       root.append(row);
     }
     const bot = [];
-    if (showProcesses) bot.push(buildCockpitProcessesCard(snapshot, 6));
+    if (showProcesses) bot.push(buildCockpitProcessesCard(snapshot, 12));
     if (showSecondary) bot.push(buildCockpitSecondaryCard(snapshot));
     if (bot.length > 0) {
       const row = document.createElement("section");

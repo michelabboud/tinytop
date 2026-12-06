@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.31.1 - 2026-12-06
+
+Playwright layout & geometry polish pass eliminating empty spaces, clipping, and null-snapshot edge cases across all three **Cockpit Mode** layouts (`Bento`, `Mission Control`, and `Wallboard`).
+
+- **Auto-collapse empty Thermals on sensorless hosts (WSL/VMs/servers).** When a host reports zero thermal sensors, Cockpit Mode automatically collapses the Thermals slot instead of rendering a blank placeholder — letting `Live History` stretch full-width in Bento, balancing `I/O & Runtime Health` + `Filesystems` in Mission Control, and filling Wallboard's 3-column lower row with `Live History`, `Top Processes`, and `Filesystems`.
+- **Zero horizontal clipping & full-height Top Processes (`styles.css`, `app.js`).** Removed the inherited `min-width: 660px` on `.cockpit-proc-table`, added container-query column compacting (`<= 520px` hides `PID` & inline CPU bars so `CPU` and `RSS` never clip), and scaled row counts dynamically (`12–16` rows) so tall `1080p` and Wallboard cards have no bottom dead space.
+- **Filesystem total size fix & bottom I/O/PSI summary.** Read `fs.sizeBytes ?? fs.totalBytes` (fixing `0 B` totals on Rust snapshots), display up to 5 visible mounts, and anchor a compact `DISK I/O · NET I/O · PSI` footer strip inside the Filesystems card.
+- **Wallboard & Mission KPI density + null-snapshot guard.** Centered Wallboard KPI rings with bottom sparklines/progress bars, added per-metric sparklines to Mission Control's `Compute & Memory` column, and guarded `pressureValue(snapshot, ...)` before the first sample arrives.
+
 ## 0.31.0 - 2026-12-06
 
 Added **Zero-Scroll Cockpit Mode** (3 full-screen desktop layouts: `Bento`, `Mission Control`, and `Wallboard`), a multi-column **`BE AWARE OF →` / `All Good` Priority Status Carousel**, opt-in **Rolling Section Carousels**, and expanded **Display & Layout Settings**.

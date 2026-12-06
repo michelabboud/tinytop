@@ -4039,6 +4039,7 @@ body[data-layout="wallboard"] .app-shell {
   min-width: 0;
   overflow: hidden;
   position: relative;
+  container-type: inline-size;
 }
 
 .cockpit-card-head {
@@ -4494,8 +4495,9 @@ body[data-layout="wallboard"] .app-shell {
 
 /* KPI Tile Internals */
 .cockpit-kpi-card {
-  padding: 7px 11px;
+  padding: 8px 11px;
   justify-content: space-between;
+  gap: 4px;
 }
 
 .cockpit-kpi-top {
@@ -4507,6 +4509,7 @@ body[data-layout="wallboard"] .app-shell {
   letter-spacing: 0.08em;
   color: var(--muted);
   text-transform: uppercase;
+  flex-shrink: 0;
 }
 
 .cockpit-kpi-top small {
@@ -4520,8 +4523,9 @@ body[data-layout="wallboard"] .app-shell {
 .cockpit-kpi-mid {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   min-height: 0;
+  flex: 1 1 auto;
 }
 
 .cockpit-mini-ring {
@@ -4737,8 +4741,17 @@ body[data-layout="wallboard"] .app-shell {
 }
 
 /* Cockpit Processes Table */
+.cockpit-proc-wrap {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .cockpit-proc-table {
   width: 100%;
+  min-width: 0;
   border-collapse: collapse;
   font-size: 11px;
   table-layout: fixed;
@@ -4750,7 +4763,7 @@ body[data-layout="wallboard"] .app-shell {
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--subtle);
-  padding: 0 5px 4px;
+  padding: 0 5px 5px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -4761,7 +4774,7 @@ body[data-layout="wallboard"] .app-shell {
 }
 
 .cockpit-proc-table td {
-  padding: 3.5px 5px;
+  padding: 4.5px 5px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.08);
   white-space: nowrap;
   overflow: hidden;
@@ -4774,7 +4787,7 @@ body[data-layout="wallboard"] .app-shell {
 
 .cockpit-proc-bar {
   display: inline-block;
-  width: 36px;
+  width: 34px;
   height: 5px;
   border-radius: 99px;
   background: rgba(148, 163, 184, 0.16);
@@ -4789,14 +4802,35 @@ body[data-layout="wallboard"] .app-shell {
   border-radius: 99px;
 }
 
+@container (max-width: 520px) {
+  .cockpit-proc-table .col-pid,
+  .cockpit-proc-bar {
+    display: none;
+  }
+}
+
 /* Cockpit Secondary (Filesystems / I/O / PSI) & Meters */
 .cockpit-meter-stack {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  flex: 1;
-  justify-content: center;
+  gap: 8px;
+  flex: 1 1 0;
+  justify-content: space-between;
   min-height: 0;
+}
+
+.cockpit-fs-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+.cockpit-secondary-foot {
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .cockpit-meter-top {
