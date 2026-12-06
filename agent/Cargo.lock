@@ -2163,7 +2163,7 @@ dependencies = [
 
 [[package]]
 name = "tinytop"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "axum",
  "flate2",
@@ -2188,7 +2188,7 @@ dependencies = [
 
 [[package]]
 name = "tinytop-collectors"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "objc2-core-foundation",
  "objc2-io-kit",
@@ -2203,7 +2203,7 @@ dependencies = [
 
 [[package]]
 name = "tinytop-store"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "flate2",
  "serde",
@@ -2218,7 +2218,7 @@ dependencies = [
 
 [[package]]
 name = "tinytop-types"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "serde",
  "serde_json",

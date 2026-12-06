@@ -800,6 +800,7 @@ fn router(state: AppState) -> Router {
         .route("/api/settings", get(get_settings).put(update_settings))
         .route("/api/otel/metrics", get(get_otel_metrics))
         .route("/api/alerts/test", post(post_alert_test))
+        .route("/api/export/test", post(post_export_test))
         .route("/api/settings/export", get(export_settings))
         .route("/api/settings/import", post(import_settings))
         .route("/api/snapshot", get(latest_snapshot))
@@ -1128,6 +1129,73 @@ async fn post_alert_test(State(state): State<AppState>) -> Result<Response, Serv
             ))
             .into_response())
         }
+    }
+}
+
+async fn post_export_test(State(state): State<AppState>) -> Result<Response, ServeError> {
+    let settings = state.store.get_settings().await?;
+    let mut effective = settings.export.clone();
+    effective.enabled = true;
+    effective.validate()?;
+
+    let now = now_ms()?;
+    let window_sec = effective.window_sec.clamp(
+        tinytop_store::export_settings::EXPORT_WINDOW_SEC_RANGE.0,
+        tinytop_store::export_settings::EXPORT_WINDOW_SEC_RANGE.1,
+    );
+    let mut samples = state
+        .store
+        .read_history(HistoryQuery {
+            since_ms: Some(now.saturating_sub(window_sec.saturating_mul(1_000))),
+            until_ms: Some(now),
+            limit: Some(1_000),
+        })
+        .await?;
+    if samples.is_empty()
+        && let Some(latest) = state.latest_snapshot.borrow().clone()
+    {
+        samples.push(HistorySample {
+            captured_at_ms: now,
+            snapshot: (*latest).clone(),
+        });
+    }
+    let hostname = samples
+        .last()
+        .map(|s| s.snapshot.identity.hostname.clone())
+        .unwrap_or_else(|| "host".to_string());
+    let payload =
+        crate::exporter::encode_samples(&samples, &effective.format, &effective.compression, now)
+            .map_err(|e| ServeError::Store(tinytop_store::StoreError::Validation(e)))?;
+
+    match tokio::time::timeout(
+        Duration::from_secs(AUTO_EXPORT_TIMEOUT_SECS),
+        crate::exporter::push_export(&effective, &payload, &hostname, now),
+    )
+    .await
+    {
+        Ok(Ok(receipt)) => Ok(no_store(Json(json!({
+            "ok": true,
+            "destination": receipt.destination,
+            "location": receipt.location,
+            "format": effective.format,
+            "compression": effective.compression,
+            "samples": receipt.sample_count,
+            "bytes": receipt.bytes_written,
+        })))
+        .into_response()),
+        Ok(Err(error)) => Ok(no_store((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": error })),
+        ))
+        .into_response()),
+        Err(_) => Ok(no_store((
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(json!({
+                "ok": false,
+                "error": format!("export timed out after {AUTO_EXPORT_TIMEOUT_SECS}s"),
+            })),
+        ))
+        .into_response()),
     }
 }
 
@@ -5646,5 +5714,55 @@ pub(crate) mod tests {
             .await
             .expect("resp");
         assert_eq!(mcp.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn export_test_route_validates_and_writes_local_export() {
+        let (fixture, state) = test_state("export-test-route").await;
+        collect_and_store(&state).await.expect("initial sample");
+        let app = router(state.clone());
+
+        // Without localDir saved, POST /api/export/test rejects with 400
+        let invalid = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/export/test")
+                    .body(Body::empty())
+                    .expect("invalid export test req"),
+            )
+            .await
+            .expect("invalid export test resp");
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
+        // Save local export dir via settings and verify POST /api/export/test succeeds
+        let out_dir = fixture.directory.join("gui-test-exports");
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.export.destination = "local".to_string();
+        settings.export.local_dir = out_dir.display().to_string();
+        settings.export.format = "toml".to_string();
+        settings.export.compression = "gzip".to_string();
+        state.store.put_settings(&settings).await.expect("save");
+
+        let ok = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/export/test")
+                    .body(Body::empty())
+                    .expect("ok export test req"),
+            )
+            .await
+            .expect("ok export test resp");
+        assert_eq!(ok.status(), StatusCode::OK);
+        let body = ok.into_body().collect().await.expect("body").to_bytes();
+        let parsed: JsonValue = serde_json::from_slice(&body).expect("json");
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["destination"], "local");
+        assert_eq!(parsed["format"], "toml");
+        assert_eq!(parsed["compression"], "gzip");
+        let loc = parsed["location"].as_str().expect("location");
+        assert!(std::path::Path::new(loc).exists());
     }
 }

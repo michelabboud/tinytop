@@ -82,7 +82,11 @@ import {
   thermalCapabilityFrom,
   alertsCapabilityFrom,
   interfacesCapabilityFrom,
+  exportCapabilityFrom,
+  modeCapabilityFrom,
   validateAlertSettings,
+  validateExportSettings,
+  validateRuntimeMode,
   describeAlertStatus,
   moveSettingsTab,
   resolveSettingsTab,
@@ -236,6 +240,7 @@ function applyEmbedShellMode() {
 applyEmbedShellMode();
 
 const DEFAULT_DAEMON_SETTINGS = {
+  mode: "full",
   defaultTheme: "midnight",
   defaultLayout: "standard",
   defaultGraphMode: "line",
@@ -291,6 +296,28 @@ const DEFAULT_DAEMON_SETTINGS = {
   interfaces: {
     mcpEnabled: true,
     externalApiEnabled: true,
+  },
+  export: {
+    enabled: false,
+    intervalSec: 300,
+    windowSec: 300,
+    format: "jsonl",
+    compression: "gzip",
+    destination: "local",
+    localDir: "",
+    prefix: "tinytop",
+    s3Endpoint: "",
+    s3Region: "us-east-1",
+    s3Bucket: "",
+    s3AccessKeyEnv: "TINYTOP_S3_ACCESS_KEY_ID",
+    s3SigningKeyEnv: "TINYTOP_S3_SECRET_ACCESS_KEY",
+    s3PathStyle: true,
+    azureAccount: "",
+    azureContainer: "",
+    azureSasEnv: "TINYTOP_AZURE_BLOB_SAS",
+    scpTarget: "",
+    scpPort: 22,
+    scpIdentityFile: "",
   },
   targetDatabaseBytes: 128 * 1024 * 1024,
   topProcessCount: DEFAULT_TOP_PROCESS_COUNT,
@@ -377,6 +404,8 @@ const state = {
   thermalAvailable: false,
   alertsAvailable: false,
   interfacesAvailable: false,
+  exportAvailable: false,
+  modeAvailable: false,
   metricsAvailable: false,
   settingsDocumentAvailable: false,
   activeSettingsTab: "general",
@@ -679,9 +708,33 @@ const elements = {
   webhookTestStatus: document.querySelector("#alerts-test-status"),
   webhookStatusLine: document.querySelector("#alerts-status-line"),
   interfacesSettingsGroup: document.querySelector("#interfaces-settings-group"),
+  daemonMode: document.querySelector("#daemon-mode"),
   daemonInterfacesMcpEnabled: document.querySelector("#daemon-interfaces-mcp-enabled"),
   daemonInterfacesExternalApiEnabled: document.querySelector("#daemon-interfaces-external-api-enabled"),
   interfacesStatusLine: document.querySelector("#interfaces-status-line"),
+  exportSettingsGroup: document.querySelector("#export-settings-group"),
+  daemonExportEnabled: document.querySelector("#daemon-export-enabled"),
+  daemonExportDestination: document.querySelector("#daemon-export-destination"),
+  daemonExportFormat: document.querySelector("#daemon-export-format"),
+  daemonExportCompression: document.querySelector("#daemon-export-compression"),
+  daemonExportIntervalSec: document.querySelector("#daemon-export-interval-sec"),
+  daemonExportWindowSec: document.querySelector("#daemon-export-window-sec"),
+  daemonExportPrefix: document.querySelector("#daemon-export-prefix"),
+  daemonExportLocalDir: document.querySelector("#daemon-export-local-dir"),
+  daemonExportS3Endpoint: document.querySelector("#daemon-export-s3-endpoint"),
+  daemonExportS3Region: document.querySelector("#daemon-export-s3-region"),
+  daemonExportS3Bucket: document.querySelector("#daemon-export-s3-bucket"),
+  daemonExportS3AccessKeyEnv: document.querySelector("#daemon-export-s3-access-key-env"),
+  daemonExportS3SigningKeyEnv: document.querySelector("#daemon-export-s3-signing-key-env"),
+  daemonExportS3PathStyle: document.querySelector("#daemon-export-s3-path-style"),
+  daemonExportAzureAccount: document.querySelector("#daemon-export-azure-account"),
+  daemonExportAzureContainer: document.querySelector("#daemon-export-azure-container"),
+  daemonExportAzureSasEnv: document.querySelector("#daemon-export-azure-sas-env"),
+  daemonExportScpTarget: document.querySelector("#daemon-export-scp-target"),
+  daemonExportScpPort: document.querySelector("#daemon-export-scp-port"),
+  daemonExportScpIdentityFile: document.querySelector("#daemon-export-scp-identity-file"),
+  exportTestButton: document.querySelector("#export-test-button"),
+  exportTestStatus: document.querySelector("#export-test-status"),
   advancedDocumentSettingsGroup: document.querySelector("#advanced-document-settings-group"),
   advancedSettingsUnavailable: document.querySelector("#advanced-settings-unavailable"),
   advancedSettingsDocument: document.querySelector("#advanced-settings-document"),
@@ -833,6 +886,14 @@ function cloneSettings(settings = DEFAULT_DAEMON_SETTINGS) {
       ...DEFAULT_DAEMON_SETTINGS.alerts,
       ...(settings.alerts ?? {}),
     },
+    interfaces: {
+      ...DEFAULT_DAEMON_SETTINGS.interfaces,
+      ...(settings.interfaces ?? {}),
+    },
+    export: {
+      ...DEFAULT_DAEMON_SETTINGS.export,
+      ...(settings.export ?? {}),
+    },
   };
 }
 
@@ -910,11 +971,18 @@ function normalizeSettings(settings) {
     ...(settings.interfaces && typeof settings.interfaces === "object" ? settings.interfaces : {}),
   };
 
+  const exportSettings = {
+    ...fallback.export,
+    ...(settings.export && typeof settings.export === "object" ? settings.export : {}),
+  };
+
   return {
     ...fallback,
     ...settings,
+    mode: typeof settings.mode === "string" && settings.mode.length > 0 ? settings.mode : fallback.mode,
     alerts,
     interfaces,
+    export: exportSettings,
     targetDatabaseBytes: Number(settings.targetDatabaseBytes ?? fallback.targetDatabaseBytes),
     retentionHours: hasProvidedLadder
       ? retentionLadder.l1.keepDays * 24
@@ -975,8 +1043,29 @@ function settingsFormControls() {
     elements.daemonAlertsConsecutiveTicks,
     elements.daemonAlertsCooldownSec,
     elements.daemonAlertsNotifyRecovery,
+    elements.daemonMode,
     elements.daemonInterfacesMcpEnabled,
     elements.daemonInterfacesExternalApiEnabled,
+    elements.daemonExportEnabled,
+    elements.daemonExportDestination,
+    elements.daemonExportFormat,
+    elements.daemonExportCompression,
+    elements.daemonExportIntervalSec,
+    elements.daemonExportWindowSec,
+    elements.daemonExportPrefix,
+    elements.daemonExportLocalDir,
+    elements.daemonExportS3Endpoint,
+    elements.daemonExportS3Region,
+    elements.daemonExportS3Bucket,
+    elements.daemonExportS3AccessKeyEnv,
+    elements.daemonExportS3SigningKeyEnv,
+    elements.daemonExportS3PathStyle,
+    elements.daemonExportAzureAccount,
+    elements.daemonExportAzureContainer,
+    elements.daemonExportAzureSasEnv,
+    elements.daemonExportScpTarget,
+    elements.daemonExportScpPort,
+    elements.daemonExportScpIdentityFile,
     elements.daemonDbBudgetMib,
     elements.daemonTopProcessCount,
     elements.daemonIncludeContainerMounts,
@@ -3948,6 +4037,12 @@ function validateDaemonSettings(settings = collectDaemonSettingsFromForm()) {
   if (state.alertsAvailable) {
     errors.push(...validateAlertSettings(settings.alerts));
   }
+  if (state.modeAvailable) {
+    errors.push(...validateRuntimeMode(settings.mode));
+  }
+  if (state.exportAvailable) {
+    errors.push(...validateExportSettings(settings.export));
+  }
   for (const [label, warnKey, criticalKey] of [
     ["CPU", "cpuWarn", "cpuCritical"],
     ["RAM", "memoryWarn", "memoryCritical"],
@@ -4133,6 +4228,33 @@ function populateDaemonSettings(settings, { resetBaseline = true } = {}) {
       nextSettings.interfaces.externalApiEnabled,
     );
   }
+  if (state.modeAvailable) {
+    setControlValue(elements.daemonMode, nextSettings.mode ?? "full");
+  }
+  if (state.exportAvailable) {
+    const exp = nextSettings.export;
+    setCheckboxValue(elements.daemonExportEnabled, exp.enabled);
+    setControlValue(elements.daemonExportDestination, exp.destination);
+    setControlValue(elements.daemonExportFormat, exp.format);
+    setControlValue(elements.daemonExportCompression, exp.compression);
+    setControlValue(elements.daemonExportIntervalSec, exp.intervalSec);
+    setControlValue(elements.daemonExportWindowSec, exp.windowSec);
+    setControlValue(elements.daemonExportPrefix, exp.prefix);
+    setControlValue(elements.daemonExportLocalDir, exp.localDir);
+    setControlValue(elements.daemonExportS3Endpoint, exp.s3Endpoint);
+    setControlValue(elements.daemonExportS3Region, exp.s3Region);
+    setControlValue(elements.daemonExportS3Bucket, exp.s3Bucket);
+    setControlValue(elements.daemonExportS3AccessKeyEnv, exp.s3AccessKeyEnv);
+    setControlValue(elements.daemonExportS3SigningKeyEnv, exp.s3SigningKeyEnv);
+    setCheckboxValue(elements.daemonExportS3PathStyle, exp.s3PathStyle);
+    setControlValue(elements.daemonExportAzureAccount, exp.azureAccount);
+    setControlValue(elements.daemonExportAzureContainer, exp.azureContainer);
+    setControlValue(elements.daemonExportAzureSasEnv, exp.azureSasEnv);
+    setControlValue(elements.daemonExportScpTarget, exp.scpTarget);
+    setControlValue(elements.daemonExportScpPort, exp.scpPort);
+    setControlValue(elements.daemonExportScpIdentityFile, exp.scpIdentityFile);
+    syncExportDestinationVisibility();
+  }
   renderInterfacesCliNote(state.versionMetadata?.interfaces);
   if (state.retentionLadderAvailable) {
     setControlValue(elements.daemonL1KeepDays, nextSettings.retentionLadder.l1.keepDays);
@@ -4295,6 +4417,33 @@ function daemonSettingsControlManifest() {
       ["Enable External JSON API", elements.daemonInterfacesExternalApiEnabled],
     );
   }
+  if (state.modeAvailable) {
+    entries.push(["Runtime mode", elements.daemonMode]);
+  }
+  if (state.exportAvailable) {
+    entries.push(
+      ["Enable scheduled auto-export", elements.daemonExportEnabled],
+      ["Export destination", elements.daemonExportDestination],
+      ["Export format", elements.daemonExportFormat],
+      ["Export compression", elements.daemonExportCompression],
+      ["Export interval seconds", elements.daemonExportIntervalSec],
+      ["Export window seconds", elements.daemonExportWindowSec],
+      ["Export prefix", elements.daemonExportPrefix],
+      ["Local export directory", elements.daemonExportLocalDir],
+      ["S3 endpoint URL", elements.daemonExportS3Endpoint],
+      ["S3 region", elements.daemonExportS3Region],
+      ["S3 bucket", elements.daemonExportS3Bucket],
+      ["S3 access key env var", elements.daemonExportS3AccessKeyEnv],
+      ["S3 signing key env var", elements.daemonExportS3SigningKeyEnv],
+      ["Use path-style S3 URLs", elements.daemonExportS3PathStyle],
+      ["Azure storage account", elements.daemonExportAzureAccount],
+      ["Azure container", elements.daemonExportAzureContainer],
+      ["Azure SAS env var", elements.daemonExportAzureSasEnv],
+      ["SCP target", elements.daemonExportScpTarget],
+      ["SCP port", elements.daemonExportScpPort],
+      ["SSH identity file", elements.daemonExportScpIdentityFile],
+    );
+  }
   return entries.map(([name, node]) => ({ name, node }));
 }
 
@@ -4337,8 +4486,12 @@ function syncRetentionLadderAvailability() {
   setHidden(elements.thermalSettingsGroup, !state.thermalAvailable);
   setHidden(elements.webhookSettingsGroup, !state.alertsAvailable);
   setHidden(elements.interfacesSettingsGroup, !state.interfacesAvailable);
+  setHidden(elements.exportSettingsGroup, !state.exportAvailable);
+  if (elements.daemonMode?.parentElement) {
+    setHidden(elements.daemonMode.parentElement, !state.modeAvailable);
+  }
   setHidden(elements.advancedDocumentSettingsGroup, !state.settingsDocumentAvailable);
-  setHidden(elements.advancedSettingsUnavailable, state.otelAvailable || state.settingsDocumentAvailable);
+  setHidden(elements.advancedSettingsUnavailable, state.otelAvailable || state.exportAvailable || state.settingsDocumentAvailable);
   // Either half of Advanced can be absent, so its sub-tabs follow their groups.
   // Hidden BEFORE the sync below, which re-resolves each row to a tab that is
   // actually available -- otherwise Advanced could select a tab that is not there.
@@ -4566,8 +4719,37 @@ function collectDaemonSettingsFromForm() {
       externalApiEnabled: Boolean(elements.daemonInterfacesExternalApiEnabled?.checked),
     };
   }
+  const mode = state.modeAvailable
+    ? (elements.daemonMode?.value ?? "full")
+    : state.daemonSettings.mode;
+  let exportSettings = cloneSettings(state.daemonSettings).export;
+  if (state.exportAvailable) {
+    exportSettings = {
+      enabled: Boolean(elements.daemonExportEnabled?.checked),
+      destination: elements.daemonExportDestination?.value ?? "local",
+      format: elements.daemonExportFormat?.value ?? "jsonl",
+      compression: elements.daemonExportCompression?.value ?? "gzip",
+      intervalSec: numberControlValue(elements.daemonExportIntervalSec, 300),
+      windowSec: numberControlValue(elements.daemonExportWindowSec, 300),
+      prefix: (elements.daemonExportPrefix?.value ?? "").trim(),
+      localDir: (elements.daemonExportLocalDir?.value ?? "").trim(),
+      s3Endpoint: (elements.daemonExportS3Endpoint?.value ?? "").trim(),
+      s3Region: (elements.daemonExportS3Region?.value ?? "").trim(),
+      s3Bucket: (elements.daemonExportS3Bucket?.value ?? "").trim(),
+      s3AccessKeyEnv: (elements.daemonExportS3AccessKeyEnv?.value ?? "").trim(),
+      s3SigningKeyEnv: (elements.daemonExportS3SigningKeyEnv?.value ?? "").trim(),
+      s3PathStyle: Boolean(elements.daemonExportS3PathStyle?.checked),
+      azureAccount: (elements.daemonExportAzureAccount?.value ?? "").trim(),
+      azureContainer: (elements.daemonExportAzureContainer?.value ?? "").trim(),
+      azureSasEnv: (elements.daemonExportAzureSasEnv?.value ?? "").trim(),
+      scpTarget: (elements.daemonExportScpTarget?.value ?? "").trim(),
+      scpPort: numberControlValue(elements.daemonExportScpPort, 22),
+      scpIdentityFile: (elements.daemonExportScpIdentityFile?.value ?? "").trim(),
+    };
+  }
   return {
     ...cloneSettings(state.daemonSettings),
+    mode,
     defaultTheme: elements.daemonDefaultTheme?.value ?? "midnight",
     defaultLayout: elements.daemonDefaultLayout?.value ?? "standard",
     defaultGraphMode: elements.daemonDefaultGraph?.value ?? "line",
@@ -4580,6 +4762,7 @@ function collectDaemonSettingsFromForm() {
     thermal,
     alerts,
     interfaces,
+    export: exportSettings,
     targetDatabaseBytes: numberControlValue(elements.daemonDbBudgetMib, 128) * 1024 * 1024,
     topProcessCount: numberControlValue(elements.daemonTopProcessCount, DEFAULT_TOP_PROCESS_COUNT),
     filesystems: {
@@ -4687,6 +4870,8 @@ async function fetchSettings() {
     state.thermalAvailable = thermalCapabilityFrom(document);
     state.alertsAvailable = alertsCapabilityFrom(document);
     state.interfacesAvailable = interfacesCapabilityFrom(document);
+    state.exportAvailable = exportCapabilityFrom(document);
+    state.modeAvailable = modeCapabilityFrom(document);
     const settings = normalizeSettings(document);
     populateDaemonSettings(settings);
     if (!state.retentionLadderAvailable) {
@@ -4700,6 +4885,8 @@ async function fetchSettings() {
     state.thermalAvailable = thermalCapabilityFrom(null);
     state.alertsAvailable = alertsCapabilityFrom(null);
     state.interfacesAvailable = interfacesCapabilityFrom(null);
+    state.exportAvailable = exportCapabilityFrom(null);
+    state.modeAvailable = modeCapabilityFrom(null);
     const settings = cloneSettings(DEFAULT_DAEMON_SETTINGS);
     populateDaemonSettings(settings);
     setText(elements.historyLadderUnavailable, "Settings unavailable — ladder controls hidden.");
@@ -4874,6 +5061,8 @@ async function applyAdvancedSettingsDocument() {
     state.thermalAvailable = thermalCapabilityFrom(result.settings);
     state.alertsAvailable = alertsCapabilityFrom(result.settings);
     state.interfacesAvailable = interfacesCapabilityFrom(result.settings);
+    state.exportAvailable = exportCapabilityFrom(result.settings);
+    state.modeAvailable = modeCapabilityFrom(result.settings);
     populateDaemonSettings(normalizeSettings(result.settings));
     state.settingsDirty = false;
     renderSettingsDirtyIndicator();
@@ -4911,6 +5100,8 @@ async function saveDaemonSettings() {
           state.thermalAvailable,
           state.alertsAvailable,
           state.interfacesAvailable,
+          state.exportAvailable,
+          state.modeAvailable,
         ),
       });
       if (plan.valid === false) {
@@ -4959,6 +5150,8 @@ async function saveDaemonSettings() {
           state.thermalAvailable,
           state.alertsAvailable,
           state.interfacesAvailable,
+          state.exportAvailable,
+          state.modeAvailable,
         ),
       ),
     });
@@ -4973,6 +5166,8 @@ async function saveDaemonSettings() {
     state.thermalAvailable = thermalCapabilityFrom(savedDocument);
     state.alertsAvailable = alertsCapabilityFrom(savedDocument);
     state.interfacesAvailable = interfacesCapabilityFrom(savedDocument);
+    state.exportAvailable = exportCapabilityFrom(savedDocument);
+    state.modeAvailable = modeCapabilityFrom(savedDocument);
     const saved = normalizeSettings(savedDocument);
     populateDaemonSettings(saved);
     state.settingsDirty = false;
@@ -5072,6 +5267,8 @@ async function importSettingsFile(file) {
     state.thermalAvailable = thermalCapabilityFrom(result.settings);
     state.alertsAvailable = alertsCapabilityFrom(result.settings);
     state.interfacesAvailable = interfacesCapabilityFrom(result.settings);
+    state.exportAvailable = exportCapabilityFrom(result.settings);
+    state.modeAvailable = modeCapabilityFrom(result.settings);
     populateDaemonSettings(normalizeSettings(result.settings));
     state.settingsDirty = false;
     renderSettingsDirtyIndicator();
@@ -5739,6 +5936,54 @@ elements.webhookTestButton?.addEventListener("click", async () => {
     }
   } catch (error) {
     setText(elements.webhookTestStatus, `Test alert failed: ${error instanceof Error ? error.message : "request failed"}`);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+function syncExportDestinationVisibility() {
+  if (!elements.exportSettingsGroup) return;
+  const active = elements.daemonExportDestination?.value ?? "local";
+  for (const field of elements.exportSettingsGroup.querySelectorAll("[data-export-dest]")) {
+    setHidden(field, field.dataset.exportDest !== active);
+  }
+}
+
+elements.daemonExportDestination?.addEventListener("change", () => {
+  syncExportDestinationVisibility();
+});
+
+elements.daemonMode?.addEventListener("change", () => {
+  const mode = elements.daemonMode.value;
+  if (mode === "dashboard-only" || mode === "headless") {
+    setCheckboxValue(elements.daemonInterfacesMcpEnabled, false);
+    setCheckboxValue(elements.daemonInterfacesExternalApiEnabled, false);
+  } else if (mode === "full" || mode === "api-only") {
+    setCheckboxValue(elements.daemonInterfacesMcpEnabled, true);
+    setCheckboxValue(elements.daemonInterfacesExternalApiEnabled, true);
+  }
+  markSettingsDirty();
+});
+
+elements.exportTestButton?.addEventListener("click", async () => {
+  const button = elements.exportTestButton;
+  if (button.disabled) return;
+  button.disabled = true;
+  setText(elements.exportTestStatus, "Running test export…");
+  setHidden(elements.exportTestStatus, false);
+  try {
+    const response = await fetch(apiPath("/api/export/test"), { method: "POST", cache: "no-store" });
+    const body = await response.json().catch(() => ({}));
+    if (response.ok && body.ok === true) {
+      setText(
+        elements.exportTestStatus,
+        `Exported ${body.samples} sample(s) (${body.bytes} B, ${body.format}/${body.compression}) → [${body.destination}] ${body.location}`,
+      );
+    } else {
+      setText(elements.exportTestStatus, `Export failed: ${body.error ?? `HTTP ${response.status}`}`);
+    }
+  } catch (error) {
+    setText(elements.exportTestStatus, `Export failed: ${error instanceof Error ? error.message : "request failed"}`);
   } finally {
     button.disabled = false;
   }

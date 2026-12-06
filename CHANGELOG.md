@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.32.1 - 2026-12-06
+
+Full **CLI ↔ GUI settings parity**: added **File & Remote Auto-Export (Local · S3 · Azure · SCP)** and **Runtime Mode** controls directly into the web dashboard Settings dialog, plus a live **Export now (test)** button (`POST /api/export/test`).
+
+- **File & Remote Auto-Export in GUI (`Settings → Advanced → Export`).** Added every `export.*` SQLite setting (`enabled`, `destination`, `format`, `compression`, `intervalSec`, `windowSec`, `prefix`, Local directory, S3 endpoint/region/bucket/access-key env/signing-key env/path-style, Azure account/container/SAS env, SCP target/port/identity file) with automatic destination-aware field switching, client-side validation mirroring Rust's `ExportSettings::validate()`, full ADR 0034 save-manifest integrity coverage, and secret-free env-var-only credential handling.
+- **Runtime Mode selector in GUI (`Settings → General → Daemon → Interfaces & API`).** Added the `Runtime mode` dropdown (`full`, `dashboard-only`, `api-only`, `headless`) synced 1:1 with `tinytop mode` and SQLite.
+- **Live test export endpoint (`POST /api/export/test`).** Added an **Export now (test)** button in `Settings → Advanced → Export` that runs one immediate export against the saved Local/S3/Azure/SCP configuration and reports the exact receipt (destination, location, sample count, byte size) or sanitized error inline.
+
 ## 0.32.0 - 2026-12-06
 
 Added **True Headless Mode**, **instant runtime mode switching (`tinytop mode`)**, **CLI-managed SQLite configuration (`tinytop config show|get|set|export`)**, and **scheduled + one-shot telemetry auto-export** to Local, S3-compatible object storage, Azure Blob Storage, and SCP with JSON/JSONL/TOML/CSV + optional gzip compression — all with **zero new external crate dependencies**.

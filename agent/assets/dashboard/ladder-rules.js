@@ -777,6 +777,25 @@ export function interfacesCapabilityFrom(settingsOrNull) {
   );
 }
 
+export function exportCapabilityFrom(settingsOrNull) {
+  return Boolean(
+    settingsOrNull &&
+      typeof settingsOrNull === "object" &&
+      settingsOrNull.export &&
+      typeof settingsOrNull.export === "object" &&
+      !Array.isArray(settingsOrNull.export),
+  );
+}
+
+export function modeCapabilityFrom(settingsOrNull) {
+  return Boolean(
+    settingsOrNull &&
+      typeof settingsOrNull === "object" &&
+      typeof settingsOrNull.mode === "string" &&
+      settingsOrNull.mode.length > 0,
+  );
+}
+
 // `info` is last and ALWAYS available: it is read-only status rather than
 // settings, and unlike `metrics`/`thermals` it has no capability to gate on --
 // each of its groups shows an empty-state line instead when the runtime reports
@@ -941,10 +960,14 @@ export function settingsPutPayload(
   thermalAvailable = false,
   alertsAvailable = false,
   interfacesAvailable = false,
+  exportAvailable = false,
+  modeAvailable = false,
 ) {
   const payload = { ...settings };
   if (!alertsAvailable) delete payload.alerts;
   if (!interfacesAvailable) delete payload.interfaces;
+  if (!exportAvailable) delete payload.export;
+  if (!modeAvailable) delete payload.mode;
   if (!retentionLadderAvailable) delete payload.retentionLadder;
   if (!otelAvailable) delete payload.otel;
   if (thermalAvailable) {
@@ -1040,6 +1063,79 @@ export function describeAlertStatus(alerts) {
     text += ` · last error: ${alerts.lastError}`;
   }
   return text;
+}
+
+export const EXPORT_INTERVAL_RANGE = Object.freeze([60, 86_400]);
+export const EXPORT_WINDOW_RANGE = Object.freeze([60, 604_800]);
+export const EXPORT_SCP_PORT_RANGE = Object.freeze([1, 65_535]);
+const EXPORT_FORMATS = new Set(["jsonl", "json", "toml", "csv"]);
+const EXPORT_COMPRESSIONS = new Set(["none", "gzip"]);
+const EXPORT_DESTINATIONS = new Set(["local", "s3", "azure", "scp"]);
+const RUNTIME_MODES = new Set(["full", "dashboard-only", "api-only", "headless"]);
+
+export function validateRuntimeMode(mode) {
+  if (typeof mode !== "string" || !RUNTIME_MODES.has(mode)) {
+    return ["mode must be one of full, dashboard-only, api-only, headless"];
+  }
+  return [];
+}
+
+export function validateExportSettings(exportSettings) {
+  const s = exportSettings && typeof exportSettings === "object" && !Array.isArray(exportSettings) ? exportSettings : {};
+  const errors = [];
+  const intervalErr = rangeError("export.intervalSec", s.intervalSec, EXPORT_INTERVAL_RANGE[0], EXPORT_INTERVAL_RANGE[1]);
+  if (intervalErr) errors.push(intervalErr);
+  const windowErr = rangeError("export.windowSec", s.windowSec, EXPORT_WINDOW_RANGE[0], EXPORT_WINDOW_RANGE[1]);
+  if (windowErr) errors.push(windowErr);
+  if (!EXPORT_FORMATS.has(s.format)) errors.push("export.format must be one of jsonl, json, toml, csv");
+  if (!EXPORT_COMPRESSIONS.has(s.compression)) errors.push("export.compression must be one of none, gzip");
+  if (!EXPORT_DESTINATIONS.has(s.destination)) errors.push("export.destination must be one of local, s3, azure, scp");
+  const portErr = rangeError("export.scpPort", s.scpPort, EXPORT_SCP_PORT_RANGE[0], EXPORT_SCP_PORT_RANGE[1]);
+  if (portErr) errors.push(portErr);
+
+  for (const [label, key] of [
+    ["export.s3AccessKeyEnv", "s3AccessKeyEnv"],
+    ["export.s3SigningKeyEnv", "s3SigningKeyEnv"],
+    ["export.azureSasEnv", "azureSasEnv"],
+  ]) {
+    if (typeof s[key] !== "string" || !/^[A-Z][A-Z0-9_]*$/u.test(s[key])) {
+      errors.push(`${label} must match ^[A-Z][A-Z0-9_]*$`);
+    }
+  }
+  const s3Endpoint = typeof s.s3Endpoint === "string" ? s.s3Endpoint.trim() : "";
+  if (s3Endpoint.length > 0) {
+    const match = /^(?:http|https):\/\/([^/?#]*)/u.exec(s3Endpoint);
+    if (!match || !validEndpointAuthority(match[1]) || /\s|\p{Cc}/u.test(s3Endpoint)) {
+      errors.push("export.s3Endpoint must be an http:// or https:// URL with a host and without credentials");
+    }
+  }
+  if (typeof s.scpTarget === "string" && s.scpTarget.startsWith("-")) {
+    errors.push("export.scpTarget must not start with '-'");
+  }
+  if (typeof s.scpIdentityFile === "string" && s.scpIdentityFile.startsWith("-")) {
+    errors.push("export.scpIdentityFile must not start with '-'");
+  }
+  if (s.enabled === true) {
+    if (s.destination === "local" && String(s.localDir ?? "").trim().length === 0) {
+      errors.push("export.localDir is required when export.destination is local");
+    }
+    if (s.destination === "s3") {
+      if (s3Endpoint.length === 0) errors.push("export.s3Endpoint is required when export.destination is s3");
+      if (String(s.s3Bucket ?? "").trim().length === 0) errors.push("export.s3Bucket is required when export.destination is s3");
+      if (String(s.s3Region ?? "").trim().length === 0) errors.push("export.s3Region is required when export.destination is s3");
+    }
+    if (s.destination === "azure") {
+      if (String(s.azureAccount ?? "").trim().length === 0) errors.push("export.azureAccount is required when export.destination is azure");
+      if (String(s.azureContainer ?? "").trim().length === 0) errors.push("export.azureContainer is required when export.destination is azure");
+    }
+    if (s.destination === "scp") {
+      const target = String(s.scpTarget ?? "").trim();
+      if (target.length === 0 || !target.includes(":")) {
+        errors.push("export.scpTarget must be in user@host:/remote/path format when export.destination is scp");
+      }
+    }
+  }
+  return errors;
 }
 
 const OTEL_PROTOCOL_ERROR = "otel.protocol must be one of http/protobuf";

@@ -1980,10 +1980,23 @@ body[data-theme="thermal"] .thermal-card--critical {
   grid-column: 1 / -1;
 }
 
+#settings-panel-advanced .export-settings-group {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+
+#settings-panel-advanced .export-settings-group .settings-wide-field {
+  grid-column: 1 / -1;
+}
+
+#settings-panel-advanced .export-settings-group [hidden] {
+  display: none;
+}
+
 /* In columns, a label that wraps to two lines pushes its input a line below its
    neighbours'. Bottom-aligning the cells keeps the inputs on one line; it was
    impossible under ADR 0029's one-field-per-row layout, so it is new here. */
-#settings-panel-advanced .otel-settings-group > label {
+#settings-panel-advanced .otel-settings-group > label,
+#settings-panel-advanced .export-settings-group > label {
   align-self: end;
 }
 

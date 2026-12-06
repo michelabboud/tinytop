@@ -694,7 +694,16 @@
                 </fieldset>
                 <fieldset class="settings-group daemon-settings-group" id="interfaces-settings-group" hidden>
                   <legend class="settings-legend">Interfaces &amp; API<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-general-interfaces" aria-label="About interfaces and API">?</button></legend>
-                  <p class="settings-help-text" id="help-general-interfaces" hidden>Both are on by default. Turning off the MCP endpoint disables POST /mcp for AI harnesses immediately. Turning off the External JSON API enters dashboard-only mode: this dashboard and Settings keep working, while direct external requests to /api/*, /snapshot/*, and /history return HTTP 403. CLI flags (--no-mcp, --no-api, --no-dashboard) override these switches for the current run.</p>
+                  <p class="settings-help-text" id="help-general-interfaces" hidden>Runtime mode controls which listeners TinyTop serves (persisted in SQLite, synced with <code>tinytop mode</code>). Turning off MCP or External JSON API takes effect immediately; switching to api-only or headless takes effect on daemon restart (use <code>tinytop mode full</code> from CLI to restore the web dashboard after headless mode).</p>
+                  <label>
+                    <span>Runtime mode</span>
+                    <select id="daemon-mode">
+                      <option value="full">Full (Dashboard + API + MCP)</option>
+                      <option value="dashboard-only">Dashboard-only (no external API/MCP)</option>
+                      <option value="api-only">API-only (no web UI; applies on restart)</option>
+                      <option value="headless">Headless (zero TCP ports; applies on restart)</option>
+                    </select>
+                  </label>
                   <label class="toggle-row">
                     <input id="daemon-interfaces-mcp-enabled" type="checkbox" role="switch" />
                     <span>Enable MCP endpoint (/mcp)</span>
@@ -998,6 +1007,108 @@
             </div>
 
             <div class="settings-subtab-panel" id="settings-subpanel-advanced-otel" role="tabpanel" aria-labelledby="settings-subtab-advanced-otel" data-settings-subpanel="otel" data-subtab-parent="advanced">
+            <fieldset class="settings-group export-settings-group" id="export-settings-group" hidden>
+              <legend class="settings-legend">File &amp; Remote Auto-Export (Local · S3 · Azure · SCP)<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-advanced-export" aria-label="About file and remote auto-export">?</button></legend>
+              <p class="settings-help-text" id="help-advanced-export" hidden>Periodically exports rolling telemetry files as JSONL, JSON, TOML, or CSV (optionally gzip-compressed) to a local folder, S3-compatible bucket (AWS S3, Cloudflare R2, MinIO, Backblaze B2), Azure Blob container, or remote host via SCP. Credentials stay strictly in environment variables or ssh-agent — never stored in SQLite. Syncs 1:1 with <code>tinytop config set export.*</code> and <code>tinytop export --push</code>.</p>
+              <label class="toggle-row">
+                <input id="daemon-export-enabled" type="checkbox" role="switch" />
+                <span>Enable scheduled auto-export</span>
+              </label>
+              <label>
+                <span>Destination</span>
+                <select id="daemon-export-destination">
+                  <option value="local">Local directory</option>
+                  <option value="s3">S3-compatible (AWS / R2 / MinIO / B2)</option>
+                  <option value="azure">Azure Blob Storage</option>
+                  <option value="scp">SCP (SSH)</option>
+                </select>
+              </label>
+              <label>
+                <span>Format</span>
+                <select id="daemon-export-format">
+                  <option value="jsonl">JSONL (.jsonl)</option>
+                  <option value="json">JSON (.json)</option>
+                  <option value="toml">TOML (.toml)</option>
+                  <option value="csv">CSV (.csv)</option>
+                </select>
+              </label>
+              <label>
+                <span>Compression</span>
+                <select id="daemon-export-compression">
+                  <option value="gzip">Gzip (.gz)</option>
+                  <option value="none">None</option>
+                </select>
+              </label>
+              <label>
+                <span>Interval seconds</span>
+                <input id="daemon-export-interval-sec" type="number" min="60" max="86400" step="1" />
+              </label>
+              <label>
+                <span>Window seconds</span>
+                <input id="daemon-export-window-sec" type="number" min="60" max="604800" step="1" />
+              </label>
+              <label>
+                <span>Path / key prefix</span>
+                <input id="daemon-export-prefix" type="text" autocomplete="off" spellcheck="false" placeholder="tinytop" />
+              </label>
+              <label class="settings-wide-field" data-export-dest="local">
+                <span>Local directory</span>
+                <input id="daemon-export-local-dir" type="text" autocomplete="off" spellcheck="false" placeholder="/var/lib/tinytop/exports" />
+              </label>
+              <label class="settings-wide-field" data-export-dest="s3" hidden>
+                <span>S3 endpoint URL</span>
+                <input id="daemon-export-s3-endpoint" type="text" autocomplete="off" spellcheck="false" placeholder="https://s3.us-east-1.amazonaws.com" />
+              </label>
+              <label data-export-dest="s3" hidden>
+                <span>S3 region</span>
+                <input id="daemon-export-s3-region" type="text" autocomplete="off" spellcheck="false" placeholder="us-east-1" />
+              </label>
+              <label data-export-dest="s3" hidden>
+                <span>S3 bucket</span>
+                <input id="daemon-export-s3-bucket" type="text" autocomplete="off" spellcheck="false" placeholder="my-tinytop-telemetry" />
+              </label>
+              <label data-export-dest="s3" hidden>
+                <span>S3 access key env var</span>
+                <input id="daemon-export-s3-access-key-env" type="text" autocomplete="off" spellcheck="false" placeholder="TINYTOP_S3_ACCESS_KEY_ID" />
+              </label>
+              <label data-export-dest="s3" hidden>
+                <span>S3 signing key env var</span>
+                <input id="daemon-export-s3-signing-key-env" type="text" autocomplete="off" spellcheck="false" placeholder="TINYTOP_S3_SECRET_ACCESS_KEY" />
+              </label>
+              <label class="toggle-row" data-export-dest="s3" hidden>
+                <input id="daemon-export-s3-path-style" type="checkbox" role="switch" />
+                <span>Use path-style S3 URLs (MinIO / R2)</span>
+              </label>
+              <label data-export-dest="azure" hidden>
+                <span>Azure storage account</span>
+                <input id="daemon-export-azure-account" type="text" autocomplete="off" spellcheck="false" placeholder="mystorageaccount" />
+              </label>
+              <label data-export-dest="azure" hidden>
+                <span>Azure container</span>
+                <input id="daemon-export-azure-container" type="text" autocomplete="off" spellcheck="false" placeholder="tinytop" />
+              </label>
+              <label data-export-dest="azure" hidden>
+                <span>Azure SAS env var</span>
+                <input id="daemon-export-azure-sas-env" type="text" autocomplete="off" spellcheck="false" placeholder="TINYTOP_AZURE_BLOB_SAS" />
+              </label>
+              <label class="settings-wide-field" data-export-dest="scp" hidden>
+                <span>SCP target (user@host:/remote/path)</span>
+                <input id="daemon-export-scp-target" type="text" autocomplete="off" spellcheck="false" placeholder="ops@backup.internal:/var/backups/tinytop" />
+              </label>
+              <label data-export-dest="scp" hidden>
+                <span>SCP port</span>
+                <input id="daemon-export-scp-port" type="number" min="1" max="65535" step="1" />
+              </label>
+              <label class="settings-wide-field" data-export-dest="scp" hidden>
+                <span>SSH identity file (optional)</span>
+                <input id="daemon-export-scp-identity-file" type="text" autocomplete="off" spellcheck="false" placeholder="~/.ssh/id_ed25519 (blank uses ssh-agent)" />
+              </label>
+              <div class="settings-wide-field">
+                <button class="mini-button secondary" id="export-test-button" type="button">Export now (test)</button>
+                <p class="settings-help settings-runtime-note" id="export-test-status" role="status" hidden></p>
+              </div>
+              <p class="settings-help settings-runtime-note">Secrets are read only from the environment variables named above (or ssh-agent for SCP) and are never stored in SQLite. The test button uses the SAVED settings.</p>
+            </fieldset>
             <fieldset class="settings-group otel-settings-group" id="otel-settings-group" hidden>
               <legend>OpenTelemetry export</legend>
               <label class="toggle-row">
