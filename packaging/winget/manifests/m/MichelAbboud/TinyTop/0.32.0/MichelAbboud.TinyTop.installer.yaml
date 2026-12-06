@@ -9,6 +9,6 @@ ReleaseDate: 2026-12-06
 Installers:
 - Architecture: x64
   InstallerUrl: https://github.com/michelabboud/tinytop/releases/download/v0.32.0/tinytop-windows-x86_64.exe
-  InstallerSha256: 26211ECB5226C1351F4B0B224266BE6332F4F9906CE6C47238FC30F94CCCB03D
+  InstallerSha256: DDFB123B24A5AA8DAABFF22840FDEF679D2404E105A16521FB60F57B11568E56
 ManifestType: installer
 ManifestVersion: 1.28.0
