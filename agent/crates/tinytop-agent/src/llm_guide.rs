@@ -119,16 +119,18 @@ curl -fsS http://127.0.0.1:4274/mcp \
 
 ## CLI subcommands
 
-- `tinytop serve [--host <h>] [--port <p>] [--auto-port] [--sqlite <url>] [--poll-ms <ms>] [--public-dir <dir>] [--allow-remote]`
-- `tinytop service render|install|uninstall|start|stop|restart|status|logs [--now] [--no-start]`
+- `tinytop serve [--host <h>] [--port <p>] [--auto-port] [--headless] [--sqlite <url>] [--poll-ms <ms>] [--public-dir <dir>] [--allow-remote]`
+- `tinytop mode [full|dashboard-only|api-only|headless] [--no-restart] [--sqlite <url>] [--json]`
+- `tinytop service render|install|uninstall|start|stop|restart|status|logs [--now] [--no-start] [--headless]`
 - `tinytop status | doctor`
 - `tinytop mcp [--url <daemon-url>] [--sqlite <url>] [--standalone]`
 - `tinytop collect [--json] [--sqlite <url>]`
+- `tinytop export [--format jsonl|json|toml|csv] [--compress none|gzip] [--window 1h] [--latest] [--out <file>] [--push] [--sqlite <url>]`
 - `tinytop port check [--host <h>] [--port <p>] [--pick-free] [--print-port] [--json]`
 - `tinytop db stats|check|vacuum|backup <out> [--sqlite <url>] [--json]`
 - `tinytop db pre-image status|remove --yes [--sqlite <url>]`
 - `tinytop db archive status|export-now [--sqlite <url>]`
-- `tinytop config export [--out <file>]` / `config import <file> [--dry-run]`
+- `tinytop config show|get <key>|set <key> <val>|export [--format json|toml] [--out <file>]|import <file> [--dry-run]`
 - `tinytop --llm-guide [--full]`
 - `tinytop --version`
 

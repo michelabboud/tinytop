@@ -370,3 +370,185 @@ fn config_import_refuses_a_v0_database() {
             && reason.contains("schema v1 migration has not run")
     }));
 }
+
+#[test]
+fn config_show_get_set_and_toml_export_manage_sqlite() {
+    let fixture = TempDatabase::new("config-cli-crud");
+    fixture.initialize_v1();
+
+    let show_toml = fixture.run(&["config", "show", "--format", "toml"]);
+    assert_success(&show_toml);
+    let toml_text = String::from_utf8(show_toml.stdout).expect("UTF-8");
+    assert!(toml_text.contains("mode = \"full\""));
+    assert!(toml_text.contains("[export]"));
+
+    let get_mode = fixture.run(&["config", "get", "mode"]);
+    assert_success(&get_mode);
+    assert_eq!(String::from_utf8(get_mode.stdout).unwrap().trim(), "full");
+
+    let set_theme = fixture.run(&["config", "set", "defaultTheme", "matrix", "--json"]);
+    assert_success(&set_theme);
+    let set_json = stdout_json(&set_theme);
+    assert_eq!(set_json["status"], "ok");
+    assert_eq!(set_json["value"], "matrix");
+
+    let get_theme = fixture.run(&["config", "get", "defaultTheme"]);
+    assert_success(&get_theme);
+    assert_eq!(
+        String::from_utf8(get_theme.stdout).unwrap().trim(),
+        "matrix"
+    );
+
+    let set_export = fixture.run(&["config", "set", "export.format", "toml"]);
+    assert_success(&set_export);
+    let get_export = fixture.run(&["config", "get", "export.format"]);
+    assert_success(&get_export);
+    assert_eq!(String::from_utf8(get_export.stdout).unwrap().trim(), "toml");
+
+    // Unknown key and invalid value must fail cleanly without mutating DB.
+    let bad_key = fixture.run(&["config", "set", "doesNotExist.field", "1"]);
+    assert!(!bad_key.status.success());
+
+    let bad_val = fixture.run(&["config", "set", "export.format", "xml"]);
+    assert!(!bad_val.status.success());
+
+    let export_toml = fixture.run(&["config", "export", "--format", "toml"]);
+    assert_success(&export_toml);
+    let exported_toml = String::from_utf8(export_toml.stdout).expect("UTF-8");
+    assert!(exported_toml.contains("tinytopConfigVersion = 1"));
+    assert!(exported_toml.contains("defaultTheme = \"matrix\""));
+}
+
+#[test]
+fn mode_command_switches_modes_and_persists_in_sqlite() {
+    let fixture = TempDatabase::new("mode-switch");
+    fixture.initialize_v1();
+
+    let initial = fixture.run(&["mode", "--json"]);
+    assert_success(&initial);
+    let initial_json = stdout_json(&initial);
+    assert_eq!(initial_json["mode"], "full");
+    assert_eq!(initial_json["dashboard"], true);
+    assert_eq!(initial_json["externalApi"], true);
+    assert_eq!(initial_json["mcp"], true);
+    assert_eq!(initial_json["headless"], false);
+
+    let headless = fixture.run(&["mode", "headless", "--no-restart", "--json"]);
+    assert_success(&headless);
+    let headless_json = stdout_json(&headless);
+    assert_eq!(headless_json["previousMode"], "full");
+    assert_eq!(headless_json["mode"], "headless");
+    assert_eq!(headless_json["headless"], true);
+    assert_eq!(headless_json["dashboard"], false);
+    assert_eq!(headless_json["externalApi"], false);
+
+    let dash_only = fixture.run(&["mode", "dashboard-only", "--no-restart", "--json"]);
+    assert_success(&dash_only);
+    let dash_json = stdout_json(&dash_only);
+    assert_eq!(dash_json["mode"], "dashboard-only");
+    assert_eq!(dash_json["dashboard"], true);
+    assert_eq!(dash_json["externalApi"], false);
+    assert_eq!(dash_json["mcp"], false);
+
+    let api_only = fixture.run(&["mode", "api-only", "--no-restart", "--json"]);
+    assert_success(&api_only);
+    let api_json = stdout_json(&api_only);
+    assert_eq!(api_json["mode"], "api-only");
+    assert_eq!(api_json["dashboard"], false);
+    assert_eq!(api_json["externalApi"], true);
+    assert_eq!(api_json["mcp"], true);
+
+    let invalid = fixture.run(&["mode", "invalid-mode", "--no-restart"]);
+    assert!(!invalid.status.success());
+}
+
+#[test]
+fn export_command_writes_formats_gzip_and_local_push() {
+    let fixture = TempDatabase::new("cli-export");
+    fixture.initialize_v1();
+
+    // Insert one live snapshot into SQLite.
+    let collect = fixture.run(&["collect", "--json"]);
+    assert_success(&collect);
+
+    // 1. Export TOML to file
+    let toml_path = fixture.dir.join("out.toml");
+    let toml_out = fixture.run(&[
+        "export",
+        "--format",
+        "toml",
+        "--out",
+        toml_path.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_success(&toml_out);
+    let toml_meta = stdout_json(&toml_out);
+    assert_eq!(toml_meta["format"], "toml");
+    assert_eq!(toml_meta["compression"], "none");
+    assert!(
+        toml_meta["samples"].as_u64().is_some_and(|n| n >= 1),
+        "expected at least 1 exported sample, got {toml_meta}"
+    );
+    let toml_body = std::fs::read_to_string(&toml_path).expect("read toml");
+    assert!(toml_body.contains("[[samples]]"));
+
+    // 2. Export gzipped JSONL (auto-detected from .gz suffix or explicit --compress)
+    let gz_path = fixture.dir.join("out.jsonl.gz");
+    let gz_out = fixture.run(&[
+        "export",
+        "--format",
+        "jsonl",
+        "--compress",
+        "gzip",
+        "--out",
+        gz_path.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_success(&gz_out);
+    let gz_bytes = std::fs::read(&gz_path).expect("read gz");
+    assert!(
+        gz_bytes.starts_with(&[0x1f, 0x8b]),
+        "must be valid gzip header"
+    );
+
+    // 3. Export CSV
+    let csv_path = fixture.dir.join("out.csv");
+    let csv_out = fixture.run(&[
+        "export",
+        "--format",
+        "csv",
+        "--out",
+        csv_path.to_str().unwrap(),
+    ]);
+    assert_success(&csv_out);
+    let csv_body = std::fs::read_to_string(&csv_path).expect("read csv");
+    assert!(csv_body.starts_with("captured_at_ms,hostname,cpu_percent"));
+    assert!(
+        csv_body.lines().count() >= 2,
+        "expected CSV header plus at least one sample row"
+    );
+
+    // 4. Configure local auto-export via CLI config set and test --push
+    let export_dir = fixture.dir.join("auto-exports");
+    assert_success(&fixture.run(&["config", "set", "export.destination", "local"]));
+    assert_success(&fixture.run(&[
+        "config",
+        "set",
+        "export.localDir",
+        export_dir.to_str().unwrap(),
+    ]));
+    assert_success(&fixture.run(&["config", "set", "export.format", "json"]));
+    assert_success(&fixture.run(&["config", "set", "export.compression", "gzip"]));
+
+    let push_out = fixture.run(&["export", "--push", "--json"]);
+    assert_success(&push_out);
+    let push_json = stdout_json(&push_out);
+    assert_eq!(push_json["status"], "ok");
+    assert_eq!(push_json["destination"], "local");
+    let written_location = push_json["location"].as_str().expect("location");
+    assert!(
+        std::path::Path::new(written_location).exists(),
+        "pushed export file should exist at {written_location}"
+    );
+    assert!(written_location.ends_with(".json.gz"));
+}

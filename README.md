@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.s
 
 Then open **http://127.0.0.1:4274** in your browser.
 
-*(Pin a specific release with `sh -s -- --version v0.31.2` or inspect the script directly at [install.sh](https://github.com/michelabboud/tinytop/blob/main/install.sh).)*
+*(Pin a specific release with `sh -s -- --version v0.32.0` or inspect the script directly at [install.sh](https://github.com/michelabboud/tinytop/blob/main/install.sh).)*
 
 ### macOS — Homebrew
 
@@ -136,6 +136,10 @@ See [INSTALL.md](https://github.com/michelabboud/tinytop/blob/main/INSTALL.md) f
   - Scrub seamlessly from **Live**, **15m**, **1h**, **6h**, **24h**, **7d**, **30d**, **90d**, **1y**, up to **All** with daemon-start, settings-change, and disk-pressure timeline markers.
 - **Fast, dense browser dashboard:**
   - Apache ECharts history views (**Line, Area, Bar, Heatmap, Treemap**), **5 themes** (*Midnight, Matrix, Aurora, Solar, Ember*), operator health strip (*Healthy / Warning / Critical / Stale*), live sampler health telemetry, and an iframe-friendly `/embed?theme=dark` view.
+- **Headless mode, instant mode switching & file/remote auto-export:**
+  - Switch any install between `full`, `dashboard-only`, `api-only`, and true `headless` (zero TCP listener bound) with `tinytop mode <mode>` — preserving your SQLite history and automatically restarting the installed service.
+  - Manage all persisted SQLite settings directly from the CLI (`tinytop config show|get|set|export --format json|toml`) with zero competing config files.
+  - Export snapshots or rolling windows on demand (`tinytop export --format jsonl|json|toml|csv --compress gzip`) or on a background schedule to a **local directory**, **S3-compatible object storage** (AWS S3, Cloudflare R2, MinIO, Backblaze B2 via built-in SigV4), **Azure Blob Storage** (SAS token), or **SCP** (host SSH key / `ssh-agent`) — with secrets kept strictly in environment variables.
 - **Private & secure by default:**
   - Binds to loopback (`127.0.0.1` / `::1`) only; refuses non-loopback binds (`0.0.0.0`, LAN IPs) unless you explicitly pass `--allow-remote` or `TINYTOP_ALLOW_REMOTE=1`.
   - Release binary downloads verify `.sha256` sidecar checksums before installing.
@@ -230,18 +234,20 @@ One identical CLI across Linux, WSL, macOS, and Windows:
 
 | Action | Command |
 | --- | --- |
-| Start foreground daemon | `tinytop serve` (`--auto-port`, `--no-mcp`, `--no-api`, `--no-dashboard`) |
-| Install & start login service | `tinytop service install --now` (`systemd` / `launchd` / Scheduled Task) |
+| Start foreground daemon | `tinytop serve` (`--headless`, `--auto-port`, `--no-mcp`, `--no-api`, `--no-dashboard`) |
+| Switch runtime mode | `tinytop mode [full\|dashboard-only\|api-only\|headless]` (persists in SQLite & restarts service) |
+| Install & start login service | `tinytop service install --now [--headless]` (`systemd` / `launchd` / Scheduled Task) |
 | Service control & logs | `tinytop service start \| stop \| restart \| status \| logs \| uninstall` |
 | Check health & version | `tinytop status [--json]` · `tinytop --version [--json]` |
 | Built-in AI agent briefing | `tinytop --llm-guide [--full] [--json]` |
 | Manage AI harness skills | `tinytop skill status \| install <target\|all> \| uninstall <target\|all>` (`integration` alias) |
 | Run MCP stdio server | `tinytop mcp` |
 | One-shot JSON telemetry | `tinytop collect --json` |
+| Export telemetry / remote push | `tinytop export --format jsonl\|json\|toml\|csv [--compress gzip] [--window 1h] [--out FILE \| --push]` |
+| Manage SQLite config via CLI | `tinytop config show [--format toml] \| get <key> \| set <key> <val> \| export \| import <file>` |
 | Check port availability | `tinytop port check --pick-free --json` |
 | Inspect SQLite stats | `tinytop db stats --json` |
 | Online WAL-safe backup | `tinytop db backup backup.sqlite` |
-| Export / import settings | `tinytop config export` · `tinytop config import file.json --dry-run` |
 | Plain/machine CLI output | `--machine`, `--no-ansi-colors`, `--color <auto\|always\|never>`, `--help --json` |
 
 ---
@@ -258,7 +264,8 @@ Most settings can be changed live in the dashboard under **Settings** (*General 
 | `TINYTOP_AUTO_PORT` | unset | Set to `1` (or pass `--auto-port`) to automatically pick a free port if `PORT` is in use |
 | `TINYTOP_DISABLE_MCP` | unset | Set to `1` (or pass `--no-mcp`) to hard-disable `/mcp` for the current run |
 | `TINYTOP_DISABLE_API` | unset | Set to `1` (or pass `--no-api`) to hard-disable External JSON API (dashboard-only mode) |
-| `TINYTOP_DISABLE_DASHBOARD` | unset | Set to `1` (or pass `--no-dashboard`) to disable embedded dashboard HTML/assets for headless runs |
+| `TINYTOP_DISABLE_DASHBOARD` | unset | Set to `1` (or pass `--no-dashboard`) to disable embedded dashboard HTML/assets |
+| `TINYTOP_HEADLESS` | unset | Set to `1` (or pass `--headless`) to run collector + SQLite + auto-export with zero TCP port bound |
 | `TINYTOP_OUTPUT` | `auto` | Set to `plain` or `human` to override TTY/agent ANSI color auto-detection |
 | `TINYTOP_HISTORY_DB` | `~/.local/share/tinytop/history.sqlite` (Unix)<br>`%LOCALAPPDATA%\TinyTop\state\history.sqlite` (Windows) | SQLite database file path |
 | `HISTORY_POLL_MS` | `1500` | Default collection interval in milliseconds |
@@ -286,6 +293,30 @@ Disabled by default (`alerts.enabled = false`). Configure under **Settings → G
 
 ### Optional OpenTelemetry (OTLP/HTTP) Export
 Disabled by default (`otel.enabled = false`). Pushes `METRIC_REGISTRY` gauges (including CPU, memory, swap, load, filesystems, pressure, Disk I/O, and Network I/O) over OTLP HTTP/protobuf. Supply auth headers via a service environment variable such as `TINYTOP_OTEL_HEADERS="authorization=Bearer <token>"` (never stored in SQLite or config exports).
+
+### Headless Mode & Scheduled File / Remote Auto-Export
+Run `tinytop mode headless` (or `tinytop serve --headless`) to collect into SQLite with **zero TCP port bound**. Configure scheduled or one-shot exports directly in SQLite via `tinytop config set`:
+
+```sh
+# Switch an existing install to true headless mode (preserves SQLite history)
+tinytop mode headless
+
+# Configure gzipped JSONL auto-export to S3 / Cloudflare R2 / MinIO (credentials stay in env vars)
+tinytop config set export.destination s3
+tinytop config set export.s3Endpoint https://s3.us-east-1.amazonaws.com
+tinytop config set export.s3Region us-east-1
+tinytop config set export.s3Bucket my-telemetry-bucket
+tinytop config set export.format jsonl
+tinytop config set export.compression gzip
+tinytop config set export.intervalSec 300
+tinytop config set export.enabled true
+
+# Test an immediate upload or export locally to TOML/CSV/JSONL
+tinytop export --push --json
+tinytop export --format toml --compress gzip --window 1h --out ./telemetry.toml.gz
+```
+
+Supported destinations: `local` (atomic partitioned directory), `s3` (AWS SigV4 via `TINYTOP_S3_ACCESS_KEY_ID` + `TINYTOP_S3_SECRET_ACCESS_KEY`), `azure` (Azure Blob `BlockBlob` PUT via `TINYTOP_AZURE_BLOB_SAS`), and `scp` (native host `scp` in batch mode with host SSH keys / `ssh-agent`).
 
 </details>
 

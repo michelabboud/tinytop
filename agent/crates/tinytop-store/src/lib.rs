@@ -1,6 +1,7 @@
 pub mod alert_settings;
 pub mod archive;
 pub mod disk;
+pub mod export_settings;
 pub mod filesystem_settings;
 pub mod interface_settings;
 pub mod ladder;
@@ -45,6 +46,7 @@ pub use crate::disk::{
     DiskCheckReport, DiskTransition, FreeBytesProvider, SysinfoFreeBytes, apply_disk_measurement,
     check_disk,
 };
+pub use crate::export_settings::{ExportSettings, RUNTIME_MODES};
 pub use crate::filesystem_settings::{
     DEFAULT_FS_SAMPLE_CHANGE_THRESHOLD_BYTES, DEFAULT_FS_SAMPLE_HEARTBEAT_MINUTES,
     FilesystemSettings, MAX_FS_SAMPLE_CHANGE_THRESHOLD_BYTES, MAX_FS_SAMPLE_HEARTBEAT_MINUTES,
@@ -140,6 +142,8 @@ struct OptionalHistoryTables {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSettings {
+    #[serde(default = "default_runtime_mode")]
+    pub mode: String,
     pub default_theme: String,
     #[serde(default = "default_layout_mode")]
     pub default_layout: String,
@@ -160,6 +164,8 @@ pub struct DashboardSettings {
     pub alerts: AlertSettings,
     #[serde(default = "InterfaceSettings::default_for_serde")]
     pub interfaces: InterfaceSettings,
+    #[serde(default = "ExportSettings::default_for_serde")]
+    pub export: ExportSettings,
     #[serde(default = "default_target_database_bytes")]
     pub target_database_bytes: i64,
     pub top_process_count: i64,
@@ -209,6 +215,7 @@ pub struct DashboardSections {
 impl Default for DashboardSettings {
     fn default() -> Self {
         Self {
+            mode: default_runtime_mode(),
             default_theme: "midnight".to_string(),
             default_layout: default_layout_mode(),
             default_graph_mode: "line".to_string(),
@@ -222,6 +229,7 @@ impl Default for DashboardSettings {
             filesystems: FilesystemSettings::default(),
             alerts: AlertSettings::default(),
             interfaces: InterfaceSettings::default(),
+            export: ExportSettings::default(),
             target_database_bytes: default_target_database_bytes(),
             top_process_count: DEFAULT_TOP_PROCESS_COUNT,
             redaction_default: false,
@@ -268,7 +276,17 @@ impl DashboardSettings {
         document: JsonValue,
         persisted: Option<&DashboardSettings>,
     ) -> Result<Self, StoreError> {
+        let has_mode = document.get("mode").is_some();
         let has_default_layout = document.get("defaultLayout").is_some();
+        let has_export = match document.get("export") {
+            None => false,
+            Some(value) if value.is_object() => true,
+            Some(_) => {
+                return Err(StoreError::Validation(
+                    "export must be an object".to_string(),
+                ));
+            }
+        };
         let (has_section_status, has_section_gpu, has_section_thermals) = match document
             .get("enabledSections")
             .and_then(JsonValue::as_object)
@@ -371,7 +389,15 @@ impl DashboardSettings {
                     persisted.filesystems.sample_heartbeat_minutes;
             }
         }
+        if !has_export {
+            settings.export = persisted
+                .map(|value| value.export.clone())
+                .unwrap_or_default();
+        }
         if let Some(persisted) = persisted {
+            if !has_mode {
+                settings.mode = persisted.mode.clone();
+            }
             if !has_default_layout {
                 settings.default_layout = persisted.default_layout.clone();
             }
@@ -393,8 +419,29 @@ impl DashboardSettings {
         self.rollup_retention_days = self.retention_ladder.l2.keep_days;
     }
 
+    pub fn apply_mode(&mut self, mode: &str) -> Result<(), StoreError> {
+        let normalized = mode.trim().to_ascii_lowercase();
+        validate_one_of("mode", &normalized, RUNTIME_MODES)?;
+        self.mode = normalized.clone();
+        match normalized.as_str() {
+            "full" | "api-only" => {
+                self.interfaces.external_api_enabled = true;
+                self.interfaces.mcp_enabled = true;
+            }
+            "dashboard-only" | "headless" => {
+                self.interfaces.external_api_enabled = false;
+                self.interfaces.mcp_enabled = false;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub fn changed_keys(previous: &Self, next: &Self) -> Vec<&'static str> {
         let mut changed = Vec::new();
+        if previous.mode != next.mode {
+            changed.push("mode");
+        }
         if previous.default_theme != next.default_theme {
             changed.push("defaultTheme");
         }
@@ -428,6 +475,9 @@ impl DashboardSettings {
         if previous.interfaces != next.interfaces {
             changed.push("interfaces");
         }
+        if previous.export != next.export {
+            changed.push("export");
+        }
         if previous.target_database_bytes != next.target_database_bytes {
             changed.push("targetDatabaseBytes");
         }
@@ -447,6 +497,7 @@ impl DashboardSettings {
     }
 
     pub fn validate(&self) -> Result<(), StoreError> {
+        validate_one_of("mode", &self.mode, RUNTIME_MODES)?;
         validate_one_of(
             "defaultTheme",
             &self.default_theme,
@@ -552,6 +603,7 @@ impl DashboardSettings {
         self.thermal.validate()?;
         self.filesystems.validate()?;
         self.alerts.validate()?;
+        self.export.validate()?;
         Ok(())
     }
 }
@@ -5588,6 +5640,10 @@ fn default_pressure_warn() -> i64 {
 
 fn default_pressure_critical() -> i64 {
     25
+}
+
+fn default_runtime_mode() -> String {
+    "full".to_string()
 }
 
 fn default_layout_mode() -> String {

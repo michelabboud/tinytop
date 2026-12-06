@@ -338,12 +338,16 @@ const SECTIONS: &[Section] = &[
         title: "DAEMON & DASHBOARD",
         rows: &[
             Row {
-                usage: "tinytop serve [--host HOST] [--port PORT] [--auto-port] [--sqlite PATH] [--poll-ms MS] [--public-dir DIR] [--no-dashboard] [--no-mcp] [--no-api] [--allow-remote]",
-                description: "Run the telemetry daemon, embedded web dashboard, REST API, and Streamable HTTP /mcp endpoint (alias: start).",
+                usage: "tinytop serve [--host HOST] [--port PORT] [--auto-port] [--headless] [--sqlite PATH] [--poll-ms MS] [--public-dir DIR] [--no-dashboard] [--no-mcp] [--no-api] [--allow-remote]",
+                description: "Run the telemetry daemon, embedded web dashboard, REST API, and Streamable HTTP /mcp endpoint (alias: start; --headless binds zero TCP ports).",
+            },
+            Row {
+                usage: "tinytop mode [full|dashboard-only|api-only|headless] [--no-restart] [--sqlite PATH] [--json]",
+                description: "Show or switch the persisted TinyTop runtime mode in SQLite and restart the installed background service.",
             },
             Row {
                 usage: "tinytop serve-writer [--host HOST] [--port PORT] [--sqlite PATH] [--poll-ms MS]",
-                description: "Run the headless history-writer API without serving dashboard HTML (default port 4276).",
+                description: "Run the history-writer API without serving dashboard HTML (default port 4276).",
             },
         ],
     },
@@ -357,6 +361,10 @@ const SECTIONS: &[Section] = &[
             Row {
                 usage: "tinytop collect [--json] [--sqlite PATH]",
                 description: "Capture a single live host snapshot (CPU, memory, disk/net I/O, GPU, top processes) as JSON.",
+            },
+            Row {
+                usage: "tinytop export [--format jsonl|json|toml|csv] [--compress none|gzip] [--window 1h] [--latest] [--out FILE|-] [--push] [--sqlite PATH] [--json]",
+                description: "Export history or latest telemetry to stdout, a file, or a configured Local/S3/Azure/SCP destination.",
             },
             Row {
                 usage: "tinytop port check [--host HOST] [--port PORT] [--pick-free] [--print-port] [--json]",
@@ -393,7 +401,7 @@ const SECTIONS: &[Section] = &[
         title: "BACKGROUND SERVICE",
         rows: &[
             Row {
-                usage: "tinytop service install [--now] [--no-start] [--host HOST] [--port PORT] [--sqlite PATH]",
+                usage: "tinytop service install [--now] [--no-start] [--headless] [--host HOST] [--port PORT] [--sqlite PATH]",
                 description: "Install a user-level background service (Linux systemd --user, macOS launchd, Windows per-user Scheduled Task).",
             },
             Row {
@@ -426,8 +434,20 @@ const SECTIONS: &[Section] = &[
                 description: "Inspect cold monthly SQLite archives or trigger an immediate archive export.",
             },
             Row {
-                usage: "tinytop config export [--out FILE] [--sqlite PATH]",
-                description: "Export normalized TinyTop settings as JSON (stdout or non-clobbering file).",
+                usage: "tinytop config show [--format json|toml] [--sqlite PATH]",
+                description: "Print all persisted SQLite settings in JSON or TOML.",
+            },
+            Row {
+                usage: "tinytop config get <key.path> [--sqlite PATH] [--json]",
+                description: "Read a single persisted setting from SQLite by dot path (e.g. mode, defaultTheme, export.enabled).",
+            },
+            Row {
+                usage: "tinytop config set <key.path> <value> [--sqlite PATH] [--json]",
+                description: "Validate and update a single persisted setting directly in SQLite.",
+            },
+            Row {
+                usage: "tinytop config export [--out FILE] [--format json|toml] [--sqlite PATH]",
+                description: "Export normalized TinyTop settings as JSON or TOML (stdout or non-clobbering file).",
             },
             Row {
                 usage: "tinytop config import <FILE> [--dry-run] [--sqlite PATH]",
@@ -623,8 +643,8 @@ pub(crate) fn render_json() -> Value {
 
 pub(crate) fn subcommand_section(command: &str) -> Option<&'static Section> {
     match command {
-        "serve" | "start" | "serve-writer" => Some(&SECTIONS[1]),
-        "status" | "doctor" | "collect" | "port" => Some(&SECTIONS[2]),
+        "serve" | "start" | "serve-writer" | "mode" => Some(&SECTIONS[1]),
+        "status" | "doctor" | "collect" | "export" | "port" => Some(&SECTIONS[2]),
         "mcp" | "skill" | "integration" => Some(&SECTIONS[3]),
         "service" | "systemd" | "launchd" | "task" => Some(&SECTIONS[4]),
         "db" | "config" => Some(&SECTIONS[5]),

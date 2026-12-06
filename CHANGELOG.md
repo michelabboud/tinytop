@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.32.0 - 2026-12-06
+
+Added **True Headless Mode**, **instant runtime mode switching (`tinytop mode`)**, **CLI-managed SQLite configuration (`tinytop config show|get|set|export`)**, and **scheduled + one-shot telemetry auto-export** to Local, S3-compatible object storage, Azure Blob Storage, and SCP with JSON/JSONL/TOML/CSV + optional gzip compression — all with **zero new external crate dependencies**.
+
+- **True Headless Mode (`--headless`, `TINYTOP_HEADLESS=1`, `tinytop service install --headless`, or persisted `settings.mode = "headless"`).** Runs native telemetry collection, tiered SQLite history, maintenance, webhook alerts, OTLP export, and scheduled auto-export while binding **zero TCP ports**.
+- **Runtime Mode Switching (`tinytop mode [full|dashboard-only|api-only|headless] [--no-restart] [--json]`).** Switch any existing TinyTop installation cleanly between `full`, `dashboard-only`, `api-only`, and `headless` modes without losing `history.sqlite`. Persists `mode` + synchronized `interfaces` in SQLite, records a `SettingsChange` history marker, and automatically restarts the installed background service (`systemd --user`, `launchd`, or Windows Scheduled Task) unless `--no-restart` is passed.
+- **CLI Config Managing SQLite (Single Source of Truth).** Extended `tinytop config` with `show [--format json|toml]`, `get <key.path> [--json]`, `set <key.path> <value> [--json]`, and `export [--format json|toml] [--out FILE]` — validating every write against `DashboardSettings::validate()` and storing everything directly in SQLite (`history.sqlite`) with zero competing config files.
+- **One-Shot & Scheduled File/Remote Auto-Export (`tinytop export`, `exporter.rs`, `export_settings.rs`).**
+  - **Formats & Compression:** `jsonl`, `json`, `toml` (deterministic encoder), and `csv` with `none` or `gzip` compression (reusing existing `flate2`).
+  - **Destinations (secret-free SQLite config — credentials live strictly in env vars or `ssh-agent`):**
+    - `local`: atomic temp-file + rename into `{localDir}/{prefix}/{hostname}/{YYYY-MM-DD}/tinytop-{HHMMSS}.{ext}[.gz]`
+    - `s3`: S3-compatible `PUT` (AWS S3, Cloudflare R2, MinIO, Backblaze B2) signed with pure RFC-2104 HMAC-SHA256 AWS SigV4 over existing `reqwest` + `sha2` (`TINYTOP_S3_ACCESS_KEY_ID` + `TINYTOP_S3_SECRET_ACCESS_KEY`)
+    - `azure`: Azure Blob `PUT` with `x-ms-blob-type: BlockBlob` + SAS token from `TINYTOP_AZURE_BLOB_SAS`
+    - `scp`: native host `scp` executed via argument array (`-B -q -o BatchMode=yes -P <port> [--]`, never shell interpolation) using host SSH keys / `ssh-agent`
+  - **Live-reloaded background loop:** `writer::serve` runs a non-blocking incremental auto-export loop (in both HTTP and headless modes) that picks up `tinytop config set export.*` changes live without restarting.
+- **Enhanced `tinytop status`, help & tests.** `tinytop status` now reports active `mode` (recognizing `headless` cleanly when no TCP port is bound) and auto-export status. Added unit & integration coverage across `export_settings.rs`, `exporter.rs` (including RFC 4231 HMAC + loopback S3/Azure HTTP PUT server), `cli_config.rs`, and `serve_contract.rs` (verifying zero TCP ports bound in persisted headless mode).
+
 ## 0.31.2 - 2026-12-06
 
 Ultrawide & 1440p **Cockpit Mode** KPI density upgrade eliminating horizontal/vertical wasted space inside KPI tiles and keeping History Y-axis labels crisp at any aspect ratio.

@@ -52,6 +52,8 @@ const DEFAULT_HISTORY_LIMIT: i64 = 120;
 const OTEL_TICK_SECS: u64 = 5;
 const OTEL_SETTINGS_ERROR_RETRY_SECS: u64 = 60;
 const OTEL_EXPORT_TIMEOUT_SECS: u64 = 10;
+const AUTO_EXPORT_TICK_SECS: u64 = 10;
+const AUTO_EXPORT_TIMEOUT_SECS: u64 = 35;
 const MAINTENANCE_INTERVAL_SECS: u64 = 30;
 const SLOW_MAINTENANCE_LOG_MS: u64 = 100;
 const MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
@@ -109,6 +111,7 @@ pub struct ServeOptions {
     pub auto_port: bool,
     pub disable_mcp: bool,
     pub disable_api: bool,
+    pub headless: bool,
 }
 
 pub(crate) const UI_TOKEN_HEADER: &str = "x-tinytop-ui";
@@ -631,20 +634,46 @@ struct ErrorResponse {
 }
 
 pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
-    // Bind the TCP listener before opening SQLite or spawning background tasks
-    // so port conflicts fail immediately (or resolve cleanly with --auto-port)
-    // and `/api/version` reports the exact bound port.
-    let (listener, local_address) = bind_listener_with_fallback(
-        &options.host,
-        options.port,
-        options.allow_remote,
-        options.auto_port,
-    )
-    .await?;
-    options.port = local_address.port();
-
     let store = SqliteHistoryStore::connect(&options.sqlite_url).await?;
-    let settings = store.get_settings().await?;
+    let settings = match store.get_settings().await {
+        Ok(settings) => settings,
+        Err(error) => {
+            let _ = store.close().await;
+            return Err(error.into());
+        }
+    };
+
+    let effective_headless = options.headless || settings.mode == "headless";
+    if !effective_headless && settings.mode == "api-only" {
+        options.dashboard_assets = DashboardAssets::Disabled;
+    }
+
+    // Bind the TCP listener before spawning background tasks (unless running
+    // in true headless mode, which opens zero TCP ports) so port conflicts fail
+    // immediately and `/api/version` reports the exact bound port.
+    let bound_listener = if effective_headless {
+        options.port = 0;
+        None
+    } else {
+        match bind_listener_with_fallback(
+            &options.host,
+            options.port,
+            options.allow_remote,
+            options.auto_port,
+        )
+        .await
+        {
+            Ok((listener, local_address)) => {
+                options.port = local_address.port();
+                Some((listener, local_address))
+            }
+            Err(error) => {
+                let _ = store.close().await;
+                return Err(error);
+            }
+        }
+    };
+
     let (latest_snapshot, _) = watch::channel(None);
     let state = AppState {
         collector: Arc::new(Mutex::new(NativeCollector::default())),
@@ -674,10 +703,19 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         .record_event(
             now_ms()?,
             HistoryMarkerType::DaemonStart,
-            "Daemon started",
+            if effective_headless {
+                "Daemon started (headless)"
+            } else {
+                "Daemon started"
+            },
             json!({
                 "runtime": "rust",
-                "component": "collector-dashboard-daemon",
+                "component": if effective_headless {
+                    "collector-headless-daemon"
+                } else {
+                    "collector-dashboard-daemon"
+                },
+                "mode": if effective_headless { "headless" } else { settings.mode.as_str() },
                 "version": product_version(),
             }),
         )
@@ -696,29 +734,46 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         spawn_otel_export_loop_with_shutdown(
             state.clone(),
             Duration::from_secs(OTEL_TICK_SECS),
-            shutdown_rx,
+            shutdown_rx.clone(),
         ),
+        spawn_auto_export_loop_with_shutdown(state.clone(), shutdown_rx),
     ];
 
     let store_for_shutdown = state.store.clone();
-    let mcp_on = state.is_mcp_enabled();
-    let api_on = state.is_external_api_enabled();
-    let app = router(state);
+    let serve_result = if let Some((listener, local_address)) = bound_listener {
+        let mcp_on = state.is_mcp_enabled();
+        let api_on = state.is_external_api_enabled();
+        let app = router(state);
 
-    println!("TinyTop Rust daemon listening on http://{local_address}");
-    if mcp_on {
-        println!("MCP Streamable HTTP endpoint: http://{local_address}/mcp");
+        println!("TinyTop Rust daemon listening on http://{local_address}");
+        if mcp_on {
+            println!("MCP Streamable HTTP endpoint: http://{local_address}/mcp");
+        } else {
+            println!("MCP Streamable HTTP endpoint: disabled");
+        }
+        if !api_on {
+            println!("External JSON API: disabled (dashboard-only mode)");
+        }
+        println!("History database: {}", options.sqlite_url);
+
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await
     } else {
-        println!("MCP Streamable HTTP endpoint: disabled");
-    }
-    if !api_on {
-        println!("External JSON API: disabled (dashboard-only mode)");
-    }
-    println!("History database: {}", options.sqlite_url);
-
-    let serve_result = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
+        println!("TinyTop Rust daemon running in headless mode (no TCP listener bound)");
+        println!("History database: {}", options.sqlite_url);
+        if settings.export.enabled {
+            println!(
+                "Auto-export: enabled (destination={}, format={}, compression={}, interval={}s)",
+                settings.export.destination,
+                settings.export.format,
+                settings.export.compression,
+                settings.export.interval_sec
+            );
+        }
+        shutdown_signal().await;
+        Ok(())
+    };
 
     let _ = shutdown_tx.send(true);
     drain_background_tasks(
@@ -1689,6 +1744,7 @@ async fn maintain_history_with_budget(
 
 async fn run_scheduled_maintenance(state: &AppState, budget: Duration) -> Result<(), ServeError> {
     let settings = state.store.get_settings().await?;
+    state.interfaces.sync_from_settings(&settings);
     maintain_history_with_budget(state, &settings, budget).await
 }
 
@@ -1905,6 +1961,134 @@ fn spawn_cold_export_loop_with_shutdown(
                 }
                 Ok(_) => {}
                 Err(error) => eprintln!("cold export completed with an error: {error}"),
+            }
+        }
+    })
+}
+
+fn spawn_auto_export_loop_with_shutdown(
+    state: AppState,
+    mut shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let tick = Duration::from_secs(AUTO_EXPORT_TICK_SECS);
+        let mut last_attempt_ms: Option<i64> = None;
+        let mut last_exported_sample_ms: Option<i64> = None;
+
+        loop {
+            if *shutdown.borrow() {
+                break;
+            }
+            let iteration_started = Instant::now();
+            match state.store.get_settings().await {
+                Ok(settings) if settings.export.enabled => {
+                    if let Ok(now) = now_ms() {
+                        let interval_sec = settings.export.interval_sec.clamp(
+                            tinytop_store::export_settings::EXPORT_INTERVAL_SEC_RANGE.0,
+                            tinytop_store::export_settings::EXPORT_INTERVAL_SEC_RANGE.1,
+                        );
+                        let interval_ms = interval_sec.saturating_mul(1_000);
+                        let due = last_attempt_ms
+                            .is_none_or(|last| now.saturating_sub(last) >= interval_ms);
+
+                        if due {
+                            last_attempt_ms = Some(now);
+                            let window_sec = settings.export.window_sec.clamp(
+                                tinytop_store::export_settings::EXPORT_WINDOW_SEC_RANGE.0,
+                                tinytop_store::export_settings::EXPORT_WINDOW_SEC_RANGE.1,
+                            );
+                            let window_ms = window_sec.saturating_mul(1_000);
+                            let since_ms = match last_exported_sample_ms {
+                                Some(prev) if now.saturating_sub(prev) <= window_ms => {
+                                    prev.saturating_add(1)
+                                }
+                                _ => now.saturating_sub(window_ms),
+                            };
+                            match state
+                                .store
+                                .read_history(HistoryQuery {
+                                    since_ms: Some(since_ms),
+                                    until_ms: Some(now),
+                                    limit: Some(10_000),
+                                })
+                                .await
+                            {
+                                Ok(samples) if !samples.is_empty() => {
+                                    let hostname = samples
+                                        .last()
+                                        .map(|s| s.snapshot.identity.hostname.clone())
+                                        .unwrap_or_else(|| "host".to_string());
+                                    let newest_ms = samples.last().map(|s| s.captured_at_ms);
+                                    match crate::exporter::encode_samples(
+                                        &samples,
+                                        &settings.export.format,
+                                        &settings.export.compression,
+                                        now,
+                                    ) {
+                                        Ok(payload) => {
+                                            match tokio::time::timeout(
+                                                Duration::from_secs(AUTO_EXPORT_TIMEOUT_SECS),
+                                                crate::exporter::push_export(
+                                                    &settings.export,
+                                                    &payload,
+                                                    &hostname,
+                                                    now,
+                                                ),
+                                            )
+                                            .await
+                                            {
+                                                Ok(Ok(receipt)) => {
+                                                    last_exported_sample_ms = newest_ms;
+                                                    eprintln!(
+                                                        "auto-export info: destination={} location={} samples={} bytes={}",
+                                                        receipt.destination,
+                                                        receipt.location,
+                                                        receipt.sample_count,
+                                                        receipt.bytes_written
+                                                    );
+                                                }
+                                                Ok(Err(error)) => {
+                                                    eprintln!(
+                                                        "auto-export failed ({}): {error}",
+                                                        settings.export.destination
+                                                    );
+                                                }
+                                                Err(_) => {
+                                                    eprintln!(
+                                                        "auto-export timed out after {AUTO_EXPORT_TIMEOUT_SECS}s ({})",
+                                                        settings.export.destination
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        Err(error) => {
+                                            eprintln!("auto-export encode failed: {error}");
+                                        }
+                                    }
+                                }
+                                Ok(_) => {}
+                                Err(error) => {
+                                    eprintln!("auto-export read history failed: {error}");
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(_) => {
+                    last_attempt_ms = None;
+                }
+                Err(error) => {
+                    eprintln!("auto-export skipped: cannot read settings: {error}");
+                }
+            }
+
+            if wait_or_shutdown(
+                tokio::time::sleep(next_tick_delay(tick, iteration_started.elapsed())),
+                &mut shutdown,
+            )
+            .await
+            {
+                break;
             }
         }
     })

@@ -7,18 +7,22 @@ use std::{
 use serde::Serialize;
 use tinytop_collectors::{Collector, NativeCollector};
 use tinytop_store::{
-    HistoryArchiveCoverage, HistoryColdArchiveCoverage, HistoryDiskCoverage,
-    HistoryQueryableArchiveCoverage, HistoryTierCoverage, SqliteHistoryStore, StoreStats,
+    DashboardSettings, HistoryArchiveCoverage, HistoryColdArchiveCoverage, HistoryDiskCoverage,
+    HistoryQuery, HistoryQueryableArchiveCoverage, HistorySample, HistoryTierCoverage,
+    SqliteHistoryStore, StoreStats,
     archive::{
         ArchiveManifestRow, ArchiveSchemaState, MAX_COLD_MONTHS_PER_PASS, archive_months_present,
         archive_paths, archive_schema_state, export_cold_months, exportable_months,
         months_ready_to_export, read_archive_manifest,
     },
-    database_path_from_url, inspect_database_path, pre_image_path,
+    database_path_from_url,
+    export_settings::{EXPORT_COMPRESSIONS, EXPORT_FORMATS, RUNTIME_MODES},
+    inspect_database_path, pre_image_path,
     settings_transfer::{apply_import, export_document, import_marker, plan_import},
 };
 
 mod alerts;
+mod exporter;
 mod help;
 mod llm_guide;
 mod mcp;
@@ -101,6 +105,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "collect" => collect(rest).await,
         "db" => db(rest).await,
         "config" => config(rest).await,
+        "mode" => run_mode_cmd(rest).await,
+        "export" => run_export_cmd(rest).await,
         "mcp" => run_mcp(rest).await,
         "skill" | "integration" => skill::run_skill_cmd(rest),
         "--skill" => {
@@ -540,20 +546,40 @@ async fn db(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 
 async fn config(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let Some(subcommand) = args.first().map(String::as_str) else {
-        return Err("config requires a subcommand: export or import".into());
+        return Err("config requires a subcommand: show, get, set, export, or import".into());
     };
 
     let mut sqlite_url: Option<String> = None;
     let mut output_path: Option<PathBuf> = None;
+    let mut format = "json".to_string();
     let mut dry_run = false;
-    let (input_path, mut index) = match subcommand {
-        "export" => (None, 1),
+    let mut json_output = false;
+    let (input_path, key_path, raw_value, mut index) = match subcommand {
+        "show" => (None, None, None, 1),
+        "get" => {
+            let key = args
+                .get(1)
+                .filter(|value| !value.starts_with('-'))
+                .ok_or("config get requires <key.path> as its first argument")?;
+            (None, Some(key.clone()), None, 2)
+        }
+        "set" => {
+            let key = args
+                .get(1)
+                .filter(|value| !value.starts_with('-'))
+                .ok_or("config set requires <key.path> <value>")?;
+            let value = args
+                .get(2)
+                .ok_or("config set requires <key.path> <value>")?;
+            (None, Some(key.clone()), Some(value.clone()), 3)
+        }
+        "export" => (None, None, None, 1),
         "import" => {
             let path = args
                 .get(1)
                 .filter(|value| !value.starts_with('-'))
                 .ok_or("config import requires FILE as its first argument")?;
-            (Some(PathBuf::from(path)), 2)
+            (Some(PathBuf::from(path)), None, None, 2)
         }
         unknown => return Err(format!("unknown config command: {unknown}").into()),
     };
@@ -569,6 +595,19 @@ async fn config(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             "--out" if subcommand == "export" => {
                 output_path = Some(PathBuf::from(require_value(args, index, "--out")?));
                 index += 2;
+            }
+            "--format" if matches!(subcommand, "show" | "export") => {
+                let raw = require_value(args, index, "--format")?;
+                let normalized = raw.trim().to_ascii_lowercase();
+                if !matches!(normalized.as_str(), "json" | "toml") {
+                    return Err(format!("--format must be 'json' or 'toml' (got {raw:?})").into());
+                }
+                format = normalized;
+                index += 2;
+            }
+            "--json" if matches!(subcommand, "show" | "get" | "set") => {
+                json_output = true;
+                index += 1;
             }
             "--dry-run" if subcommand == "import" => {
                 dry_run = true;
@@ -596,12 +635,115 @@ async fn config(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
 
         match subcommand {
+            "show" => {
+                let settings = store.get_settings().await?;
+                let doc = serde_json::to_value(&settings)?;
+                let contents = if format == "toml" && !json_output {
+                    exporter::json_to_toml(&doc)?
+                } else {
+                    let mut text = serde_json::to_string_pretty(&doc)?;
+                    text.push('\n');
+                    text
+                };
+                Ok(ConfigCommandOutput::Success(contents))
+            }
+            "get" => {
+                let key = key_path
+                    .as_deref()
+                    .ok_or("config get requires <key.path>")?;
+                let settings = store.get_settings().await?;
+                let doc = serde_json::to_value(&settings)?;
+                let value = json_get_dot_path(&doc, key).ok_or_else(|| {
+                    format!("unknown settings key {key:?} (run `tinytop config show` to list keys)")
+                })?;
+                if json_output {
+                    Ok(ConfigCommandOutput::Success(serde_json::to_string_pretty(
+                        &serde_json::json!({
+                            "key": key,
+                            "value": value,
+                        }),
+                    )?))
+                } else {
+                    let rendered = match value {
+                        serde_json::Value::String(s) => s.clone(),
+                        other => serde_json::to_string_pretty(other)?,
+                    };
+                    Ok(ConfigCommandOutput::Success(rendered))
+                }
+            }
+            "set" => {
+                let key = key_path
+                    .as_deref()
+                    .ok_or("config set requires <key.path> <value>")?;
+                let raw = raw_value
+                    .as_deref()
+                    .ok_or("config set requires <key.path> <value>")?;
+                let previous = store.get_settings().await?;
+                let updated = if key == "mode" {
+                    let mut candidate = previous.clone();
+                    candidate.apply_mode(raw)?;
+                    candidate
+                } else {
+                    let mut doc = serde_json::to_value(&previous)?;
+                    json_set_dot_path(&mut doc, key, raw)?;
+                    let candidate: DashboardSettings = serde_json::from_value(doc).map_err(|e| {
+                        format!("invalid settings value for {key:?}: {e}")
+                    })?;
+                    candidate
+                };
+                updated.validate()?;
+                let saved = store.put_settings(&updated).await?;
+                let changed_keys = DashboardSettings::changed_keys(&previous, &saved);
+                if !changed_keys.is_empty() {
+                    let label = format!("CLI updated {}", changed_keys.join(", "));
+                    store
+                        .record_event(
+                            now_ms()?,
+                            tinytop_store::HistoryMarkerType::SettingsChange,
+                            &label,
+                            serde_json::json!({
+                                "source": "cli-config-set",
+                                "changedKeys": changed_keys,
+                            }),
+                        )
+                        .await?;
+                }
+                let saved_doc = serde_json::to_value(&saved)?;
+                let new_val = json_get_dot_path(&saved_doc, key)
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                if json_output {
+                    Ok(ConfigCommandOutput::Success(serde_json::to_string_pretty(
+                        &serde_json::json!({
+                            "status": "ok",
+                            "action": "set",
+                            "key": key,
+                            "value": new_val,
+                            "changedKeys": changed_keys,
+                        }),
+                    )?))
+                } else {
+                    Ok(ConfigCommandOutput::Success(format!(
+                        "{key} = {}",
+                        match &new_val {
+                            serde_json::Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        }
+                    )))
+                }
+            }
             "export" => {
                 let settings = store.get_settings().await?;
                 let document =
                     export_document(&settings, now_ms()?, env!("CARGO_PKG_VERSION"));
-                let mut contents = serde_json::to_string_pretty(&document)?;
-                contents.push('\n');
+                let contents = if format == "toml" {
+                    let doc_value = serde_json::to_value(&document)?;
+                    exporter::json_to_toml(&doc_value)?
+                } else {
+                    let mut text = serde_json::to_string_pretty(&document)?;
+                    text.push('\n');
+                    text
+                };
 
                 if let Some(path) = output_path {
                     refuse_existing_export_path(&path)?;
@@ -618,6 +760,7 @@ async fn config(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         &serde_json::json!({
                             "status": "ok",
                             "action": "export",
+                            "format": format,
                             "path": absolute_path.display().to_string(),
                             "bytes": contents.len(),
                         }),
@@ -712,6 +855,561 @@ fn print_config_output(output: &str) {
     if !output.ends_with('\n') {
         println!();
     }
+}
+
+fn json_get_dot_path<'a>(root: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    let mut current = root;
+    for segment in path.split('.') {
+        if segment.is_empty() {
+            return None;
+        }
+        current = current.as_object()?.get(segment)?;
+    }
+    Some(current)
+}
+
+fn json_set_dot_path(
+    root: &mut serde_json::Value,
+    path: &str,
+    raw_value: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let segments: Vec<&str> = path.split('.').collect();
+    if segments.is_empty() || segments.iter().any(|s| s.is_empty()) {
+        return Err(format!("invalid settings key path {path:?}").into());
+    }
+    let mut current = root;
+    for (idx, segment) in segments.iter().enumerate() {
+        let is_last = idx + 1 == segments.len();
+        let Some(map) = current.as_object_mut() else {
+            return Err(format!(
+                "settings key {path:?} cannot traverse non-object segment {segment:?}"
+            )
+            .into());
+        };
+        let Some(slot) = map.get_mut(*segment) else {
+            return Err(format!(
+                "unknown settings key {path:?} (run `tinytop config show` to list valid keys)"
+            )
+            .into());
+        };
+        if is_last {
+            *slot = coerce_json_scalar(path, slot, raw_value)?;
+            return Ok(());
+        }
+        current = slot;
+    }
+    Err(format!("unknown settings key {path:?}").into())
+}
+
+fn coerce_json_scalar(
+    path: &str,
+    existing: &serde_json::Value,
+    raw: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    match existing {
+        serde_json::Value::Bool(_) => match raw.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" | "on" => Ok(serde_json::Value::Bool(true)),
+            "false" | "0" | "no" | "off" => Ok(serde_json::Value::Bool(false)),
+            _ => Err(format!(
+                "invalid boolean value {raw:?} for {path:?} (expected true or false)"
+            )
+            .into()),
+        },
+        serde_json::Value::Number(num) => {
+            if num.is_i64() || num.is_u64() {
+                let parsed = raw
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid integer value {raw:?} for {path:?}"))?;
+                Ok(serde_json::Value::from(parsed))
+            } else {
+                let parsed = raw
+                    .trim()
+                    .parse::<f64>()
+                    .map_err(|_| format!("invalid number value {raw:?} for {path:?}"))?;
+                if !parsed.is_finite() {
+                    return Err(format!("non-finite number {raw:?} for {path:?}").into());
+                }
+                Ok(serde_json::Value::from(parsed))
+            }
+        }
+        serde_json::Value::String(_) => Ok(serde_json::Value::String(raw.to_string())),
+        serde_json::Value::Array(_) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                Ok(serde_json::Value::Array(Vec::new()))
+            } else if trimmed.starts_with('[') {
+                let parsed: serde_json::Value = serde_json::from_str(trimmed)
+                    .map_err(|e| format!("invalid JSON array value for {path:?}: {e}"))?;
+                if !parsed.is_array() {
+                    return Err(format!("expected an array for {path:?}").into());
+                }
+                Ok(parsed)
+            } else {
+                let items = trimmed
+                    .split(',')
+                    .map(|part| part.trim())
+                    .filter(|part| !part.is_empty())
+                    .map(|part| serde_json::Value::String(part.to_string()))
+                    .collect();
+                Ok(serde_json::Value::Array(items))
+            }
+        }
+        serde_json::Value::Null => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+                Ok(serde_json::Value::Null)
+            } else if let Ok(v) = trimmed.parse::<i64>() {
+                Ok(serde_json::Value::from(v))
+            } else if let Ok(v) = trimmed.parse::<f64>()
+                && v.is_finite()
+            {
+                Ok(serde_json::Value::from(v))
+            } else if trimmed.eq_ignore_ascii_case("true") {
+                Ok(serde_json::Value::Bool(true))
+            } else if trimmed.eq_ignore_ascii_case("false") {
+                Ok(serde_json::Value::Bool(false))
+            } else {
+                Ok(serde_json::Value::String(raw.to_string()))
+            }
+        }
+        serde_json::Value::Object(_) => Err(format!(
+            "cannot assign scalar to object key {path:?}; set a child key such as {path}.<field>"
+        )
+        .into()),
+    }
+}
+
+fn mode_capabilities(mode: &str) -> (bool, bool, bool, bool) {
+    match mode {
+        "dashboard-only" => (true, false, false, false),
+        "api-only" => (false, true, true, false),
+        "headless" => (false, false, false, true),
+        _ => (true, true, true, false),
+    }
+}
+
+async fn run_mode_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut target_mode: Option<String> = None;
+    let mut sqlite_url: Option<String> = None;
+    let mut no_restart = false;
+    let mut json_output = false;
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--sqlite" => {
+                sqlite_url = Some(normalize_sqlite_url(&require_value(
+                    args, index, "--sqlite",
+                )?)?);
+                index += 2;
+            }
+            "--no-restart" => {
+                no_restart = true;
+                index += 1;
+            }
+            "--json" => {
+                json_output = true;
+                index += 1;
+            }
+            other if !other.starts_with('-') && target_mode.is_none() => {
+                target_mode = Some(other.trim().to_ascii_lowercase());
+                index += 1;
+            }
+            other => return Err(format!("unknown mode option or argument: {other}").into()),
+        }
+    }
+
+    let sqlite_url = match sqlite_url {
+        Some(url) => url,
+        None => default_sqlite_url()?,
+    };
+
+    if let Some(new_mode) = target_mode {
+        if !RUNTIME_MODES.contains(&new_mode.as_str()) {
+            return Err(format!(
+                "invalid mode {new_mode:?} (expected one of: {})",
+                RUNTIME_MODES.join(", ")
+            )
+            .into());
+        }
+        create_sqlite_parent(&sqlite_url)?;
+        let store = SqliteHistoryStore::connect(&sqlite_url).await?;
+        let operation: Result<
+            (String, DashboardSettings, Vec<&'static str>),
+            Box<dyn std::error::Error>,
+        > = async {
+            let previous = store.get_settings().await?;
+            let previous_mode = previous.mode.clone();
+            let mut updated = previous.clone();
+            updated.apply_mode(&new_mode)?;
+            updated.validate()?;
+            let saved = store.put_settings(&updated).await?;
+            let changed_keys = DashboardSettings::changed_keys(&previous, &saved);
+            if !changed_keys.is_empty() {
+                let label = format!("Mode changed: {previous_mode} -> {}", saved.mode);
+                store
+                    .record_event(
+                        now_ms()?,
+                        tinytop_store::HistoryMarkerType::SettingsChange,
+                        &label,
+                        serde_json::json!({
+                            "source": "cli-mode",
+                            "from": previous_mode,
+                            "to": saved.mode,
+                            "changedKeys": changed_keys,
+                        }),
+                    )
+                    .await?;
+            }
+            Ok((previous_mode, saved, changed_keys))
+        }
+        .await;
+        let close_result = store.close().await;
+        let (previous_mode, saved, changed_keys) = operation?;
+        close_result?;
+
+        let service_action = if no_restart {
+            Some("skipped (--no-restart)".to_string())
+        } else {
+            match service::restart_if_installed() {
+                Ok(Some(msg)) => Some(msg),
+                Ok(None) => None,
+                Err(err) => {
+                    eprintln!("warning: mode saved to SQLite, but service restart failed: {err}");
+                    Some(format!("restart failed: {err}"))
+                }
+            }
+        };
+
+        let (dashboard, external_api, mcp, headless) = mode_capabilities(&saved.mode);
+        if json_output {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "status": "ok",
+                    "previousMode": previous_mode,
+                    "mode": saved.mode,
+                    "dashboard": dashboard,
+                    "externalApi": external_api,
+                    "mcp": mcp,
+                    "headless": headless,
+                    "changedKeys": changed_keys,
+                    "service": service_action,
+                }))?
+            );
+        } else {
+            println!("Mode: {} -> {}", previous_mode, saved.mode);
+            println!(
+                "  dashboard={}, externalApi={}, mcp={}, headless={}",
+                dashboard, external_api, mcp, headless
+            );
+            if let Some(note) = service_action {
+                println!("  service: {note}");
+            } else {
+                println!(
+                    "  note: no background service detected; restart `tinytop serve` for listener changes to take effect."
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    // Read-only mode inspection
+    let (mode, db_exists) = if inspect_database_path(&sqlite_url)?.is_some() {
+        let store = SqliteHistoryStore::connect_for_inspection(&sqlite_url).await?;
+        let settings = store.get_settings().await;
+        let close_result = store.close().await;
+        let settings = settings?;
+        close_result?;
+        (settings.mode, true)
+    } else {
+        ("full".to_string(), false)
+    };
+    let (dashboard, external_api, mcp, headless) = mode_capabilities(&mode);
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "mode": mode,
+                "dashboard": dashboard,
+                "externalApi": external_api,
+                "mcp": mcp,
+                "headless": headless,
+                "databaseExists": db_exists,
+                "availableModes": RUNTIME_MODES,
+            }))?
+        );
+    } else {
+        println!("Mode: {mode}");
+        println!(
+            "  dashboard={dashboard}, externalApi={external_api}, mcp={mcp}, headless={headless}"
+        );
+        if !db_exists {
+            println!("  note: history database not created yet (showing default mode).");
+        }
+        println!("  switch with: tinytop mode <full|dashboard-only|api-only|headless>");
+    }
+    Ok(())
+}
+
+fn parse_window_seconds(raw: &str) -> Result<i64, Box<dyn std::error::Error>> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return Err("--window requires a positive duration (e.g. 15m, 1h, 24h, 7d, 300s)".into());
+    }
+    let (num_part, multiplier) = if let Some(v) = trimmed.strip_suffix('s') {
+        (v, 1i64)
+    } else if let Some(v) = trimmed.strip_suffix('m') {
+        (v, 60i64)
+    } else if let Some(v) = trimmed.strip_suffix('h') {
+        (v, 3_600i64)
+    } else if let Some(v) = trimmed.strip_suffix('d') {
+        (v, 86_400i64)
+    } else {
+        (trimmed.as_str(), 1i64)
+    };
+    let value = num_part.parse::<i64>().map_err(|_| {
+        format!("invalid --window duration {raw:?} (expected e.g. 300s, 15m, 1h, 24h, 7d)")
+    })?;
+    if value <= 0 {
+        return Err(format!("--window must be positive (got {raw:?})").into());
+    }
+    value
+        .checked_mul(multiplier)
+        .ok_or_else(|| format!("--window duration overflow: {raw:?}").into())
+}
+
+async fn run_export_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut format_override: Option<String> = None;
+    let mut compress_override: Option<String> = None;
+    let mut window_sec: Option<i64> = None;
+    let mut latest_only = false;
+    let mut out_path: Option<String> = None;
+    let mut push_remote = false;
+    let mut sqlite_url: Option<String> = None;
+    let mut json_output = false;
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--format" => {
+                let raw = require_value(args, index, "--format")?;
+                let normalized = raw.trim().to_ascii_lowercase();
+                if !EXPORT_FORMATS.contains(&normalized.as_str()) {
+                    return Err(format!(
+                        "invalid --format {raw:?} (expected one of: {})",
+                        EXPORT_FORMATS.join(", ")
+                    )
+                    .into());
+                }
+                format_override = Some(normalized);
+                index += 2;
+            }
+            "--compress" => {
+                let raw = require_value(args, index, "--compress")?;
+                let normalized = raw.trim().to_ascii_lowercase();
+                if !EXPORT_COMPRESSIONS.contains(&normalized.as_str()) {
+                    return Err(format!(
+                        "invalid --compress {raw:?} (expected one of: {})",
+                        EXPORT_COMPRESSIONS.join(", ")
+                    )
+                    .into());
+                }
+                compress_override = Some(normalized);
+                index += 2;
+            }
+            "--window" => {
+                let raw = require_value(args, index, "--window")?;
+                window_sec = Some(parse_window_seconds(&raw)?);
+                index += 2;
+            }
+            "--latest" => {
+                latest_only = true;
+                index += 1;
+            }
+            "--out" => {
+                out_path = Some(require_value(args, index, "--out")?);
+                index += 2;
+            }
+            "--push" => {
+                push_remote = true;
+                index += 1;
+            }
+            "--sqlite" => {
+                sqlite_url = Some(normalize_sqlite_url(&require_value(
+                    args, index, "--sqlite",
+                )?)?);
+                index += 2;
+            }
+            "--json" => {
+                json_output = true;
+                index += 1;
+            }
+            other => return Err(format!("unknown export option: {other}").into()),
+        }
+    }
+
+    let sqlite_url = match sqlite_url {
+        Some(url) => url,
+        None => default_sqlite_url()?,
+    };
+    let now = now_ms()?;
+
+    let (settings, mut samples) = if inspect_database_path(&sqlite_url)?.is_some() {
+        let store = SqliteHistoryStore::connect_for_inspection(&sqlite_url).await?;
+        let operation: Result<(DashboardSettings, Vec<HistorySample>), Box<dyn std::error::Error>> =
+            async {
+                let settings = store.get_settings().await?;
+                let query = if latest_only {
+                    HistoryQuery {
+                        since_ms: None,
+                        until_ms: None,
+                        limit: Some(1),
+                    }
+                } else {
+                    let win = window_sec.unwrap_or(settings.export.window_sec.max(60));
+                    HistoryQuery {
+                        since_ms: Some(now.saturating_sub(win.saturating_mul(1_000))),
+                        until_ms: Some(now),
+                        limit: Some(10_000),
+                    }
+                };
+                let rows = store.read_history(query).await?;
+                Ok((settings, rows))
+            }
+            .await;
+        let close_result = store.close().await;
+        let result = operation?;
+        close_result?;
+        result
+    } else if latest_only && !push_remote {
+        (DashboardSettings::default(), Vec::new())
+    } else {
+        let database_path = database_path_from_url(&sqlite_url)?;
+        return Err(Refused {
+            reason: format!(
+                "database {} does not exist; pass --latest for a live one-shot snapshot or start the daemon first",
+                database_path.display()
+            ),
+            details: None,
+        }
+        .into());
+    };
+
+    if samples.is_empty() && latest_only {
+        let mut collector = NativeCollector::default();
+        let snapshot = collector.collect()?;
+        samples.push(HistorySample {
+            captured_at_ms: now,
+            snapshot,
+        });
+    }
+
+    let format = format_override.unwrap_or_else(|| {
+        if push_remote {
+            settings.export.format.clone()
+        } else {
+            "jsonl".to_string()
+        }
+    });
+    let compression = compress_override.unwrap_or_else(|| {
+        if let Some(ref path) = out_path
+            && path.ends_with(".gz")
+        {
+            "gzip".to_string()
+        } else if push_remote {
+            settings.export.compression.clone()
+        } else {
+            "none".to_string()
+        }
+    });
+
+    let payload = exporter::encode_samples(&samples, &format, &compression, now)?;
+
+    if push_remote {
+        let mut effective_export = settings.export.clone();
+        effective_export.enabled = true;
+        effective_export.format = format.clone();
+        effective_export.compression = compression.clone();
+        effective_export.validate()?;
+        let hostname = samples
+            .last()
+            .map(|s| s.snapshot.identity.hostname.clone())
+            .unwrap_or_else(|| "host".to_string());
+        let receipt = exporter::push_export(&effective_export, &payload, &hostname, now).await?;
+        if json_output {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "status": "ok",
+                    "action": "export-push",
+                    "destination": receipt.destination,
+                    "location": receipt.location,
+                    "format": format,
+                    "compression": compression,
+                    "samples": receipt.sample_count,
+                    "bytes": receipt.bytes_written,
+                }))?
+            );
+        } else {
+            println!(
+                "Exported {} sample(s) ({} bytes, {}/{}) -> [{}] {}",
+                receipt.sample_count,
+                receipt.bytes_written,
+                format,
+                compression,
+                receipt.destination,
+                receipt.location
+            );
+        }
+        return Ok(());
+    }
+
+    match out_path.as_deref() {
+        None | Some("-") => {
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(&payload.bytes)?;
+            stdout.flush()?;
+        }
+        Some(path_str) => {
+            let target = PathBuf::from(path_str);
+            if let Some(parent) = target.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            let tmp = suffixed_path(&target, ".tmp");
+            std::fs::write(&tmp, &payload.bytes)?;
+            std::fs::rename(&tmp, &target)?;
+            let display_path = target.canonicalize().unwrap_or(target);
+            if json_output {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "status": "ok",
+                        "action": "export",
+                        "path": display_path.display().to_string(),
+                        "format": format,
+                        "compression": compression,
+                        "samples": payload.sample_count,
+                        "bytes": payload.bytes.len(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "Exported {} sample(s) ({} bytes, {}/{}) -> {}",
+                    payload.sample_count,
+                    payload.bytes.len(),
+                    format,
+                    compression,
+                    display_path.display()
+                );
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn refuse_existing_export_path(path: &std::path::Path) -> Result<(), Refused> {
@@ -1233,6 +1931,7 @@ where
     let mut auto_port = env_flag_truthy(lookup("TINYTOP_AUTO_PORT").as_deref());
     let mut disable_mcp = env_flag_truthy(lookup("TINYTOP_DISABLE_MCP").as_deref());
     let mut disable_api = env_flag_truthy(lookup("TINYTOP_DISABLE_API").as_deref());
+    let mut headless = env_flag_truthy(lookup("TINYTOP_HEADLESS").as_deref());
 
     let mut index = 0;
     while index < args.len() {
@@ -1283,6 +1982,10 @@ where
                 auto_port = true;
                 index += 1;
             }
+            "--headless" => {
+                headless = true;
+                index += 1;
+            }
             other => return Err(format!("unknown serve option: {other}").into()),
         }
     }
@@ -1292,8 +1995,10 @@ where
     };
 
     // Validate host/loopback policy up front so invalid or unintended non-loopback
-    // binds fail immediately before opening the database.
-    writer::resolve_bind_addr(&host, port, allow_remote)?;
+    // binds fail immediately before opening the database (not needed in headless mode).
+    if !headless {
+        writer::resolve_bind_addr(&host, port, allow_remote)?;
+    }
 
     Ok(writer::ServeOptions {
         host,
@@ -1307,6 +2012,7 @@ where
         auto_port,
         disable_mcp,
         disable_api,
+        headless,
     })
 }
 
@@ -1686,6 +2392,7 @@ async fn run_service_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     let mut sqlite_url: Option<String> = None;
     let mut start_now = false;
     let mut no_ctl = false;
+    let mut headless = false;
 
     let mut index = if args.is_empty() { 0 } else { 1 };
     while index < args.len() {
@@ -1696,6 +2403,10 @@ async fn run_service_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             }
             "--no-start" | "--no-ctl" => {
                 no_ctl = true;
+                index += 1;
+            }
+            "--headless" => {
+                headless = true;
                 index += 1;
             }
             "--rust" => {
@@ -1736,6 +2447,7 @@ async fn run_service_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             sqlite_path,
             start_now,
             no_ctl,
+            headless,
         },
     )
 }

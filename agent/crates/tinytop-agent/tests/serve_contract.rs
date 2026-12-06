@@ -647,3 +647,117 @@ fn serve_handles_sigterm_gracefully_and_checkpoints_wal() {
 
     fs::remove_dir_all(&dir).ok();
 }
+
+#[cfg(unix)]
+#[test]
+fn serve_headless_and_persisted_headless_mode_bind_zero_tcp_ports() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("time")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "tinytop-headless-test-{}-{stamp}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("temp dir");
+    let db_path = dir.join("history.sqlite");
+    let db_url = format!("sqlite://{}", db_path.display());
+
+    // 1. Persist headless mode via `tinytop mode headless --no-restart`
+    let mode_out = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .args(["mode", "headless", "--no-restart", "--sqlite", &db_url])
+        .output()
+        .expect("tinytop mode headless should run");
+    assert!(
+        mode_out.status.success(),
+        "mode headless failed: {}",
+        String::from_utf8_lossy(&mode_out.stderr)
+    );
+
+    // 2. Start `tinytop serve` WITHOUT --headless flag; persisted mode must enforce headless!
+    let port = reserve_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .args([
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--sqlite",
+            &db_url,
+            "--poll-ms",
+            "100000",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("tinytop serve (persisted headless) should start");
+
+    // Wait until stdout announces headless mode (meaning SQLite initialized + initial sample collected)
+    let mut stdout_reader = child.stdout.take().expect("piped stdout");
+    let mut line_buf = String::new();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut chunk = [0u8; 256];
+    while Instant::now() < deadline {
+        if let Ok(n) = stdout_reader.read(&mut chunk)
+            && n > 0
+        {
+            line_buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
+            if line_buf.contains("running in headless mode") {
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        line_buf.contains("running in headless mode"),
+        "expected headless banner on stdout, got: {line_buf:?}"
+    );
+
+    // The requested TCP port MUST still be completely free (zero listener bound)!
+    let rebound = TcpListener::bind(("127.0.0.1", port));
+    assert!(
+        rebound.is_ok(),
+        "headless daemon must not bind TCP port {port}"
+    );
+    drop(rebound);
+
+    // Graceful SIGTERM shutdown
+    let pid = child.id().to_string();
+    let kill_status = Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .expect("kill -TERM");
+    assert!(kill_status.success());
+
+    let stop_deadline = Instant::now() + Duration::from_secs(6);
+    let exit_status = loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            break status;
+        }
+        if Instant::now() >= stop_deadline {
+            stop_child(&mut child);
+            fs::remove_dir_all(&dir).ok();
+            panic!("headless daemon did not exit cleanly within 6s of SIGTERM");
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        exit_status.success(),
+        "headless daemon SIGTERM should exit 0, got {exit_status:?}"
+    );
+
+    // Verify at least 1 sample was collected into SQLite
+    let stats_out = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .args(["db", "stats", "--json", "--sqlite", &db_url])
+        .output()
+        .expect("db stats should run");
+    assert!(stats_out.status.success());
+    let stats_text = String::from_utf8_lossy(&stats_out.stdout);
+    assert!(
+        !stats_text.contains(r#""sampleCount": 0"#),
+        "headless daemon must collect at least one sample: {stats_text}"
+    );
+
+    fs::remove_dir_all(&dir).ok();
+}

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::{path::Path, process::Command, time::Duration};
 
 use serde_json::Value as JsonValue;
-use tinytop_store::database_path_from_url;
+use tinytop_store::{SqliteHistoryStore, database_path_from_url};
 
 use crate::{help, writer};
 
@@ -22,6 +22,7 @@ pub struct ServiceConfig {
     pub sqlite_path: String,
     pub start_now: bool,
     pub no_ctl: bool,
+    pub headless: bool,
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
@@ -60,6 +61,25 @@ pub fn render_systemd_unit(cfg: &ServiceConfig) -> Result<String, String> {
     let exe = systemd_escape(&cfg.executable)?;
     let host = systemd_escape(&cfg.host)?;
     let db = systemd_escape(&cfg.sqlite_path)?;
+    if cfg.headless {
+        return Ok(format!(
+            "[Unit]\n\
+Description=TinyTop workstation monitor (headless collector)\n\
+After=network-online.target\n\
+Wants=network-online.target\n\
+\n\
+[Service]\n\
+Type=simple\n\
+Environment=\"TINYTOP_HEADLESS=1\"\n\
+Environment=\"TINYTOP_HISTORY_DB={db}\"\n\
+ExecStart={exe} serve --headless --sqlite \"{db}\"\n\
+Restart=on-failure\n\
+RestartSec=3\n\
+\n\
+[Install]\n\
+WantedBy=default.target\n"
+        ));
+    }
     Ok(format!(
         "[Unit]\n\
 Description=TinyTop workstation monitor and local dashboard\n\
@@ -90,6 +110,45 @@ pub fn render_launchd_plist(cfg: &ServiceConfig, log_dir: &Path) -> Result<Strin
     let out_log = xml_escape(&log_dir.join("tinytop.out.log").display().to_string())?;
     let err_log = xml_escape(&log_dir.join("tinytop.err.log").display().to_string())?;
 
+    let (program_args, env_vars) = if cfg.headless {
+        (
+            format!(
+                "    <string>{exe}</string>\n\
+    <string>serve</string>\n\
+    <string>--headless</string>\n\
+    <string>--sqlite</string>\n\
+    <string>{db}</string>\n"
+            ),
+            format!(
+                "    <key>TINYTOP_HEADLESS</key>\n\
+    <string>1</string>\n\
+    <key>TINYTOP_HISTORY_DB</key>\n\
+    <string>{db}</string>\n"
+            ),
+        )
+    } else {
+        (
+            format!(
+                "    <string>{exe}</string>\n\
+    <string>serve</string>\n\
+    <string>--host</string>\n\
+    <string>{host}</string>\n\
+    <string>--port</string>\n\
+    <string>{port}</string>\n\
+    <string>--sqlite</string>\n\
+    <string>{db}</string>\n"
+            ),
+            format!(
+                "    <key>HOST</key>\n\
+    <string>{host}</string>\n\
+    <key>PORT</key>\n\
+    <string>{port}</string>\n\
+    <key>TINYTOP_HISTORY_DB</key>\n\
+    <string>{db}</string>\n"
+            ),
+        )
+    };
+
     Ok(format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -99,24 +158,10 @@ pub fn render_launchd_plist(cfg: &ServiceConfig, log_dir: &Path) -> Result<Strin
   <string>io.tinytop.agent</string>\n\
   <key>ProgramArguments</key>\n\
   <array>\n\
-    <string>{exe}</string>\n\
-    <string>serve</string>\n\
-    <string>--host</string>\n\
-    <string>{host}</string>\n\
-    <string>--port</string>\n\
-    <string>{port}</string>\n\
-    <string>--sqlite</string>\n\
-    <string>{db}</string>\n\
-  </array>\n\
+{program_args}  </array>\n\
   <key>EnvironmentVariables</key>\n\
   <dict>\n\
-    <key>HOST</key>\n\
-    <string>{host}</string>\n\
-    <key>PORT</key>\n\
-    <string>{port}</string>\n\
-    <key>TINYTOP_HISTORY_DB</key>\n\
-    <string>{db}</string>\n\
-  </dict>\n\
+{env_vars}  </dict>\n\
   <key>RunAtLoad</key>\n\
   <true/>\n\
   <key>KeepAlive</key>\n\
@@ -425,10 +470,14 @@ fn ps_single_quote(value: &str) -> String {
 
 #[cfg(target_os = "windows")]
 fn run_windows_task(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn std::error::Error>> {
-    let args_str = format!(
-        "serve --host {} --port {} --sqlite \"{}\"",
-        cfg.host, cfg.port, cfg.sqlite_path
-    );
+    let args_str = if cfg.headless {
+        format!("serve --headless --sqlite \"{}\"", cfg.sqlite_path)
+    } else {
+        format!(
+            "serve --host {} --port {} --sqlite \"{}\"",
+            cfg.host, cfg.port, cfg.sqlite_path
+        )
+    };
     match action {
         "render" => {
             println!("TaskName: TinyTop (per-user Scheduled Task, no Administrator elevation required)");
@@ -489,6 +538,70 @@ if ($t) { if ($t.State -eq 'Running') { Stop-ScheduledTask -TaskName 'TinyTop' -
     }
 }
 
+/// Restarts the installed user-level background service (if one is installed)
+/// so runtime mode changes (`tinytop mode <mode>`) take effect immediately.
+pub fn restart_if_installed() -> Result<Option<String>, Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    {
+        let unit_path = systemd_unit_path()?;
+        if !unit_path.exists() {
+            return Ok(None);
+        }
+        run_checked("systemctl", &["--user", "restart", "tinytop.service"])?;
+        Ok(Some("systemd user service restarted".to_string()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let plist_path = launchd_plist_path()?;
+        if !plist_path.exists() {
+            return Ok(None);
+        }
+        let domain = launchd_domain();
+        let target = format!("{domain}/io.tinytop.agent");
+        let plist_str = plist_path.to_string_lossy().to_string();
+        let kick = Command::new("launchctl")
+            .args(["kickstart", "-k", &target])
+            .status()?;
+        if !kick.success() {
+            let _ = Command::new("launchctl")
+                .args(["bootout", &target])
+                .status();
+            run_checked("launchctl", &["bootstrap", &domain, &plist_str])?;
+        }
+        Ok(Some("launchd LaunchAgent restarted".to_string()))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let output = Command::new("powershell.exe")
+            .env_remove("PSModulePath")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "$t = Get-ScheduledTask -TaskName 'TinyTop' -ErrorAction SilentlyContinue; if ($t) { Stop-ScheduledTask -TaskName 'TinyTop' -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; Start-ScheduledTask -TaskName 'TinyTop'; Write-Output 'restarted' }",
+            ])
+            .output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "failed to restart TinyTop Windows startup task: status {}",
+                output.status
+            )
+            .into());
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if stdout.trim() == "restarted" {
+            Ok(Some("Windows startup task restarted".to_string()))
+        } else {
+            Ok(None)
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        Ok(None)
+    }
+}
+
 /// Runs `tinytop status` / `tinytop doctor` directly from the Rust binary.
 pub async fn run_status(
     host: &str,
@@ -539,6 +652,22 @@ pub async fn run_status(
         Err(_) => (sqlite_url.to_string(), false, None),
     };
 
+    let persisted_settings = if db_exists {
+        if let Ok(store) = SqliteHistoryStore::connect_for_inspection(sqlite_url).await {
+            let settings = store.get_settings().await.ok();
+            let _ = store.close().await;
+            settings
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let persisted_mode = persisted_settings
+        .as_ref()
+        .map(|s| s.mode.as_str())
+        .unwrap_or("full");
+
     #[cfg(target_os = "linux")]
     let service_info: Option<(&str, String, bool)> = systemd_unit_path()
         .ok()
@@ -554,6 +683,7 @@ pub async fn run_status(
         let daemon_json = if let Some(ref info) = daemon {
             serde_json::json!({
                 "running": true,
+                "mode": persisted_mode,
                 "version": info.get("version").and_then(JsonValue::as_str),
                 "pid": info.pointer("/daemon/pid").and_then(JsonValue::as_u64),
                 "executable": info.pointer("/daemon/install/executable").and_then(JsonValue::as_str),
@@ -562,6 +692,8 @@ pub async fn run_status(
         } else {
             serde_json::json!({
                 "running": false,
+                "mode": persisted_mode,
+                "headless": persisted_mode == "headless",
                 "portState": port_state,
             })
         };
@@ -572,6 +704,15 @@ pub async fn run_status(
                 "installed": installed,
             })
         });
+        let export_json = persisted_settings.as_ref().map(|s| {
+            serde_json::json!({
+                "enabled": s.export.enabled,
+                "destination": s.export.destination,
+                "format": s.export.format,
+                "compression": s.export.compression,
+                "intervalSec": s.export.interval_sec,
+            })
+        });
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
@@ -580,9 +721,11 @@ pub async fn run_status(
                 "os": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
                 "binary": exe,
+                "mode": persisted_mode,
                 "dashboardUrl": base_url,
                 "mcpUrl": mcp_url,
                 "daemon": daemon_json,
+                "export": export_json,
                 "sqlite": {
                     "path": db_display,
                     "exists": db_exists,
@@ -610,14 +753,21 @@ pub async fn run_status(
     println!("{} {exe}", help::paint("Binary:       ", help::DIM, color));
     println!(
         "{} {}",
-        help::paint("Dashboard URL:", help::DIM, color),
-        help::paint(&base_url, help::COMMAND, color)
+        help::paint("Mode:         ", help::DIM, color),
+        help::paint(persisted_mode, help::COMMAND, color)
     );
-    println!(
-        "{} {}",
-        help::paint("MCP HTTP URL: ", help::DIM, color),
-        help::paint(&mcp_url, help::COMMAND, color)
-    );
+    if persisted_mode != "headless" {
+        println!(
+            "{} {}",
+            help::paint("Dashboard URL:", help::DIM, color),
+            help::paint(&base_url, help::COMMAND, color)
+        );
+        println!(
+            "{} {}",
+            help::paint("MCP HTTP URL: ", help::DIM, color),
+            help::paint(&mcp_url, help::COMMAND, color)
+        );
+    }
 
     if let Some(info) = daemon {
         let ver = info
@@ -643,11 +793,34 @@ pub async fn run_status(
             "{} {state}",
             help::paint("Daemon:       ", help::DIM, color)
         );
+    } else if persisted_mode == "headless" {
+        let state = help::paint(
+            "headless mode (no HTTP port; inspect service status)",
+            help::GOOD,
+            color,
+        );
+        println!(
+            "{} {state}",
+            help::paint("Daemon:       ", help::DIM, color)
+        );
     } else {
         let state = help::paint(&format!("not running ({port_state})"), help::WARN, color);
         println!(
             "{} {state}",
             help::paint("Daemon:       ", help::DIM, color)
+        );
+    }
+
+    if let Some(ref s) = persisted_settings
+        && s.export.enabled
+    {
+        println!(
+            "{} enabled ({}, {}/{}, every {}s)",
+            help::paint("Auto-export:  ", help::DIM, color),
+            s.export.destination,
+            s.export.format,
+            s.export.compression,
+            s.export.interval_sec
         );
     }
 
@@ -692,12 +865,21 @@ mod tests {
             sqlite_path: "/home/user/.local/share/tinytop/history.sqlite".to_string(),
             start_now: false,
             no_ctl: true,
+            headless: false,
         };
         let unit = render_systemd_unit(&cfg).expect("systemd unit");
         assert!(unit.contains(
             "ExecStart=/home/user/.local/bin/tinytop serve --host 127.0.0.1 --port 4274"
         ));
         assert!(unit.contains("TINYTOP_HISTORY_DB=/home/user/.local/share/tinytop/history.sqlite"));
+
+        let headless_unit = render_systemd_unit(&ServiceConfig {
+            headless: true,
+            ..cfg.clone()
+        })
+        .expect("headless systemd unit");
+        assert!(headless_unit.contains("TINYTOP_HEADLESS=1"));
+        assert!(headless_unit.contains("serve --headless --sqlite"));
 
         let bad = ServiceConfig {
             sqlite_path: "/tmp/bad\nExecStartPre=/bin/true".to_string(),
@@ -715,12 +897,24 @@ mod tests {
             sqlite_path: "/Users/me/data & <db>/history.sqlite".to_string(),
             start_now: false,
             no_ctl: true,
+            headless: false,
         };
         let plist = render_launchd_plist(&cfg, Path::new("/Users/me/Library/Logs/TinyTop"))
             .expect("launchd plist");
         assert!(plist.contains("<string>io.tinytop.agent</string>"));
         assert!(plist.contains("/Users/me/data &amp; &lt;db&gt;/history.sqlite"));
         assert!(plist.contains("<string>4279</string>"));
+
+        let headless_plist = render_launchd_plist(
+            &ServiceConfig {
+                headless: true,
+                ..cfg.clone()
+            },
+            Path::new("/Users/me/Library/Logs/TinyTop"),
+        )
+        .expect("headless launchd plist");
+        assert!(headless_plist.contains("<string>--headless</string>"));
+        assert!(headless_plist.contains("<key>TINYTOP_HEADLESS</key>"));
 
         let bad = ServiceConfig {
             sqlite_path: "/tmp/bad\n</string>".to_string(),
