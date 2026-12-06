@@ -4387,10 +4387,11 @@ body[data-layout="wallboard"] .app-shell {
 }
 
 .cockpit-kpi-row {
-  flex: 0 0 18%;
-  min-height: 86px;
+  flex: 0 0 auto;
+  min-height: 94px;
+  max-height: 112px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
   gap: 9px;
 }
 
@@ -4467,10 +4468,11 @@ body[data-layout="wallboard"] .app-shell {
 }
 
 .cockpit-wb-kpis {
-  flex: 0 0 24%;
-  min-height: 106px;
+  flex: 0 0 auto;
+  min-height: 112px;
+  max-height: 132px;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   gap: 10px;
 }
 
@@ -4523,20 +4525,48 @@ body[data-layout="wallboard"] .app-shell {
 .cockpit-kpi-mid {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 12px;
   min-height: 0;
   flex: 1 1 auto;
 }
 
+.cockpit-kpi-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.cockpit-kpi-right {
+  flex: 1 1 45%;
+  min-width: 72px;
+  max-width: 58%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+}
+
+.cockpit-kpi-spark-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--subtle);
+}
+
 .cockpit-mini-ring {
-  width: 38px;
-  height: 38px;
+  width: 44px;
+  height: 44px;
   flex-shrink: 0;
 }
 
 .cockpit-wb-ring {
-  width: 68px;
-  height: 68px;
+  width: 62px;
+  height: 62px;
   flex-shrink: 0;
 }
 
@@ -4546,15 +4576,15 @@ body[data-layout="wallboard"] .app-shell {
 }
 
 .cockpit-kpi-val {
-  font-size: 20px;
-  font-weight: 780;
+  font-size: 22px;
+  font-weight: 800;
   letter-spacing: -0.03em;
   line-height: 1.05;
   font-variant-numeric: tabular-nums;
 }
 
 .cockpit-wb-val {
-  font-size: 30px;
+  font-size: 32px;
   font-weight: 850;
   letter-spacing: -0.04em;
   line-height: 1;
@@ -4567,14 +4597,24 @@ body[data-layout="wallboard"] .app-shell {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-top: 2px;
+  margin-top: 3px;
 }
 
 .cockpit-kpi-spark {
   width: 100%;
-  height: 20px;
+  height: 46px;
   display: block;
   flex-shrink: 0;
+}
+
+.cockpit-wb-kpis .cockpit-kpi-spark {
+  height: 58px;
+}
+
+@container (max-width: 245px) {
+  .cockpit-kpi-right {
+    display: none;
+  }
 }
 
 /* Cockpit History SVG */
@@ -4610,10 +4650,30 @@ body[data-layout="wallboard"] .app-shell {
   display: inline-block;
 }
 
+.cockpit-chart-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 6px;
+}
+
+.cockpit-chart-yaxis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: right;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px;
+  color: var(--subtle);
+  padding: 2px 0;
+  user-select: none;
+}
+
 .cockpit-chart-svg {
   width: 100%;
   height: 100%;
-  flex: 1;
   min-height: 0;
   display: block;
 }

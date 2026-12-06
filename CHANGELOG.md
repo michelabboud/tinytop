@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.31.2 - 2026-12-06
+
+Ultrawide & 1440p **Cockpit Mode** KPI density upgrade eliminating horizontal/vertical wasted space inside KPI tiles and keeping History Y-axis labels crisp at any aspect ratio.
+
+- **Compact 2-column horizontal KPI tiles (`styles.css`, `app.js`).** Capped Cockpit KPI row height (`94–112px` in Bento, `112–132px` in Wallboard instead of `18%`/`24%` of viewport height) to give more vertical room to History, Thermals, Processes, and Filesystems on tall/2K displays. Placed the ring, big value, and richer details (`used · free`, `5m · 15m` load) on the left and a tall live sparkline (`46–58px`) with `min / peak` readout filling the right half.
+- **Crisp non-stretched History chart axes.** Moved the `100% / 75% / 50% / 25% / 0%` Y-axis labels to an HTML rail and enabled `vector-effect="non-scaling-stroke"` on Cockpit History polylines so tall Wallboard charts stay razor-sharp.
+
 ## 0.31.1 - 2026-12-06
 
 Playwright layout & geometry polish pass eliminating empty spaces, clipping, and null-snapshot edge cases across all three **Cockpit Mode** layouts (`Bento`, `Mission Control`, and `Wallboard`).

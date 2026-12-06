@@ -6071,14 +6071,14 @@ function cockpitRingSvg(percent, color, className = "cockpit-mini-ring", strokeW
   return svg;
 }
 
-function cockpitSparkSvg(values, color) {
-  const w = 150;
-  const h = 22;
-  const arr = Array.isArray(values) && values.length > 1 ? values.slice(-40) : [0, 0];
+function cockpitSparkSvg(values, color, height = 46) {
+  const w = 180;
+  const h = height;
+  const arr = Array.isArray(values) && values.length > 1 ? values.slice(-48) : [0, 0];
   const pts = arr
     .map((v, i) => {
       const x = (i / Math.max(1, arr.length - 1)) * w;
-      const y = h - 2 - (clampPercent(v) / 100) * (h - 4);
+      const y = h - 3 - (clampPercent(v) / 100) * (h - 6);
       return `${x.toFixed(1)},${y.toFixed(1)}`;
     })
     .join(" ");
@@ -6089,20 +6089,18 @@ function cockpitSparkSvg(values, color) {
     "aria-hidden": "true",
   });
   svg.append(
-    cockpitSvgEl("polygon", { points: `0,${h} ${pts} ${w},${h}`, fill: color, "fill-opacity": "0.14" }),
-    cockpitSvgEl("polyline", { points: pts, fill: "none", stroke: color, "stroke-width": "1.8", "stroke-linejoin": "round" }),
+    cockpitSvgEl("line", { x1: 0, y1: h * 0.5, x2: w, y2: h * 0.5, stroke: "rgba(148, 163, 184, 0.12)", "stroke-dasharray": "3 3" }),
+    cockpitSvgEl("polygon", { points: `0,${h} ${pts} ${w},${h}`, fill: color, "fill-opacity": "0.18" }),
+    cockpitSvgEl("polyline", { points: pts, fill: "none", stroke: color, "stroke-width": "2", "stroke-linejoin": "round" }),
   );
   return svg;
 }
 
 function cockpitHistorySvg() {
   const w = 620;
-  const h = 175;
-  const padL = 28;
-  const padR = 8;
-  const padT = 8;
-  const padB = 16;
-  const cw = w - padL - padR;
+  const h = 180;
+  const padT = 6;
+  const padB = 6;
   const ch = h - padT - padB;
   const svg = cockpitSvgEl("svg", {
     class: "cockpit-chart-svg",
@@ -6115,24 +6113,15 @@ function cockpitHistorySvg() {
     const y = padT + ch - (pct / 100) * ch;
     svg.append(
       cockpitSvgEl("line", {
-        x1: padL,
+        x1: 0,
         y1: y,
-        x2: w - padR,
+        x2: w,
         y2: y,
         stroke: "rgba(148, 163, 184, 0.14)",
+        "vector-effect": "non-scaling-stroke",
         ...(pct === 75 ? { "stroke-dasharray": "4 3" } : {}),
       }),
     );
-    const label = cockpitSvgEl("text", {
-      x: padL - 4,
-      y: y + 3,
-      "text-anchor": "end",
-      fill: "var(--subtle)",
-      "font-size": "8.5",
-      "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
-    });
-    label.textContent = `${pct}%`;
-    svg.append(label);
   }
   const seriesDefs = [
     ["cpu", "var(--chart-cpu)", ""],
@@ -6145,7 +6134,7 @@ function cockpitHistorySvg() {
     if (arr.length < 2) continue;
     const pts = arr
       .map((v, i) => {
-        const x = padL + (i / (arr.length - 1)) * cw;
+        const x = (i / (arr.length - 1)) * w;
         const y = padT + ch - (clampPercent(v) / 100) * ch;
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       })
@@ -6153,7 +6142,7 @@ function cockpitHistorySvg() {
     if (key === "cpu") {
       svg.append(
         cockpitSvgEl("polygon", {
-          points: `${padL},${padT + ch} ${pts} ${w - padR},${padT + ch}`,
+          points: `0,${padT + ch} ${pts} ${w},${padT + ch}`,
           fill: color,
           "fill-opacity": "0.09",
         }),
@@ -6165,12 +6154,23 @@ function cockpitHistorySvg() {
         fill: "none",
         stroke: color,
         "stroke-width": key === "cpu" ? "2.2" : "1.6",
+        "vector-effect": "non-scaling-stroke",
         ...(dash ? { "stroke-dasharray": dash } : {}),
         "stroke-linejoin": "round",
       }),
     );
   }
-  return svg;
+  const stage = document.createElement("div");
+  stage.className = "cockpit-chart-stage";
+  const yaxis = document.createElement("div");
+  yaxis.className = "cockpit-chart-yaxis";
+  for (const label of ["100%", "75%", "50%", "25%", "0%"]) {
+    const s = document.createElement("span");
+    s.textContent = label;
+    yaxis.append(s);
+  }
+  stage.append(yaxis, svg);
+  return stage;
 }
 
 function cockpitTempColor(tier) {
@@ -6452,7 +6452,10 @@ function buildCockpitKpiCard(title, subText, valueText, detailText, percent, col
 
   const mid = document.createElement("div");
   mid.className = "cockpit-kpi-mid";
-  mid.append(cockpitRingSvg(percent, color, big ? "cockpit-wb-ring" : "cockpit-mini-ring", big ? 4.5 : 5));
+
+  const left = document.createElement("div");
+  left.className = "cockpit-kpi-left";
+  left.append(cockpitRingSvg(percent, color, big ? "cockpit-wb-ring" : "cockpit-mini-ring", big ? 4.5 : 5));
   const valCol = document.createElement("div");
   valCol.className = "cockpit-kpi-val-col";
   const val = document.createElement("div");
@@ -6463,11 +6466,23 @@ function buildCockpitKpiCard(title, subText, valueText, detailText, percent, col
   det.className = "cockpit-kpi-det";
   det.textContent = detailText;
   valCol.append(val, det);
-  mid.append(valCol);
+  left.append(valCol);
 
-  card.append(top, mid);
-  if (Array.isArray(historyArr) && historyArr.length > 0) {
-    card.append(cockpitSparkSvg(historyArr, color));
+  const right = document.createElement("div");
+  right.className = "cockpit-kpi-right";
+  if (Array.isArray(historyArr) && historyArr.length > 1) {
+    const recent = historyArr.slice(-48).filter((n) => Number.isFinite(n));
+    right.append(cockpitSparkSvg(recent, color, big ? 58 : 46));
+    if (recent.length > 0) {
+      const meta = document.createElement("div");
+      meta.className = "cockpit-kpi-spark-meta";
+      const minEl = document.createElement("span");
+      minEl.textContent = `min ${Math.round(Math.min(...recent))}%`;
+      const maxEl = document.createElement("span");
+      maxEl.textContent = `peak ${Math.round(Math.max(...recent))}%`;
+      meta.append(minEl, maxEl);
+      right.append(meta);
+    }
   } else {
     const barTrack = document.createElement("div");
     barTrack.className = "cockpit-meter-track";
@@ -6476,8 +6491,18 @@ function buildCockpitKpiCard(title, subText, valueText, detailText, percent, col
     barFill.style.width = `${clampPercent(percent).toFixed(1)}%`;
     barFill.style.background = color;
     barTrack.append(barFill);
-    card.append(barTrack);
+    const meta = document.createElement("div");
+    meta.className = "cockpit-kpi-spark-meta";
+    const curEl = document.createElement("span");
+    curEl.textContent = "utilization";
+    const pctEl = document.createElement("span");
+    pctEl.textContent = `${Math.round(clampPercent(percent))}%`;
+    meta.append(curEl, pctEl);
+    right.append(barTrack, meta);
   }
+
+  mid.append(left, right);
+  card.append(top, mid);
   return card;
 }
 
@@ -7085,6 +7110,8 @@ function renderCockpit(snapshot) {
       const ram = snapshot?.memory?.usedPercent ?? 0;
       const swap = snapshot?.swap?.usedPercent ?? 0;
       const loadPct = snapshot ? loadPercent(snapshot) : 0;
+      const ramFree = snapshot ? Math.max(0, (snapshot.memory.totalBytes ?? 0) - (snapshot.memory.usedBytes ?? 0)) : 0;
+      const swapFree = snapshot ? Math.max(0, (snapshot.swap.totalBytes ?? 0) - (snapshot.swap.usedBytes ?? 0)) : 0;
       nodes.push(
         buildCockpitKpiCard(
           "CPU",
@@ -7101,7 +7128,7 @@ function renderCockpit(snapshot) {
           "RAM",
           snapshot ? formatBytes(snapshot.memory.totalBytes) : "-",
           snapshot ? formatPercent(ram) : "-",
-          snapshot ? `${formatBytes(snapshot.memory.usedBytes)} used` : "Waiting",
+          snapshot ? `${formatBytes(snapshot.memory.usedBytes)} used · ${formatBytes(ramFree)} free` : "Waiting",
           ram,
           "var(--chart-ram)",
           state.history.ram,
@@ -7112,7 +7139,7 @@ function renderCockpit(snapshot) {
           "SWAP",
           snapshot ? formatBytes(snapshot.swap.totalBytes) : "-",
           snapshot ? formatPercent(swap) : "-",
-          snapshot ? `${formatBytes(snapshot.swap.usedBytes)} used` : "Waiting",
+          snapshot ? `${formatBytes(snapshot.swap.usedBytes)} used · ${formatBytes(swapFree)} free` : "Waiting",
           swap,
           "var(--chart-swap)",
           state.history.swap,
@@ -7123,7 +7150,7 @@ function renderCockpit(snapshot) {
           "LOAD",
           snapshot ? `${snapshot.cpu.cores} cap` : "-",
           snapshot ? snapshot.load.one.toFixed(2) : "-",
-          snapshot ? `${formatPercent(loadPct)} capacity` : "Waiting",
+          snapshot ? `5m ${snapshot.load.five.toFixed(1)} · 15m ${snapshot.load.fifteen.toFixed(1)} · ${formatPercent(loadPct)}` : "Waiting",
           loadPct,
           "var(--chart-load)",
           state.history.load,
