@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/michelabboud/tinytop/main/install.s
 
 Then open **http://127.0.0.1:4274** in your browser.
 
-*(Pin a specific release with `sh -s -- --version v0.30.0` or inspect the script directly at [install.sh](https://github.com/michelabboud/tinytop/blob/main/install.sh).)*
+*(Pin a specific release with `sh -s -- --version v0.31.0` or inspect the script directly at [install.sh](https://github.com/michelabboud/tinytop/blob/main/install.sh).)*
 
 ### macOS — Homebrew
 
@@ -175,12 +175,14 @@ See [docs/guides/MCP.md](https://github.com/michelabboud/tinytop/blob/main/docs/
 
 ## Live Screenshots
 
-**Midnight theme** (overview gauges & live ECharts history) and **Thermal (FLIR) theme** (full dashboard with GPU, 5-mode Thermals v2 cards, sparklines, filesystems, and processes):
+**Zero-scroll Cockpit Mode (`Bento` layout, `Thermal (FLIR)` theme)** with the multi-column **`BE AWARE OF →`** priority alert carousel, compact KPI rings, live history, Thermals v2, processes, and filesystems fitting on one screen:
 
-![TinyTop live dashboard (Midnight theme)](https://raw.githubusercontent.com/michelabboud/tinytop/main/docs/assets/tinytop-dashboard-v0.30.0.png)
+![TinyTop Cockpit Mode (Bento layout, Thermal FLIR theme)](https://raw.githubusercontent.com/michelabboud/tinytop/main/docs/assets/tinytop-cockpit-v0.31.0.png)
 
 <details>
-<summary><strong>View full dashboard screenshot (Thermal FLIR theme) &amp; sample <code>/api/snapshot</code> JSON</strong></summary>
+<summary><strong>View Standard dashboard screenshots (Midnight &amp; Thermal FLIR) &amp; sample <code>/api/snapshot</code> JSON</strong></summary>
+
+![TinyTop live dashboard (Midnight theme)](https://raw.githubusercontent.com/michelabboud/tinytop/main/docs/assets/tinytop-dashboard-v0.30.0.png)
 
 ![TinyTop full dashboard view (Thermal FLIR theme)](https://raw.githubusercontent.com/michelabboud/tinytop/main/docs/assets/tinytop-dashboard-full-v0.30.0.png)
 

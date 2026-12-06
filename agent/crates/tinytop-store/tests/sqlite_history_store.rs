@@ -209,16 +209,21 @@ async fn sqlite_store_persists_dashboard_settings() {
         .await
         .expect("default dashboard settings should be readable");
     assert_eq!(defaults.default_theme, "midnight");
+    assert_eq!(defaults.default_layout, "standard");
     assert_eq!(defaults.default_graph_mode, "line");
     assert_eq!(defaults.default_history_window, "live");
+    assert!(defaults.enabled_sections.status);
+    assert!(defaults.enabled_sections.gpu);
+    assert!(defaults.enabled_sections.thermals);
     assert_eq!(defaults.poll_interval_ms, 1_500);
     assert_eq!(defaults.top_process_count, 12);
     assert_eq!(defaults.top_process_count, DEFAULT_TOP_PROCESS_COUNT);
 
     // Eight was the previous default, so this row is also what an
     // upgraded install holds: a stored count must survive the new default.
-    let settings = DashboardSettings {
+    let mut settings = DashboardSettings {
         default_theme: "aurora".to_string(),
+        default_layout: "bento".to_string(),
         default_graph_mode: "heatmap".to_string(),
         default_history_window: "1h".to_string(),
         poll_interval_ms: 3_000,
@@ -229,6 +234,8 @@ async fn sqlite_store_persists_dashboard_settings() {
         top_process_count: 8,
         ..DashboardSettings::default()
     };
+    settings.enabled_sections.gpu = false;
+    settings.enabled_sections.thermals = false;
     store
         .put_settings(&settings)
         .await
@@ -244,8 +251,12 @@ async fn sqlite_store_persists_dashboard_settings() {
         .expect("settings should be readable after reconnect");
 
     assert_eq!(persisted.default_theme, "aurora");
+    assert_eq!(persisted.default_layout, "bento");
     assert_eq!(persisted.default_graph_mode, "heatmap");
     assert_eq!(persisted.default_history_window, "1h");
+    assert!(!persisted.enabled_sections.gpu);
+    assert!(!persisted.enabled_sections.thermals);
+    assert!(persisted.enabled_sections.status);
     assert_eq!(persisted.poll_interval_ms, 3_000);
     assert_eq!(persisted.retention_hours, 96);
     assert_eq!(persisted.retention_ladder.l1.keep_days, 4);

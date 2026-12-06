@@ -1723,3 +1723,264 @@ export function describeIoSummary(snapshot) {
     networkDetail,
   };
 }
+
+export const LAYOUT_MODES = Object.freeze(["standard", "bento", "mission", "wallboard"]);
+export const ALERT_COLUMN_OPTIONS = Object.freeze(["1", "2", "3"]);
+export const ALERT_SPEED_OPTIONS = Object.freeze(["priority", "fast", "manual"]);
+export const ROLLING_INTERVAL_OPTIONS = Object.freeze(["0", "6", "10", "15", "30"]);
+
+export const ALERT_SPEED_DWELL_MS = Object.freeze({
+  priority: Object.freeze({ crit: 10_000, warn: 6_000, watch: 4_000 }),
+  fast: Object.freeze({ crit: 5_000, warn: 3_000, watch: 2_000 }),
+  manual: null,
+});
+
+export function isCockpitLayout(layout) {
+  return layout === "bento" || layout === "mission" || layout === "wallboard";
+}
+
+export function effectiveAlertColumns(preferredCols, viewportWidth) {
+  const pref = Math.max(1, Math.min(3, Math.round(Number(preferredCols) || 3)));
+  const width = Number(viewportWidth);
+  if (Number.isFinite(width) && width > 0) {
+    if (width <= 760) return 1;
+    if (width <= 1120) return Math.min(pref, 2);
+  }
+  return pref;
+}
+
+export function alertDwellMs(severity, speedPreset = "priority") {
+  if (speedPreset === "manual") return null;
+  const table = ALERT_SPEED_DWELL_MS[speedPreset] ?? ALERT_SPEED_DWELL_MS.priority;
+  if (!table) return null;
+  return table[severity] ?? table.watch;
+}
+
+const ALERT_SEV_RANK = Object.freeze({ crit: 3, warn: 2, watch: 1 });
+
+export function deriveStatusAlerts(snapshot, thresholds = {}, options = {}) {
+  const alerts = [];
+  if (options.staleMessage) {
+    alerts.push({
+      id: "sampler-stale",
+      sev: "crit",
+      label: "Stale data",
+      title: "Telemetry Stream Interrupted",
+      detail: String(options.staleMessage),
+      metric: "STALE",
+      targetSection: "overview",
+      score: 1000,
+    });
+  }
+  if (!snapshot || typeof snapshot !== "object") return alerts;
+
+  const cpuWarn = Number(thresholds.cpuWarn ?? 80);
+  const cpuCrit = Number(thresholds.cpuCritical ?? 95);
+  const memWarn = Number(thresholds.memoryWarn ?? 85);
+  const memCrit = Number(thresholds.memoryCritical ?? 95);
+  const diskWarn = Number(thresholds.diskWarn ?? 85);
+  const diskCrit = Number(thresholds.diskCritical ?? 95);
+  const loadWarn = Number(thresholds.loadWarn ?? 80);
+  const loadCrit = Number(thresholds.loadCritical ?? 100);
+  const psiWarn = Number(thresholds.pressureWarn ?? 10);
+  const psiCrit = Number(thresholds.pressureCritical ?? 25);
+
+  const cpuPct = Number(snapshot.cpu?.usagePercent);
+  if (Number.isFinite(cpuPct) && cpuPct >= cpuWarn) {
+    const isCrit = cpuPct >= cpuCrit;
+    alerts.push({
+      id: "cpu-usage",
+      sev: isCrit ? "crit" : "warn",
+      label: `CPU ${Math.round(cpuPct)}%`,
+      title: isCrit ? "CPU Saturation" : "Elevated CPU Usage",
+      detail: `${cpuPct.toFixed(1)}% across ${snapshot.cpu?.cores ?? "?"} cores (${isCrit ? `≥ ${cpuCrit}% crit` : `≥ ${cpuWarn}% warn`})`,
+      metric: `${cpuPct.toFixed(1)}%`,
+      targetSection: "processes",
+      score: (isCrit ? 300 : 200) + cpuPct,
+    });
+  }
+
+  const memPct = Number(snapshot.memory?.usedPercent);
+  if (Number.isFinite(memPct) && memPct >= memWarn) {
+    const isCrit = memPct >= memCrit;
+    alerts.push({
+      id: "ram-usage",
+      sev: isCrit ? "crit" : "warn",
+      label: `RAM ${Math.round(memPct)}%`,
+      title: isCrit ? "Memory Critical" : "High Memory Usage",
+      detail: `${memPct.toFixed(0)}% RAM in use (${isCrit ? `≥ ${memCrit}% crit` : `≥ ${memWarn}% warn`})`,
+      metric: `${memPct.toFixed(0)}%`,
+      targetSection: "processes",
+      score: (isCrit ? 300 : 200) + memPct,
+    });
+  }
+
+  const swapTotal = Number(snapshot.swap?.totalBytes ?? 0);
+  const swapPct = Number(snapshot.swap?.usedPercent);
+  if (swapTotal > 0 && Number.isFinite(swapPct) && swapPct >= 35) {
+    const sev = swapPct >= 80 ? "crit" : swapPct >= 55 ? "warn" : "watch";
+    alerts.push({
+      id: "swap-usage",
+      sev,
+      label: `Swap ${Math.round(swapPct)}%`,
+      title: sev === "crit" ? "Heavy Swap Pressure" : sev === "warn" ? "Elevated Swap Usage" : "Swap Usage Climbing",
+      detail: `${swapPct.toFixed(0)}% swap active while RAM is at ${Number.isFinite(memPct) ? `${memPct.toFixed(0)}%` : "—"}`,
+      metric: `${swapPct.toFixed(0)}%`,
+      targetSection: "overview",
+      score: ALERT_SEV_RANK[sev] * 100 + swapPct * 0.8,
+    });
+  }
+
+  const cores = Math.max(1, Number(snapshot.cpu?.cores ?? 1));
+  const loadOne = Number(snapshot.load?.one);
+  if (Number.isFinite(loadOne)) {
+    const loadPct = (loadOne / cores) * 100;
+    if (loadPct >= loadWarn) {
+      const isCrit = loadPct >= loadCrit;
+      alerts.push({
+        id: "load-capacity",
+        sev: isCrit ? "crit" : "warn",
+        label: `Load ${loadOne.toFixed(1)}`,
+        title: isCrit ? "CPU Queue Overloaded" : "High System Load",
+        detail: `1m load ${loadOne.toFixed(2)} / ${cores} cores (${loadPct.toFixed(0)}% capacity)`,
+        metric: `${loadPct.toFixed(0)}%`,
+        targetSection: "overview",
+        score: (isCrit ? 290 : 190) + Math.min(100, loadPct),
+      });
+    }
+  }
+
+  const sensors = Array.isArray(snapshot.sensors) ? snapshot.sensors : [];
+  const historyMap = options.thermalHistory;
+  const thermalAlerts = [];
+  for (const sensor of sensors) {
+    if (!sensor || sensor.kind !== "temperature" || !Number.isFinite(Number(sensor.value))) continue;
+    const temp = Number(sensor.value);
+    const limits = sensorEffectiveLimits(sensor);
+    const tier = sensorHeadroomTier(sensor);
+    const headroom = sensorHeadroomC(sensor);
+    const key = sensorIdentityKey(sensor);
+    const rate = historyMap instanceof Map ? sensorRatePerMin(historyMap.get(key)) : null;
+    if (tier === "critical" || tier === "hot" || (tier === "warm" && Number.isFinite(rate) && rate >= 3)) {
+      const sev = tier === "critical" ? "crit" : tier === "hot" ? "warn" : "watch";
+      const label = sensor.label || sensor.id || "Sensor";
+      const rateSuffix = Number.isFinite(rate) && Math.abs(rate) >= 0.5
+        ? ` · ${rate > 0 ? "+" : ""}${rate.toFixed(1)}°/m`
+        : "";
+      const headroomText = headroom <= 0
+        ? `over ${Math.round(limits.crit)}°C crit`
+        : `${Math.round(headroom)}°C headroom left`;
+      thermalAlerts.push({
+        id: `thermal-${key}`,
+        sev,
+        label: `${label} ${Math.round(temp)}°C`,
+        title: sev === "crit" ? `${label} · Over Critical` : sev === "warn" ? `${label} · Running Hot` : `${label} · Warming Fast`,
+        detail: `${classifySensorSubsystem(sensor)} · ${headroomText}${rateSuffix}`,
+        metric: `${temp.toFixed(1)}°C`,
+        targetSection: "thermals",
+        score: ALERT_SEV_RANK[sev] * 100 + Math.max(0, 40 - headroom),
+      });
+    }
+  }
+  thermalAlerts.sort((a, b) => b.score - a.score);
+  alerts.push(...thermalAlerts.slice(0, 3));
+
+  const gpus = Array.isArray(snapshot.gpus) ? snapshot.gpus : [];
+  for (const gpu of gpus) {
+    const gTemp = Number(gpu?.temperatureC);
+    const gBusy = Number(gpu?.busyPercent);
+    if (Number.isFinite(gTemp) && gTemp >= 85) {
+      const isCrit = gTemp >= 92;
+      alerts.push({
+        id: `gpu-${gpu.id || gpu.name || "0"}`,
+        sev: isCrit ? "crit" : "warn",
+        label: `GPU ${Math.round(gTemp)}°C`,
+        title: `${gpu.name || "GPU"} · ${isCrit ? "Critical Temp" : "High Temp"}`,
+        detail: Number.isFinite(gBusy) ? `${gBusy.toFixed(0)}% busy at ${gTemp.toFixed(0)}°C` : `Measured ${gTemp.toFixed(0)}°C`,
+        metric: `${gTemp.toFixed(0)}°C`,
+        targetSection: "gpu",
+        score: (isCrit ? 295 : 195) + gTemp,
+      });
+    }
+  }
+
+  const filesystems = Array.isArray(snapshot.filesystems) ? snapshot.filesystems : [];
+  for (const fs of filesystems) {
+    if (!fs || isSystemFilesystem(fs)) continue;
+    const used = Number(fs.usedPercent);
+    if (!Number.isFinite(used)) continue;
+    if (used >= diskWarn) {
+      const isCrit = used >= diskCrit;
+      alerts.push({
+        id: `fs-${fs.mount}`,
+        sev: isCrit ? "crit" : "warn",
+        label: `${fs.mount} ${Math.round(used)}%`,
+        title: `${fs.mount} · ${isCrit ? "Nearly Full" : "High Disk Usage"}`,
+        detail: `${used.toFixed(0)}% used on ${fs.device || fs.mount} (${isCrit ? `≥ ${diskCrit}% crit` : `≥ ${diskWarn}% warn`})`,
+        metric: `${used.toFixed(0)}%`,
+        targetSection: "filesystem",
+        score: (isCrit ? 285 : 185) + used,
+      });
+    } else if (used >= Math.max(70, diskWarn - 10)) {
+      alerts.push({
+        id: `fs-${fs.mount}`,
+        sev: "watch",
+        label: `${fs.mount} ${Math.round(used)}%`,
+        title: `${fs.mount} · Approaching Warning`,
+        detail: `${used.toFixed(0)}% used on ${fs.device || fs.mount}`,
+        metric: `${used.toFixed(0)}%`,
+        targetSection: "filesystem",
+        score: 100 + used * 0.5,
+      });
+    }
+  }
+
+  const pressure = snapshot.pressure;
+  if (pressure && typeof pressure === "object") {
+    for (const [kind, label] of [["cpu", "CPU PSI"], ["memory", "Memory PSI"], ["io", "I/O PSI"]]) {
+      const val = Number(pressure[kind]?.someAvg10);
+      if (Number.isFinite(val) && val >= psiWarn) {
+        const isCrit = val >= psiCrit;
+        alerts.push({
+          id: `psi-${kind}`,
+          sev: isCrit ? "crit" : "warn",
+          label: `${label} ${val.toFixed(1)}%`,
+          title: `${label} Stall Detected`,
+          detail: `some avg10 ${val.toFixed(1)}% (${isCrit ? `≥ ${psiCrit}% crit` : `≥ ${psiWarn}% warn`})`,
+          metric: `${val.toFixed(1)}%`,
+          targetSection: "pressure",
+          score: (isCrit ? 280 : 180) + val,
+        });
+      }
+    }
+  }
+
+  alerts.sort((left, right) => {
+    const rankDiff = (ALERT_SEV_RANK[right.sev] ?? 0) - (ALERT_SEV_RANK[left.sev] ?? 0);
+    if (rankDiff !== 0) return rankDiff;
+    return (right.score ?? 0) - (left.score ?? 0);
+  });
+  return alerts;
+}
+
+export function paginateStatusAlerts(alerts, columns = 3, speedPreset = "priority") {
+  const list = Array.isArray(alerts) ? alerts : [];
+  const size = Math.max(1, Math.min(3, Math.round(Number(columns) || 1)));
+  const pages = [];
+  for (let index = 0; index < list.length; index += size) {
+    const items = list.slice(index, index + size);
+    const severity = items.some((a) => a.sev === "crit")
+      ? "crit"
+      : items.some((a) => a.sev === "warn")
+        ? "warn"
+        : "watch";
+    pages.push({
+      items,
+      severity,
+      dwellMs: alertDwellMs(severity, speedPreset),
+      startIndex: index,
+      endIndex: index + items.length - 1,
+    });
+  }
+  return pages;
+}

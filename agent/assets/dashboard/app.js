@@ -1,12 +1,18 @@
 import {
+  ALERT_COLUMN_OPTIONS,
+  ALERT_SPEED_OPTIONS,
   DEFAULT_PROCESS_VIEW,
   HISTORY_WINDOWS,
+  LAYOUT_MODES,
   PROCESS_VIEWS,
   PROCESS_VIEW_DESCRIPTIONS,
+  ROLLING_INTERVAL_OPTIONS,
   advancedDocumentApplyAllowed,
+  alertDwellMs,
   brokenSettingsControls,
   availableSettingsTabs,
   buildFilesystemSparklineSeries,
+  deriveStatusAlerts,
   describeDiskCoverage,
   describeFilesystemFreshness,
   describeImportPlan,
@@ -14,6 +20,7 @@ import {
   describeOtelCoverage,
   describeSamplerHealth,
   disabledMetricsFromSelection,
+  effectiveAlertColumns,
   evaluateSampleStaleness,
   exportFilenameFrom,
   fallbackWindowKey,
@@ -31,6 +38,7 @@ import {
   groupSensorsByChip,
   groupSensorsForDisplay,
   classifySensorSubsystem,
+  isCockpitLayout,
   isCoreLikeSensor,
   formatPressureValue,
   formatResourceAttributes,
@@ -44,6 +52,7 @@ import {
   naturalProcessSort,
   normalizeHistorySamples,
   otelCapabilityFrom,
+  paginateStatusAlerts,
   parseResourceAttributes,
   parseThermalExtraChips,
   partitionFilesystems,
@@ -102,6 +111,11 @@ const MIN_STACKED_BAR_WIDTH = 12;
 const BAR_CHART_SIDE_PADDING = 70;
 const STORAGE_KEYS = {
   theme: "tinytop.theme",
+  layout: "tinytop.layout",
+  alertColumns: "tinytop.alertColumns",
+  alertSpeed: "tinytop.alertSpeed",
+  thermalRollSec: "tinytop.thermalRollSec",
+  secondaryRollSec: "tinytop.secondaryRollSec",
   graphMode: "tinytop.graphMode",
   historyWindow: "tinytop.historyWindow",
   visibleSeries: "tinytop.visibleSeries",
@@ -121,15 +135,26 @@ const STORAGE_KEYS = {
   settingsSubTabs: "tinytop.settingsSubTabs",
 };
 const THEMES = new Set(["midnight", "matrix", "aurora", "solar", "ember", "thermal"]);
+const LAYOUT_SET = new Set(LAYOUT_MODES);
+const ALERT_COLUMNS_SET = new Set(ALERT_COLUMN_OPTIONS);
+const ALERT_SPEED_SET = new Set(ALERT_SPEED_OPTIONS);
+const ROLLING_INTERVAL_SET = new Set(ROLLING_INTERVAL_OPTIONS);
 const THERMAL_VIEW_MODES = new Set(["cards", "grouped", "trends", "arcs", "leds"]);
 const THERMAL_SORT_MODES = new Set(["headroom", "temp"]);
 const THERMAL_HISTORY_MAX_POINTS = 40;
+const COCKPIT_THERMAL_SLIDES = ["Hottest", "CPU Heatmap", "LED Meters", "Power & Board"];
+const COCKPIT_SECONDARY_SLIDES = ["Filesystems", "Disk & Net I/O", "PSI & Runtime"];
 const THEME_ALIASES = new Map([
   ["dark", "midnight"],
   ["light", "solar"],
 ]);
 const IS_EMBED_VIEW = DASHBOARD_URL.pathname.endsWith("/embed") || DASHBOARD_URL.searchParams.get("embed") === "1";
 const REQUESTED_THEME = normalizeThemeRequest(DASHBOARD_URL.searchParams.get("theme"));
+const REQUESTED_LAYOUT = (() => {
+  const raw = (DASHBOARD_URL.searchParams.get("view") ?? DASHBOARD_URL.searchParams.get("layout") ?? "").trim().toLowerCase();
+  if (raw === "cockpit") return "bento";
+  return LAYOUT_SET.has(raw) ? raw : null;
+})();
 const GRAPH_MODES = {
   line: "Line graph",
   area: "Area graph",
@@ -212,6 +237,7 @@ applyEmbedShellMode();
 
 const DEFAULT_DAEMON_SETTINGS = {
   defaultTheme: "midnight",
+  defaultLayout: "standard",
   defaultGraphMode: "line",
   pollIntervalMs: DEFAULT_POLL_MS,
   defaultHistoryWindow: "live",
@@ -282,7 +308,10 @@ const DEFAULT_DAEMON_SETTINGS = {
     pressureCritical: 25,
   },
   enabledSections: {
+    status: true,
     overview: true,
+    gpu: true,
+    thermals: true,
     history: true,
     filesystem: true,
     pressure: true,
@@ -360,6 +389,24 @@ const state = {
   advancedValidationSucceeded: false,
   otelResourceAttributeErrors: [],
   theme: "midnight",
+  layout: "standard",
+  lastCockpitLayout: "bento",
+  alertColumns: 3,
+  alertSpeed: "priority",
+  thermalRollSec: 0,
+  secondaryRollSec: 0,
+  cockpitAlertPage: 0,
+  cockpitAlertElapsedMs: 0,
+  cockpitAlertPaused: false,
+  cockpitAlertHover: false,
+  cockpitThermalSlide: 0,
+  cockpitThermalElapsedMs: 0,
+  cockpitThermalHover: false,
+  cockpitSecondarySlide: 0,
+  cockpitSecondaryElapsedMs: 0,
+  cockpitSecondaryHover: false,
+  cockpitProcSort: "cpu",
+  cockpitCarouselTimer: null,
   graphMode: "line",
   historyWindowKey: "live",
   visibleSeries: new Set(HISTORY_METRICS.map((metric) => metric.key)),
@@ -557,11 +604,29 @@ const elements = {
   closeSettingsButton: document.querySelector("#close-settings-button"),
   cancelSettingsButton: document.querySelector("#cancel-settings-button"),
   browserThemeSetting: document.querySelector("#browser-theme-setting"),
+  browserLayoutSetting: document.querySelector("#browser-layout-setting"),
+  browserAlertColumnsSetting: document.querySelector("#browser-alert-columns-setting"),
+  browserAlertSpeedSetting: document.querySelector("#browser-alert-speed-setting"),
+  browserThermalRollSetting: document.querySelector("#browser-thermal-roll-setting"),
+  browserSecondaryRollSetting: document.querySelector("#browser-secondary-roll-setting"),
   browserGraphSetting: document.querySelector("#browser-graph-setting"),
   browserHistoryWindowSetting: document.querySelector("#browser-history-window-setting"),
   thresholdPreset: document.querySelector("#threshold-preset"),
   daemonDefaultTheme: document.querySelector("#daemon-default-theme"),
+  daemonDefaultLayout: document.querySelector("#daemon-default-layout"),
   daemonDefaultGraph: document.querySelector("#daemon-default-graph"),
+  layoutButtons: Array.from(document.querySelectorAll("[data-layout-option]")),
+  fullscreenButton: document.querySelector("#fullscreen-button"),
+  cockpitRoot: document.querySelector("#cockpit-root"),
+  cockpitWorkspace: document.querySelector("#cockpit-workspace"),
+  cockpitVersionTag: document.querySelector("#cockpit-version-tag"),
+  cockpitLivePill: document.querySelector("#cockpit-live-pill"),
+  cockpitLiveLabel: document.querySelector("#cockpit-live-label"),
+  cockpitHostMeta: document.querySelector("#cockpit-host-meta"),
+  cockpitIoChip: document.querySelector("#cockpit-io-chip"),
+  cockpitSettingsButton: document.querySelector("#cockpit-settings-button"),
+  cockpitPauseButton: document.querySelector("#cockpit-pause-button"),
+  cockpitFullscreenButton: document.querySelector("#cockpit-fullscreen-button"),
   daemonDefaultWindow: document.querySelector("#daemon-default-window"),
   daemonPollInterval: document.querySelector("#daemon-poll-interval"),
   daemonRetentionHours: document.querySelector("#daemon-retention-hours"),
@@ -636,7 +701,10 @@ const elements = {
   daemonPressureWarn: document.querySelector("#daemon-pressure-warn"),
   daemonPressureCritical: document.querySelector("#daemon-pressure-critical"),
   daemonRedactionDefault: document.querySelector("#daemon-redaction-default"),
+  daemonSectionStatus: document.querySelector("#daemon-section-status"),
   daemonSectionOverview: document.querySelector("#daemon-section-overview"),
+  daemonSectionGpu: document.querySelector("#daemon-section-gpu"),
+  daemonSectionThermals: document.querySelector("#daemon-section-thermals"),
   daemonSectionHistory: document.querySelector("#daemon-section-history"),
   daemonSectionFilesystem: document.querySelector("#daemon-section-filesystem"),
   daemonSectionPressure: document.querySelector("#daemon-section-pressure"),
@@ -870,6 +938,7 @@ function settingsFormControls() {
   return [
     elements.thresholdPreset,
     elements.daemonDefaultTheme,
+    elements.daemonDefaultLayout,
     elements.daemonDefaultGraph,
     elements.daemonDefaultWindow,
     elements.daemonPollInterval,
@@ -922,7 +991,10 @@ function settingsFormControls() {
     elements.daemonPressureWarn,
     elements.daemonPressureCritical,
     elements.daemonRedactionDefault,
+    elements.daemonSectionStatus,
     elements.daemonSectionOverview,
+    elements.daemonSectionGpu,
+    elements.daemonSectionThermals,
     elements.daemonSectionHistory,
     elements.daemonSectionFilesystem,
     elements.daemonSectionPressure,
@@ -952,6 +1024,70 @@ function applyTheme(theme, { persist = true } = {}) {
   setControlValue(elements.browserThemeSetting, nextTheme);
   if (persist) storeValue(STORAGE_KEYS.theme, nextTheme);
   redrawCharts();
+  if (isCockpitLayout(state.layout)) renderCockpit(state.lastSnapshot);
+}
+
+function applyLayout(layout, { persist = true } = {}) {
+  const nextLayout = LAYOUT_SET.has(layout) ? layout : "standard";
+  state.layout = nextLayout;
+  if (isCockpitLayout(nextLayout)) state.lastCockpitLayout = nextLayout;
+  document.body.dataset.layout = nextLayout;
+  syncPressed(elements.layoutButtons, "layoutOption", nextLayout);
+  setControlValue(elements.browserLayoutSetting, nextLayout);
+  if (elements.cockpitRoot) setHidden(elements.cockpitRoot, !isCockpitLayout(nextLayout));
+  if (persist) storeValue(STORAGE_KEYS.layout, nextLayout);
+  syncCockpitCarouselTimer();
+  if (isCockpitLayout(nextLayout)) {
+    renderCockpit(state.lastSnapshot);
+  } else {
+    state.historyChartInstance?.resize();
+    redrawCharts();
+  }
+}
+
+function setAlertColumns(columns, { persist = true } = {}) {
+  const str = ALERT_COLUMNS_SET.has(String(columns)) ? String(columns) : "3";
+  state.alertColumns = Number(str);
+  state.cockpitAlertPage = 0;
+  state.cockpitAlertElapsedMs = 0;
+  setControlValue(elements.browserAlertColumnsSetting, str);
+  if (persist) storeValue(STORAGE_KEYS.alertColumns, str);
+  if (isCockpitLayout(state.layout)) renderCockpit(state.lastSnapshot);
+}
+
+function setAlertSpeed(speed, { persist = true } = {}) {
+  const next = ALERT_SPEED_SET.has(speed) ? speed : "priority";
+  state.alertSpeed = next;
+  state.cockpitAlertElapsedMs = 0;
+  setControlValue(elements.browserAlertSpeedSetting, next);
+  if (persist) storeValue(STORAGE_KEYS.alertSpeed, next);
+  if (isCockpitLayout(state.layout)) renderCockpit(state.lastSnapshot);
+}
+
+function setThermalRollSec(seconds, { persist = true } = {}) {
+  const str = ROLLING_INTERVAL_SET.has(String(seconds)) ? String(seconds) : "0";
+  state.thermalRollSec = Number(str);
+  state.cockpitThermalElapsedMs = 0;
+  setControlValue(elements.browserThermalRollSetting, str);
+  if (persist) storeValue(STORAGE_KEYS.thermalRollSec, str);
+  if (isCockpitLayout(state.layout)) renderCockpit(state.lastSnapshot);
+}
+
+function setSecondaryRollSec(seconds, { persist = true } = {}) {
+  const str = ROLLING_INTERVAL_SET.has(String(seconds)) ? String(seconds) : "0";
+  state.secondaryRollSec = Number(str);
+  state.cockpitSecondaryElapsedMs = 0;
+  setControlValue(elements.browserSecondaryRollSetting, str);
+  if (persist) storeValue(STORAGE_KEYS.secondaryRollSec, str);
+  if (isCockpitLayout(state.layout)) renderCockpit(state.lastSnapshot);
+}
+
+function toggleFullscreen() {
+  if (!document.fullscreenElement) {
+    document.documentElement.requestFullscreen?.().catch(() => {});
+  } else {
+    document.exitFullscreen?.().catch(() => {});
+  }
 }
 
 function setGraphMode(mode, { persist = true } = {}) {
@@ -2510,7 +2646,9 @@ function renderGpus(gpus) {
   if (!elements.gpuPanel) return;
   elements.gpuPanel.hidden = list.length === 0;
   elements.gpuPanel.dataset.hasGpu = String(list.length > 0);
-  if (state.daemonSettings.enabledSections.overview === false) elements.gpuPanel.hidden = true;
+  if (state.daemonSettings.enabledSections.overview === false || state.daemonSettings.enabledSections.gpu === false) {
+    elements.gpuPanel.hidden = true;
+  }
   setText(elements.gpuCount, `${list.length} ${list.length === 1 ? "adapter" : "adapters"}`);
   if (!elements.gpuAdapters) return;
 
@@ -2572,7 +2710,9 @@ function renderThermals(sensors, options) {
   if (state) state.renderedSensors = list;
   elements.thermalPanel.hidden = list.length === 0;
   elements.thermalPanel.dataset.hasThermal = String(list.length > 0);
-  if (state.daemonSettings.enabledSections.overview === false) elements.thermalPanel.hidden = true;
+  if (state.daemonSettings.enabledSections.overview === false || state.daemonSettings.enabledSections.thermals === false) {
+    elements.thermalPanel.hidden = true;
+  }
   setText(elements.thermalCount, `${list.length} ${list.length === 1 ? "sensor" : "sensors"}`);
 
   const validModes = new Set(["cards", "grouped", "trends", "arcs", "leds"]);
@@ -3621,6 +3761,7 @@ function renderSnapshot(snapshot) {
     renderSnapshotDetails(snapshot);
   }
   redrawCharts();
+  if (isCockpitLayout(state.layout)) renderCockpit(snapshot);
 }
 
 function formatRuntimeSummary(runtime) {
@@ -3825,6 +3966,7 @@ function validateDaemonSettings(settings = collectDaemonSettingsFromForm()) {
 function renderEffectiveSettings(settings = collectDaemonSettingsFromForm()) {
   if (!elements.effectiveSettingsReadout) return;
   const activeTheme = state.theme === settings.defaultTheme ? settings.defaultTheme : `${state.theme} over ${settings.defaultTheme}`;
+  const activeLayout = state.layout === settings.defaultLayout ? settings.defaultLayout : `${state.layout} over ${settings.defaultLayout}`;
   const historyEntries = state.retentionLadderAvailable
     ? [
         ["L1", `${settings.retentionLadder.l1.keepDays} d`],
@@ -3846,6 +3988,7 @@ function renderEffectiveSettings(settings = collectDaemonSettingsFromForm()) {
   elements.effectiveSettingsReadout.replaceChildren(
     ...[
       ["Theme", activeTheme],
+      ["Layout", activeLayout],
       ["Graph", state.graphMode],
       ["Window", state.historyWindowKey],
       ["Refresh", `${settings.pollIntervalMs} ms`],
@@ -3923,11 +4066,16 @@ function applyEnabledSections(settings) {
     ...(settings.enabledSections ?? {}),
   };
 
+  if (elements.operatorStatus) {
+    setHidden(elements.operatorStatus, enabledSections.status === false);
+  }
+
   for (const [section, nodes] of Object.entries(elements.sectionNodes)) {
     const enabled = Boolean(enabledSections[section]);
     for (const node of nodes) {
-      const gpuUnavailable = node === elements.gpuPanel && node.dataset.hasGpu !== "true";
-      const thermalUnavailable = node === elements.thermalPanel && node.dataset.hasThermal !== "true";
+      const gpuUnavailable = node === elements.gpuPanel && (node.dataset.hasGpu !== "true" || enabledSections.gpu === false);
+      const thermalUnavailable =
+        node === elements.thermalPanel && (node.dataset.hasThermal !== "true" || enabledSections.thermals === false);
       setHidden(node, !enabled || gpuUnavailable || thermalUnavailable);
     }
   }
@@ -3936,6 +4084,8 @@ function applyEnabledSections(settings) {
     const enabled = Boolean(enabledSections[link.dataset.sectionLink]);
     setHidden(link, !enabled);
   }
+
+  if (isCockpitLayout(state.layout)) renderCockpit(state.lastSnapshot);
 }
 
 function populateDaemonSettings(settings, { resetBaseline = true } = {}) {
@@ -3949,6 +4099,7 @@ function populateDaemonSettings(settings, { resetBaseline = true } = {}) {
 
   setControlValue(elements.thresholdPreset, settingsThresholdPreset(nextSettings));
   setControlValue(elements.daemonDefaultTheme, nextSettings.defaultTheme);
+  setControlValue(elements.daemonDefaultLayout, nextSettings.defaultLayout ?? "standard");
   setControlValue(elements.daemonDefaultGraph, nextSettings.defaultGraphMode);
   setControlValue(elements.daemonDefaultWindow, nextSettings.defaultHistoryWindow);
   setControlValue(elements.daemonPollInterval, nextSettings.pollIntervalMs);
@@ -4025,7 +4176,10 @@ function populateDaemonSettings(settings, { resetBaseline = true } = {}) {
   setControlValue(elements.daemonPressureWarn, nextSettings.thresholds.pressureWarn);
   setControlValue(elements.daemonPressureCritical, nextSettings.thresholds.pressureCritical);
   setCheckboxValue(elements.daemonRedactionDefault, nextSettings.redactionDefault);
+  setCheckboxValue(elements.daemonSectionStatus, nextSettings.enabledSections.status !== false);
   setCheckboxValue(elements.daemonSectionOverview, nextSettings.enabledSections.overview);
+  setCheckboxValue(elements.daemonSectionGpu, nextSettings.enabledSections.gpu !== false);
+  setCheckboxValue(elements.daemonSectionThermals, nextSettings.enabledSections.thermals !== false);
   setCheckboxValue(elements.daemonSectionHistory, nextSettings.enabledSections.history);
   setCheckboxValue(elements.daemonSectionFilesystem, nextSettings.enabledSections.filesystem);
   setCheckboxValue(elements.daemonSectionPressure, nextSettings.enabledSections.pressure);
@@ -4055,10 +4209,14 @@ function daemonSettingsControlManifest() {
     ["Processes", elements.daemonTopProcessCount],
     ["Include container mounts", elements.daemonIncludeContainerMounts],
     ["Default theme", elements.daemonDefaultTheme],
+    ["Default layout", elements.daemonDefaultLayout],
     ["Default graph", elements.daemonDefaultGraph],
     ["Default window", elements.daemonDefaultWindow],
     ["Redact by default", elements.daemonRedactionDefault],
+    ["Show status", elements.daemonSectionStatus],
     ["Show overview", elements.daemonSectionOverview],
+    ["Show GPU", elements.daemonSectionGpu],
+    ["Show thermals", elements.daemonSectionThermals],
     ["Show history", elements.daemonSectionHistory],
     ["Show filesystem", elements.daemonSectionFilesystem],
     ["Show pressure", elements.daemonSectionPressure],
@@ -4411,6 +4569,7 @@ function collectDaemonSettingsFromForm() {
   return {
     ...cloneSettings(state.daemonSettings),
     defaultTheme: elements.daemonDefaultTheme?.value ?? "midnight",
+    defaultLayout: elements.daemonDefaultLayout?.value ?? "standard",
     defaultGraphMode: elements.daemonDefaultGraph?.value ?? "line",
     defaultHistoryWindow: elements.daemonDefaultWindow?.value ?? "live",
     pollIntervalMs: numberControlValue(elements.daemonPollInterval, DEFAULT_POLL_MS),
@@ -4446,7 +4605,10 @@ function collectDaemonSettingsFromForm() {
       pressureCritical: numberControlValue(elements.daemonPressureCritical, 25),
     },
     enabledSections: {
+      status: Boolean(elements.daemonSectionStatus?.checked),
       overview: Boolean(elements.daemonSectionOverview?.checked),
+      gpu: Boolean(elements.daemonSectionGpu?.checked),
+      thermals: Boolean(elements.daemonSectionThermals?.checked),
       history: Boolean(elements.daemonSectionHistory?.checked),
       filesystem: Boolean(elements.daemonSectionFilesystem?.checked),
       pressure: Boolean(elements.daemonSectionPressure?.checked),
@@ -4482,6 +4644,13 @@ function syncProcessControls() {
 function applyInitialBrowserSettings(settings) {
   const graphModes = new Set(Object.keys(GRAPH_MODES));
   applyTheme(REQUESTED_THEME ?? readStoredValue(STORAGE_KEYS.theme, settings.defaultTheme, THEMES), { persist: false });
+  setAlertColumns(readStoredValue(STORAGE_KEYS.alertColumns, "3", ALERT_COLUMNS_SET), { persist: false });
+  setAlertSpeed(readStoredValue(STORAGE_KEYS.alertSpeed, "priority", ALERT_SPEED_SET), { persist: false });
+  setThermalRollSec(readStoredValue(STORAGE_KEYS.thermalRollSec, "0", ROLLING_INTERVAL_SET), { persist: false });
+  setSecondaryRollSec(readStoredValue(STORAGE_KEYS.secondaryRollSec, "0", ROLLING_INTERVAL_SET), { persist: false });
+  applyLayout(REQUESTED_LAYOUT ?? readStoredValue(STORAGE_KEYS.layout, settings.defaultLayout ?? "standard", LAYOUT_SET), {
+    persist: false,
+  });
   setGraphMode(readStoredValue(STORAGE_KEYS.graphMode, settings.defaultGraphMode, graphModes), { persist: false });
   setHistoryWindow(readStoredValue(STORAGE_KEYS.historyWindow, settings.defaultHistoryWindow, HISTORY_WINDOW_KEYS), {
     fetch: false,
@@ -5364,6 +5533,9 @@ function setHistoryWindow(key, { fetch = true, persist = true } = {}) {
 
 function setPaused(paused) {
   state.paused = paused;
+  if (elements.cockpitLivePill) elements.cockpitLivePill.dataset.paused = String(paused);
+  setText(elements.cockpitLiveLabel, paused ? "Paused" : "Live");
+  setText(elements.cockpitPauseButton, paused ? "Resume" : "Pause");
   if (paused) {
     setLiveStatus("", "Paused");
     elements.pauseButton.innerHTML = `
@@ -5506,6 +5678,27 @@ elements.settingsDialog?.addEventListener("click", (event) => {
 elements.browserThemeSetting?.addEventListener("change", () => {
   applyTheme(elements.browserThemeSetting.value);
   renderEffectiveSettings();
+});
+
+elements.browserLayoutSetting?.addEventListener("change", () => {
+  applyLayout(elements.browserLayoutSetting.value);
+  renderEffectiveSettings();
+});
+
+elements.browserAlertColumnsSetting?.addEventListener("change", () => {
+  setAlertColumns(elements.browserAlertColumnsSetting.value);
+});
+
+elements.browserAlertSpeedSetting?.addEventListener("change", () => {
+  setAlertSpeed(elements.browserAlertSpeedSetting.value);
+});
+
+elements.browserThermalRollSetting?.addEventListener("change", () => {
+  setThermalRollSec(elements.browserThermalRollSetting.value);
+});
+
+elements.browserSecondaryRollSetting?.addEventListener("change", () => {
+  setSecondaryRollSec(elements.browserSecondaryRollSetting.value);
 });
 
 elements.browserGraphSetting?.addEventListener("change", () => {
@@ -5843,9 +6036,1344 @@ elements.historyChart?.addEventListener("keydown", (event) => {
   }
 });
 
+function cockpitSvgEl(tag, attrs = {}) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+  return el;
+}
+
+function cockpitRingSvg(percent, color, className = "cockpit-mini-ring", strokeWidth = 5) {
+  const r = 18;
+  const c = 2 * Math.PI * r;
+  const dash = (clampPercent(percent) / 100) * c;
+  const svg = cockpitSvgEl("svg", { class: className, viewBox: "0 0 44 44", "aria-hidden": "true" });
+  svg.append(
+    cockpitSvgEl("circle", {
+      cx: 22,
+      cy: 22,
+      r,
+      fill: "none",
+      stroke: "rgba(148, 163, 184, 0.16)",
+      "stroke-width": strokeWidth,
+    }),
+    cockpitSvgEl("circle", {
+      cx: 22,
+      cy: 22,
+      r,
+      fill: "none",
+      stroke: color,
+      "stroke-width": strokeWidth,
+      "stroke-linecap": "round",
+      "stroke-dasharray": `${dash.toFixed(1)} ${c.toFixed(1)}`,
+      transform: "rotate(-90 22 22)",
+    }),
+  );
+  return svg;
+}
+
+function cockpitSparkSvg(values, color) {
+  const w = 150;
+  const h = 22;
+  const arr = Array.isArray(values) && values.length > 1 ? values.slice(-40) : [0, 0];
+  const pts = arr
+    .map((v, i) => {
+      const x = (i / Math.max(1, arr.length - 1)) * w;
+      const y = h - 2 - (clampPercent(v) / 100) * (h - 4);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(" ");
+  const svg = cockpitSvgEl("svg", {
+    class: "cockpit-kpi-spark",
+    viewBox: `0 0 ${w} ${h}`,
+    preserveAspectRatio: "none",
+    "aria-hidden": "true",
+  });
+  svg.append(
+    cockpitSvgEl("polygon", { points: `0,${h} ${pts} ${w},${h}`, fill: color, "fill-opacity": "0.14" }),
+    cockpitSvgEl("polyline", { points: pts, fill: "none", stroke: color, "stroke-width": "1.8", "stroke-linejoin": "round" }),
+  );
+  return svg;
+}
+
+function cockpitHistorySvg() {
+  const w = 620;
+  const h = 175;
+  const padL = 28;
+  const padR = 8;
+  const padT = 8;
+  const padB = 16;
+  const cw = w - padL - padR;
+  const ch = h - padT - padB;
+  const svg = cockpitSvgEl("svg", {
+    class: "cockpit-chart-svg",
+    viewBox: `0 0 ${w} ${h}`,
+    preserveAspectRatio: "none",
+    role: "img",
+    "aria-label": "Live system telemetry history",
+  });
+  for (const pct of [0, 25, 50, 75, 100]) {
+    const y = padT + ch - (pct / 100) * ch;
+    svg.append(
+      cockpitSvgEl("line", {
+        x1: padL,
+        y1: y,
+        x2: w - padR,
+        y2: y,
+        stroke: "rgba(148, 163, 184, 0.14)",
+        ...(pct === 75 ? { "stroke-dasharray": "4 3" } : {}),
+      }),
+    );
+    const label = cockpitSvgEl("text", {
+      x: padL - 4,
+      y: y + 3,
+      "text-anchor": "end",
+      fill: "var(--subtle)",
+      "font-size": "8.5",
+      "font-family": "ui-monospace, SFMono-Regular, Menlo, monospace",
+    });
+    label.textContent = `${pct}%`;
+    svg.append(label);
+  }
+  const seriesDefs = [
+    ["cpu", "var(--chart-cpu)", ""],
+    ["ram", "var(--chart-ram)", ""],
+    ["load", "var(--chart-load)", "4 3"],
+    ["swap", "var(--chart-swap)", ""],
+  ];
+  for (const [key, color, dash] of seriesDefs) {
+    const arr = (state.history[key] ?? []).slice(-60);
+    if (arr.length < 2) continue;
+    const pts = arr
+      .map((v, i) => {
+        const x = padL + (i / (arr.length - 1)) * cw;
+        const y = padT + ch - (clampPercent(v) / 100) * ch;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+    if (key === "cpu") {
+      svg.append(
+        cockpitSvgEl("polygon", {
+          points: `${padL},${padT + ch} ${pts} ${w - padR},${padT + ch}`,
+          fill: color,
+          "fill-opacity": "0.09",
+        }),
+      );
+    }
+    svg.append(
+      cockpitSvgEl("polyline", {
+        points: pts,
+        fill: "none",
+        stroke: color,
+        "stroke-width": key === "cpu" ? "2.2" : "1.6",
+        ...(dash ? { "stroke-dasharray": dash } : {}),
+        "stroke-linejoin": "round",
+      }),
+    );
+  }
+  return svg;
+}
+
+function cockpitTempColor(tier) {
+  if (tier === "critical") return "var(--red)";
+  if (tier === "hot") return "#fb923c";
+  if (tier === "warm") return "var(--amber)";
+  return "var(--cyan)";
+}
+
+function drillDownFromCockpit(sectionKey) {
+  applyLayout("standard");
+  const targetIdMap = {
+    overview: "overview",
+    gpu: "gpu-panel",
+    thermals: "thermal-panel",
+    history: "history",
+    filesystem: "filesystem",
+    pressure: "pressure",
+    processes: "processes",
+  };
+  const target = document.getElementById(targetIdMap[sectionKey] ?? "overview");
+  target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+}
+
+function buildCockpitCardHead(titleText, drillSection, rightEl) {
+  const head = document.createElement("div");
+  head.className = "cockpit-card-head";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "cockpit-card-title";
+  btn.dataset.cockpitDrill = drillSection;
+  btn.textContent = `${titleText} ↗`;
+  head.append(btn);
+  if (rightEl) head.append(rightEl);
+  return head;
+}
+
+function buildCockpitStatusCard(snapshot) {
+  const staleMsg =
+    elements.stalenessBanner && !elements.stalenessBanner.hidden ? elements.stalenessBanner.textContent?.trim() : "";
+  const alerts = deriveStatusAlerts(snapshot, state.daemonSettings.thresholds, {
+    thermalHistory: state.thermalHistory,
+    staleMessage: staleMsg || undefined,
+  });
+  const cols = effectiveAlertColumns(state.alertColumns, window.innerWidth);
+
+  const card = document.createElement("section");
+  card.className = "cockpit-card cockpit-status-card";
+  card.id = "cockpit-status-card";
+  card.onmouseenter = () => {
+    state.cockpitAlertHover = true;
+  };
+  card.onmouseleave = () => {
+    state.cockpitAlertHover = false;
+  };
+
+  const colSeg = document.createElement("div");
+  colSeg.className = "cockpit-seg";
+  colSeg.title = "Preferred alert columns (auto-scales on narrow windows)";
+  for (const n of [1, 2, 3]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.cockpitAlertCols = String(n);
+    b.setAttribute("aria-pressed", String(state.alertColumns === n));
+    b.textContent = `${n}c`;
+    colSeg.append(b);
+  }
+
+  if (alerts.length === 0) {
+    card.dataset.severity = "ok";
+    const top = document.createElement("div");
+    top.className = "cockpit-status-top";
+    const kicker = document.createElement("div");
+    kicker.className = "cockpit-status-kicker";
+    const badge = document.createElement("span");
+    badge.className = "cockpit-sev-badge";
+    badge.textContent = "✓ ALL GOOD";
+    const lbl = document.createElement("span");
+    lbl.textContent = "System Status";
+    lbl.style.color = "var(--green)";
+    kicker.append(badge, lbl);
+    top.append(kicker, colSeg);
+
+    const sensors = Array.isArray(snapshot?.sensors) ? snapshot.sensors : [];
+    const tSummary = summarizeSensors(sensors);
+    const rootFs = snapshot ? rootFilesystem(snapshot.filesystems) : null;
+    const lagText =
+      typeof state.samplerHealth?.lagMs === "number" ? `Lag ${Math.round(state.samplerHealth.lagMs)}ms` : "Live";
+
+    const okTiles = [
+      {
+        tag: "✓ ALL GOOD",
+        title: "All Systems Nominal",
+        detail: `0 critical · 0 warnings · ${lagText}`,
+        metric: "OK",
+        target: "overview",
+      },
+      {
+        tag: "COMPUTE & RAM",
+        title: "Headroom Healthy",
+        detail: snapshot
+          ? `CPU ${formatPercent(snapshot.cpu.usagePercent)} · RAM ${formatPercent(snapshot.memory.usedPercent)} · Load ${snapshot.load.one.toFixed(2)}`
+          : "Waiting for sample",
+        metric: snapshot ? formatPercent(snapshot.cpu.usagePercent) : "—",
+        target: "history",
+      },
+      {
+        tag: "THERMALS & DISK",
+        title:
+          sensors.length > 0
+            ? `${sensors.length} Sensors Cool · Drives OK`
+            : rootFs
+              ? `Root FS ${formatPercent(rootFs.usedPercent)} Used`
+              : "Storage Nominal",
+        detail: tSummary.peak
+          ? `Peak ${tSummary.peak.label || tSummary.peak.id} ${formatSensorValue(tSummary.peak.value)}${rootFs ? ` · Root ${formatPercent(rootFs.usedPercent)}` : ""}`
+          : rootFs
+            ? `${rootFs.mount} on ${rootFs.filesystem}`
+            : "All tracked metrics below warning",
+        metric: tSummary.peak ? `${Math.round(tSummary.peak.value)}°C` : rootFs ? formatPercent(rootFs.usedPercent) : "OK",
+        target: sensors.length > 0 ? "thermals" : "filesystem",
+      },
+    ].slice(0, cols);
+
+    const grid = document.createElement("div");
+    grid.className = "cockpit-alert-grid";
+    grid.dataset.cols = String(okTiles.length);
+    for (const tile of okTiles) {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "cockpit-alert-tile";
+      el.dataset.sev = "ok";
+      el.dataset.cockpitDrill = tile.target;
+      const copy = document.createElement("div");
+      copy.className = "cockpit-alert-copy";
+      const tag = document.createElement("div");
+      tag.className = "cockpit-alert-tag";
+      tag.textContent = tile.tag;
+      const title = document.createElement("div");
+      title.className = "cockpit-alert-title";
+      title.textContent = tile.title;
+      const detail = document.createElement("div");
+      detail.className = "cockpit-alert-detail";
+      detail.textContent = tile.detail;
+      copy.append(tag, title, detail);
+      const metric = document.createElement("div");
+      metric.className = "cockpit-alert-metric";
+      metric.textContent = tile.metric;
+      el.append(copy, metric);
+      grid.append(el);
+    }
+
+    card.append(top, grid);
+    return card;
+  }
+
+  const pages = paginateStatusAlerts(alerts, cols, state.alertSpeed);
+  state.cockpitAlertPage = state.cockpitAlertPage % pages.length;
+  const page = pages[state.cockpitAlertPage];
+  card.dataset.severity = page.severity;
+
+  const critN = alerts.filter((a) => a.sev === "crit").length;
+  const warnN = alerts.filter((a) => a.sev === "warn").length;
+  const watchN = alerts.filter((a) => a.sev === "watch").length;
+  const countsText = [
+    critN ? `${critN} crit` : "",
+    warnN ? `${warnN} warn` : "",
+    watchN ? `${watchN} watch` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const top = document.createElement("div");
+  top.className = "cockpit-status-top";
+  const kicker = document.createElement("div");
+  kicker.className = "cockpit-status-kicker";
+  const badge = document.createElement("span");
+  badge.className = "cockpit-sev-badge";
+  const sevLabel = page.severity === "crit" ? "CRITICAL" : page.severity === "warn" ? "WARNING" : "WATCH";
+  badge.textContent = page.dwellMs ? `${sevLabel} · ${Math.round(page.dwellMs / 1000)}s` : sevLabel;
+  const aware = document.createElement("span");
+  aware.textContent = "BE AWARE OF →";
+  const sub = document.createElement("span");
+  sub.className = "cockpit-card-sub";
+  sub.textContent = `Page ${state.cockpitAlertPage + 1}/${pages.length} · ${countsText}`;
+  kicker.append(badge, aware, sub);
+
+  const ctrl = document.createElement("div");
+  ctrl.className = "cockpit-car-ctrl";
+  ctrl.append(colSeg);
+  if (pages.length > 1) {
+    for (const [label, attr, val, title] of [
+      ["◀", "cockpitAlertNav", "-1", "Previous alert page"],
+      [state.cockpitAlertPaused ? "▶" : "❚❚", "cockpitAlertPause", "1", state.cockpitAlertPaused ? "Resume rotation" : "Pause rotation"],
+      ["▶", "cockpitAlertNav", "1", "Next alert page"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "cockpit-car-btn";
+      b.dataset[attr] = val;
+      b.title = title;
+      b.textContent = label;
+      ctrl.append(b);
+    }
+  }
+  top.append(kicker, ctrl);
+
+  const grid = document.createElement("div");
+  grid.className = "cockpit-alert-grid";
+  grid.dataset.cols = String(Math.min(cols, page.items.length));
+  for (const alert of page.items) {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.className = "cockpit-alert-tile";
+    el.dataset.sev = alert.sev;
+    el.dataset.cockpitDrill = alert.targetSection;
+    const copy = document.createElement("div");
+    copy.className = "cockpit-alert-copy";
+    const tag = document.createElement("div");
+    tag.className = "cockpit-alert-tag";
+    tag.textContent = `${alert.sev.toUpperCase()} · ${alert.targetSection}`;
+    const title = document.createElement("div");
+    title.className = "cockpit-alert-title";
+    title.textContent = alert.title;
+    const detail = document.createElement("div");
+    detail.className = "cockpit-alert-detail";
+    detail.textContent = alert.detail;
+    copy.append(tag, title, detail);
+    const metric = document.createElement("div");
+    metric.className = "cockpit-alert-metric";
+    metric.textContent = alert.metric;
+    el.append(copy, metric);
+    grid.append(el);
+  }
+
+  const queue = document.createElement("div");
+  queue.className = "cockpit-alert-queue";
+  alerts.forEach((alert, idx) => {
+    const pill = document.createElement("button");
+    pill.type = "button";
+    pill.className = "cockpit-q-pill";
+    pill.dataset.sev = alert.sev;
+    pill.dataset.inView = String(idx >= page.startIndex && idx <= page.endIndex);
+    pill.dataset.cockpitAlertPick = String(idx);
+    const dot = document.createElement("span");
+    dot.className = "cockpit-q-dot";
+    const txt = document.createElement("span");
+    txt.textContent = alert.label;
+    pill.append(dot, txt);
+    queue.append(pill);
+  });
+
+  card.append(top, grid, queue);
+  if (pages.length > 1 && page.dwellMs) {
+    const bar = document.createElement("div");
+    bar.className = "cockpit-car-bar";
+    const fill = document.createElement("span");
+    fill.id = "cockpit-alert-progress";
+    fill.style.width = `${clampPercent((state.cockpitAlertElapsedMs / page.dwellMs) * 100).toFixed(1)}%`;
+    bar.append(fill);
+    card.append(bar);
+  }
+  return card;
+}
+
+function buildCockpitKpiCard(title, subText, valueText, detailText, percent, color, historyArr, big = false, drill = "overview") {
+  const card = document.createElement("article");
+  card.className = "cockpit-card cockpit-kpi-card";
+  const top = document.createElement("div");
+  top.className = "cockpit-kpi-top";
+  const tBtn = document.createElement("button");
+  tBtn.type = "button";
+  tBtn.className = "cockpit-card-title";
+  tBtn.dataset.cockpitDrill = drill;
+  tBtn.textContent = title;
+  const sm = document.createElement("small");
+  sm.textContent = subText;
+  top.append(tBtn, sm);
+
+  const mid = document.createElement("div");
+  mid.className = "cockpit-kpi-mid";
+  mid.append(cockpitRingSvg(percent, color, big ? "cockpit-wb-ring" : "cockpit-mini-ring", big ? 4.5 : 5));
+  const valCol = document.createElement("div");
+  valCol.className = "cockpit-kpi-val-col";
+  const val = document.createElement("div");
+  val.className = big ? "cockpit-wb-val" : "cockpit-kpi-val";
+  if (big) val.style.color = color;
+  val.textContent = valueText;
+  const det = document.createElement("div");
+  det.className = "cockpit-kpi-det";
+  det.textContent = detailText;
+  valCol.append(val, det);
+  mid.append(valCol);
+
+  card.append(top, mid);
+  if (!big && Array.isArray(historyArr)) card.append(cockpitSparkSvg(historyArr, color));
+  return card;
+}
+
+function buildCockpitHistoryCard(snapshot) {
+  const card = document.createElement("article");
+  card.className = "cockpit-card";
+  const sub = document.createElement("span");
+  sub.className = "cockpit-card-sub";
+  sub.textContent = `${state.history.cpu.length} pts · ${state.historyWindowKey}`;
+  card.append(buildCockpitCardHead("Live History", "history", sub));
+
+  const wrap = document.createElement("div");
+  wrap.className = "cockpit-chart-wrap";
+  const legend = document.createElement("div");
+  legend.className = "cockpit-chart-legend";
+  const legendEntries = [
+    ["CPU", "var(--chart-cpu)", snapshot ? formatPercent(snapshot.cpu.usagePercent) : "—"],
+    ["RAM", "var(--chart-ram)", snapshot ? formatPercent(snapshot.memory.usedPercent) : "—"],
+    ["SWAP", "var(--chart-swap)", snapshot ? formatPercent(snapshot.swap.usedPercent) : "—"],
+    ["LOAD", "var(--chart-load)", snapshot ? formatPercent(loadPercent(snapshot)) : "—"],
+  ];
+  for (const [name, color, val] of legendEntries) {
+    const item = document.createElement("span");
+    item.className = "cockpit-leg-item";
+    const sw = document.createElement("span");
+    sw.className = "cockpit-leg-sw";
+    sw.style.background = color;
+    const txt = document.createElement("span");
+    txt.textContent = `${name} ${val}`;
+    item.append(sw, txt);
+    legend.append(item);
+  }
+  wrap.append(legend, cockpitHistorySvg());
+  card.append(wrap);
+  return card;
+}
+
+function buildCockpitThermalCard(sensor) {
+  const limits = sensorEffectiveLimits(sensor);
+  const tier = sensorHeadroomTier(sensor);
+  const headroom = sensorHeadroomC(sensor);
+  const col = cockpitTempColor(tier);
+  const pct = sensorScalePercent(sensor.value, sensor) ?? 0;
+  const warnPct = sensorScalePercent(limits.warn, sensor) ?? 0;
+  const critPct = sensorScalePercent(limits.crit, sensor) ?? 0;
+
+  const el = document.createElement("div");
+  el.className = "cockpit-t-card";
+  el.style.setProperty("--t-col", col);
+
+  const row = document.createElement("div");
+  row.className = "cockpit-t-row";
+  const name = document.createElement("span");
+  name.className = "cockpit-t-name";
+  name.textContent = sensor.label || sensor.id || "Sensor";
+  const temp = document.createElement("span");
+  temp.className = "cockpit-t-temp";
+  temp.textContent = formatSensorValue(sensor.value);
+  row.append(name, temp);
+
+  const bar = document.createElement("div");
+  bar.className = "cockpit-t-bar";
+  const fill = document.createElement("div");
+  fill.className = "cockpit-t-fill";
+  fill.style.width = `${pct.toFixed(1)}%`;
+  const wTick = document.createElement("span");
+  wTick.className = "cockpit-t-tick";
+  wTick.style.left = `${warnPct.toFixed(1)}%`;
+  const cTick = document.createElement("span");
+  cTick.className = "cockpit-t-tick";
+  cTick.style.left = `${critPct.toFixed(1)}%`;
+  cTick.style.background = "var(--red)";
+  bar.append(fill, wTick, cTick);
+
+  const foot = document.createElement("div");
+  foot.className = "cockpit-t-foot";
+  const sub = document.createElement("span");
+  sub.textContent = classifySensorSubsystem(sensor);
+  const left = document.createElement("span");
+  left.textContent = headroom <= 0 ? "over crit" : `${Math.round(headroom)}° left`;
+  foot.append(sub, left);
+
+  el.append(row, bar, foot);
+  return el;
+}
+
+function buildCockpitThermalsPanel(snapshot) {
+  const card = document.createElement("article");
+  card.className = "cockpit-card";
+  card.id = "cockpit-thermals-card";
+  card.onmouseenter = () => {
+    state.cockpitThermalHover = true;
+  };
+  card.onmouseleave = () => {
+    state.cockpitThermalHover = false;
+  };
+
+  const slideIndex = state.cockpitThermalSlide % COCKPIT_THERMAL_SLIDES.length;
+  const ctrl = document.createElement("div");
+  ctrl.className = "cockpit-car-ctrl";
+  const prevBtn = document.createElement("button");
+  prevBtn.type = "button";
+  prevBtn.className = "cockpit-car-btn";
+  prevBtn.dataset.cockpitThermalNav = "-1";
+  prevBtn.textContent = "◀";
+  const dots = document.createElement("span");
+  dots.className = "cockpit-car-dots";
+  COCKPIT_THERMAL_SLIDES.forEach((label, idx) => {
+    const dot = document.createElement("button");
+    dot.type = "button";
+    dot.className = "cockpit-car-dot";
+    dot.dataset.cockpitThermalPick = String(idx);
+    dot.title = label;
+    dot.setAttribute("aria-current", String(idx === slideIndex));
+    dots.append(dot);
+  });
+  const nextBtn = document.createElement("button");
+  nextBtn.type = "button";
+  nextBtn.className = "cockpit-car-btn";
+  nextBtn.dataset.cockpitThermalNav = "1";
+  nextBtn.textContent = "▶";
+  ctrl.append(prevBtn, dots, nextBtn);
+
+  card.append(buildCockpitCardHead(`Thermals · ${COCKPIT_THERMAL_SLIDES[slideIndex]}`, "thermals", ctrl));
+
+  const sensors = Array.isArray(snapshot?.sensors) ? snapshot.sensors : [];
+  if (sensors.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "cockpit-empty";
+    empty.textContent = "No thermal sensors reported on this host.";
+    card.append(empty);
+    return card;
+  }
+
+  const ordered = sortSensorsForView(sensors, state.thermalSortMode);
+  if (slideIndex === 1) {
+    const coreSensors = ordered.filter((s) => isCoreLikeSensor(s));
+    const heatList = (coreSensors.length >= 4 ? coreSensors : ordered).slice(0, 16);
+    const strip = document.createElement("div");
+    strip.className = "cockpit-heatmap";
+    for (const s of heatList) {
+      const tier = sensorHeadroomTier(s);
+      const cell = document.createElement("div");
+      cell.className = "cockpit-hm-cell";
+      cell.style.background =
+        tier === "critical"
+          ? "rgba(239, 68, 68, 0.32)"
+          : tier === "hot"
+            ? "rgba(251, 146, 60, 0.28)"
+            : tier === "warm"
+              ? "rgba(245, 158, 11, 0.22)"
+              : "rgba(56, 189, 248, 0.16)";
+      const sp = document.createElement("span");
+      sp.textContent = shortCoreLabel(s.label || s.id || "");
+      const st = document.createElement("strong");
+      st.textContent = `${Math.round(s.value)}°`;
+      cell.append(sp, st);
+      strip.append(cell);
+    }
+    const grid = document.createElement("div");
+    grid.className = "cockpit-thermal-grid";
+    for (const s of ordered.slice(0, 4)) grid.append(buildCockpitThermalCard(s));
+    card.append(strip, grid);
+  } else if (slideIndex === 2) {
+    const list = document.createElement("div");
+    list.className = "cockpit-leds-list";
+    for (const s of ordered.slice(0, 6)) {
+      const tier = sensorHeadroomTier(s);
+      const lit = Math.round(((sensorScalePercent(s.value, s) ?? 0) / 100) * 18);
+      const row = document.createElement("div");
+      row.className = "cockpit-led-row";
+      const nm = document.createElement("span");
+      nm.style.overflow = "hidden";
+      nm.style.textOverflow = "ellipsis";
+      nm.style.whiteSpace = "nowrap";
+      nm.textContent = s.label || s.id || "Sensor";
+      const bar = document.createElement("div");
+      bar.className = "cockpit-led-bar";
+      for (let i = 0; i < 18; i += 1) {
+        const seg = document.createElement("span");
+        seg.className = "cockpit-led-seg";
+        if (i < lit) {
+          seg.style.background = i >= 15 ? "var(--red)" : i >= 11 ? "#fb923c" : i >= 7 ? "var(--amber)" : "var(--cyan)";
+        }
+        bar.append(seg);
+      }
+      const val = document.createElement("strong");
+      val.style.textAlign = "right";
+      val.style.color = cockpitTempColor(tier);
+      val.textContent = `${s.value.toFixed(1)}°`;
+      row.append(nm, bar, val);
+      list.append(row);
+    }
+    card.append(list);
+  } else {
+    const filtered =
+      slideIndex === 3
+        ? ordered.filter((s) => {
+            const sub = classifySensorSubsystem(s);
+            return sub !== "CPU / PMU" && sub !== "SoC / Die";
+          })
+        : ordered;
+    const chosen = (filtered.length > 0 ? filtered : ordered).slice(0, 6);
+    const grid = document.createElement("div");
+    grid.className = "cockpit-thermal-grid";
+    for (const s of chosen) grid.append(buildCockpitThermalCard(s));
+    card.append(grid);
+  }
+
+  if (state.thermalRollSec > 0) {
+    const bar = document.createElement("div");
+    bar.className = "cockpit-car-bar";
+    const fill = document.createElement("span");
+    fill.id = "cockpit-thermal-progress";
+    fill.style.width = `${clampPercent((state.cockpitThermalElapsedMs / (state.thermalRollSec * 1000)) * 100).toFixed(1)}%`;
+    bar.append(fill);
+    card.append(bar);
+  }
+  return card;
+}
+
+function buildCockpitProcessesCard(snapshot, maxRows = 6) {
+  const card = document.createElement("article");
+  card.className = "cockpit-card";
+  const seg = document.createElement("div");
+  seg.className = "cockpit-seg";
+  for (const [k, lbl] of [
+    ["cpu", "CPU"],
+    ["ram", "RAM"],
+    ["gpu", "GPU"],
+  ]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.cockpitProcSort = k;
+    b.setAttribute("aria-pressed", String(state.cockpitProcSort === k));
+    b.textContent = lbl;
+    seg.append(b);
+  }
+  card.append(buildCockpitCardHead("Top Processes", "processes", seg));
+
+  const procs = Array.isArray(snapshot?.processes) ? [...snapshot.processes] : [];
+  if (procs.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "cockpit-empty";
+    empty.textContent = "Waiting for process sample…";
+    card.append(empty);
+    return card;
+  }
+
+  procs.sort((a, b) => {
+    if (state.cockpitProcSort === "ram") return Number(b.rssBytes ?? 0) - Number(a.rssBytes ?? 0);
+    if (state.cockpitProcSort === "gpu") return gpuPercentSortValue(b.gpuPercent) - gpuPercentSortValue(a.gpuPercent);
+    return Number(b.cpuPercent ?? 0) - Number(a.cpuPercent ?? 0);
+  });
+
+  const showGpu = gpuColumnVisible(procs);
+  const table = document.createElement("table");
+  table.className = "cockpit-proc-table";
+  const thead = document.createElement("thead");
+  const hr = document.createElement("tr");
+  for (const [label, cls, width] of [
+    ["PID", "", "48px"],
+    ["Command", "", ""],
+    ["CPU", "num", "96px"],
+    ["RSS", "num", "66px"],
+    ...(showGpu ? [["GPU", "num", "48px"]] : []),
+  ]) {
+    const th = document.createElement("th");
+    if (cls) th.className = cls;
+    if (width) th.style.width = width;
+    th.textContent = label;
+    hr.append(th);
+  }
+  thead.append(hr);
+
+  const tbody = document.createElement("tbody");
+  for (const p of procs.slice(0, maxRows)) {
+    const tr = document.createElement("tr");
+    const tdPid = document.createElement("td");
+    tdPid.style.color = "var(--subtle)";
+    tdPid.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, monospace";
+    tdPid.textContent = String(p.pid);
+
+    const tdCmd = document.createElement("td");
+    const cmdText = p.command || p.name || "-";
+    tdCmd.textContent = cmdText;
+    tdCmd.title = cmdText;
+
+    const tdCpu = document.createElement("td");
+    tdCpu.className = "num";
+    const cpuVal = Number(p.cpuPercent ?? 0);
+    const bar = document.createElement("span");
+    bar.className = "cockpit-proc-bar";
+    const fill = document.createElement("span");
+    fill.style.width = `${clampPercent(cpuVal / 1.5).toFixed(0)}%`;
+    fill.style.background = cpuVal >= 80 ? "#fb923c" : "var(--green)";
+    bar.append(fill);
+    const cpuTxt = document.createElement("span");
+    cpuTxt.textContent = `${cpuVal.toFixed(1)}%`;
+    tdCpu.append(bar, cpuTxt);
+
+    const tdRss = document.createElement("td");
+    tdRss.className = "num";
+    tdRss.style.color = "var(--muted)";
+    tdRss.textContent = formatBytes(p.rssBytes ?? 0);
+
+    tr.append(tdPid, tdCmd, tdCpu, tdRss);
+    if (showGpu) {
+      const tdGpu = document.createElement("td");
+      tdGpu.className = "num";
+      tdGpu.textContent = formatGpuPercent(p.gpuPercent);
+      tr.append(tdGpu);
+    }
+    tbody.append(tr);
+  }
+  table.append(thead, tbody);
+  card.append(table);
+  return card;
+}
+
+function buildCockpitSecondaryCard(snapshot) {
+  const card = document.createElement("article");
+  card.className = "cockpit-card";
+  card.id = "cockpit-secondary-card";
+  card.onmouseenter = () => {
+    state.cockpitSecondaryHover = true;
+  };
+  card.onmouseleave = () => {
+    state.cockpitSecondaryHover = false;
+  };
+
+  const slideIndex = state.cockpitSecondarySlide % COCKPIT_SECONDARY_SLIDES.length;
+  const ctrl = document.createElement("div");
+  ctrl.className = "cockpit-car-ctrl";
+  const prevBtn = document.createElement("button");
+  prevBtn.type = "button";
+  prevBtn.className = "cockpit-car-btn";
+  prevBtn.dataset.cockpitSecNav = "-1";
+  prevBtn.textContent = "◀";
+  const dots = document.createElement("span");
+  dots.className = "cockpit-car-dots";
+  COCKPIT_SECONDARY_SLIDES.forEach((label, idx) => {
+    const dot = document.createElement("button");
+    dot.type = "button";
+    dot.className = "cockpit-car-dot";
+    dot.dataset.cockpitSecPick = String(idx);
+    dot.title = label;
+    dot.setAttribute("aria-current", String(idx === slideIndex));
+    dots.append(dot);
+  });
+  const nextBtn = document.createElement("button");
+  nextBtn.type = "button";
+  nextBtn.className = "cockpit-car-btn";
+  nextBtn.dataset.cockpitSecNav = "1";
+  nextBtn.textContent = "▶";
+  ctrl.append(prevBtn, dots, nextBtn);
+
+  const drillTarget = slideIndex === 0 ? "filesystem" : slideIndex === 2 ? "pressure" : "overview";
+  card.append(buildCockpitCardHead(COCKPIT_SECONDARY_SLIDES[slideIndex], drillTarget, ctrl));
+
+  const stack = document.createElement("div");
+  stack.className = "cockpit-meter-stack";
+
+  if (slideIndex === 0) {
+    const allFs = Array.isArray(snapshot?.filesystems) ? snapshot.filesystems : [];
+    const { visible } = partitionFilesystems(allFs, state.filesystemShowSystem);
+    const list = (visible.length > 0 ? visible : allFs).slice(0, 3);
+    if (list.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "cockpit-empty";
+      empty.textContent = "No filesystems reported.";
+      stack.append(empty);
+    } else {
+      for (const fs of list) {
+        const row = document.createElement("div");
+        const top = document.createElement("div");
+        top.className = "cockpit-meter-top";
+        const left = document.createElement("strong");
+        left.textContent = fs.mount;
+        const right = document.createElement("span");
+        right.style.color = "var(--muted)";
+        right.textContent = `${formatBytes(fs.usedBytes ?? 0)} / ${formatBytes(fs.totalBytes ?? 0)} · ${formatPercent(fs.usedPercent ?? 0)}`;
+        top.append(left, right);
+        const track = document.createElement("div");
+        track.className = "cockpit-meter-track";
+        const fill = document.createElement("div");
+        fill.className = "cockpit-meter-fill";
+        fill.style.width = `${clampPercent(fs.usedPercent ?? 0).toFixed(1)}%`;
+        if ((fs.usedPercent ?? 0) >= state.daemonSettings.thresholds.diskWarn) {
+          fill.style.background = "linear-gradient(90deg, var(--amber), var(--red))";
+        }
+        track.append(fill);
+        row.append(top, track);
+        stack.append(row);
+      }
+    }
+  } else if (slideIndex === 1) {
+    const io = describeIoSummary(snapshot);
+    const grid = document.createElement("div");
+    grid.className = "cockpit-stat-grid";
+    grid.style.gridTemplateColumns = "repeat(2, minmax(0, 1fr))";
+    for (const [lbl, val, sub] of [
+      ["DISK I/O", io.diskValue, io.diskDetail],
+      ["NETWORK I/O", io.networkValue, io.networkDetail],
+    ]) {
+      const chip = document.createElement("div");
+      chip.className = "cockpit-stat-chip";
+      const s = document.createElement("span");
+      s.textContent = lbl;
+      const st = document.createElement("strong");
+      st.textContent = val;
+      const d = document.createElement("div");
+      d.className = "cockpit-kpi-det";
+      d.textContent = sub;
+      chip.append(s, st, d);
+      grid.append(chip);
+    }
+    stack.append(grid);
+  } else {
+    const psiCpu = formatPressureValue(pressureValue(snapshot, "cpu"));
+    const psiMem = formatPressureValue(pressureValue(snapshot, "memory"));
+    const psiIo = formatPressureValue(pressureValue(snapshot, "io"));
+    const hasPsi = psiCpu !== "—" || psiMem !== "—" || psiIo !== "—";
+    const row1 = document.createElement("div");
+    row1.className = "cockpit-stat-grid";
+    const items = hasPsi
+      ? [
+          ["PSI CPU", psiCpu],
+          ["PSI MEM", psiMem],
+          ["PSI I/O", psiIo],
+        ]
+      : [
+          ["LOAD 1/5/15", snapshot ? `${snapshot.load.one.toFixed(1)} · ${snapshot.load.five.toFixed(1)} · ${snapshot.load.fifteen.toFixed(1)}` : "—"],
+          ["THREADS", snapshot ? formatCount(snapshot.load.totalThreads) : "—"],
+          ["UPTIME", snapshot ? formatUptime(snapshot.identity.uptimeSeconds) : "—"],
+        ];
+    for (const [k, v] of items) {
+      const chip = document.createElement("div");
+      chip.className = "cockpit-stat-chip";
+      const s = document.createElement("span");
+      s.textContent = k;
+      const st = document.createElement("strong");
+      st.textContent = v;
+      chip.append(s, st);
+      row1.append(chip);
+    }
+    stack.append(row1);
+  }
+
+  card.append(stack);
+  if (state.secondaryRollSec > 0) {
+    const bar = document.createElement("div");
+    bar.className = "cockpit-car-bar";
+    const fill = document.createElement("span");
+    fill.id = "cockpit-secondary-progress";
+    fill.style.width = `${clampPercent((state.cockpitSecondaryElapsedMs / (state.secondaryRollSec * 1000)) * 100).toFixed(1)}%`;
+    bar.append(fill);
+    card.append(bar);
+  }
+  return card;
+}
+
+function renderCockpit(snapshot) {
+  if (!elements.cockpitWorkspace || !isCockpitLayout(state.layout)) return;
+  const sec = {
+    ...DEFAULT_DAEMON_SETTINGS.enabledSections,
+    ...(state.daemonSettings.enabledSections ?? {}),
+  };
+
+  if (snapshot) {
+    setText(
+      elements.cockpitHostMeta,
+      `${snapshot.identity.hostname} · ${snapshot.identity.distro} · up ${formatUptime(snapshot.identity.uptimeSeconds)}`,
+    );
+    const io = describeIoSummary(snapshot);
+    if (elements.cockpitIoChip) {
+      const hasIo = io.diskValue !== "—" || io.networkValue !== "—";
+      elements.cockpitIoChip.hidden = !hasIo;
+      elements.cockpitIoChip.textContent = `DISK ${io.diskValue} · NET ${io.networkValue}`;
+    }
+  }
+  if (state.versionMetadata?.version) {
+    setText(elements.cockpitVersionTag, `v${state.versionMetadata.version}`);
+  }
+
+  const gpus = Array.isArray(snapshot?.gpus) ? snapshot.gpus : [];
+  const primaryGpu = gpus[0] ?? null;
+  const showGpu = sec.gpu !== false && primaryGpu !== null;
+  const showStatus = sec.status !== false;
+  const showOverview = sec.overview !== false;
+  const showHistory = sec.history !== false;
+  const showThermals = sec.thermals !== false;
+  const showProcesses = sec.processes !== false;
+  const showSecondary = sec.filesystem !== false || sec.pressure !== false;
+
+  const makeKpiNodes = (big) => {
+    const nodes = [];
+    if (showOverview) {
+      const cpu = snapshot?.cpu?.usagePercent ?? 0;
+      const ram = snapshot?.memory?.usedPercent ?? 0;
+      const swap = snapshot?.swap?.usedPercent ?? 0;
+      const loadPct = snapshot ? loadPercent(snapshot) : 0;
+      nodes.push(
+        buildCockpitKpiCard(
+          "CPU",
+          snapshot ? `${snapshot.cpu.cores} cores` : "-",
+          snapshot ? formatPercent(cpu) : "-",
+          snapshot ? `Load ${snapshot.load.one.toFixed(2)} · ${formatCount(snapshot.load.runnable)} run` : "Waiting",
+          cpu,
+          "var(--chart-cpu)",
+          state.history.cpu,
+          big,
+          "overview",
+        ),
+        buildCockpitKpiCard(
+          "RAM",
+          snapshot ? formatBytes(snapshot.memory.totalBytes) : "-",
+          snapshot ? formatPercent(ram) : "-",
+          snapshot ? `${formatBytes(snapshot.memory.usedBytes)} used` : "Waiting",
+          ram,
+          "var(--chart-ram)",
+          state.history.ram,
+          big,
+          "overview",
+        ),
+        buildCockpitKpiCard(
+          "SWAP",
+          snapshot ? formatBytes(snapshot.swap.totalBytes) : "-",
+          snapshot ? formatPercent(swap) : "-",
+          snapshot ? `${formatBytes(snapshot.swap.usedBytes)} used` : "Waiting",
+          swap,
+          "var(--chart-swap)",
+          state.history.swap,
+          big,
+          "overview",
+        ),
+        buildCockpitKpiCard(
+          "LOAD",
+          snapshot ? `${snapshot.cpu.cores} cap` : "-",
+          snapshot ? snapshot.load.one.toFixed(2) : "-",
+          snapshot ? `${formatPercent(loadPct)} capacity` : "Waiting",
+          loadPct,
+          "var(--chart-load)",
+          state.history.load,
+          big,
+          "overview",
+        ),
+      );
+    }
+    if (showGpu) {
+      const gDesc = describeGpuAdapter(primaryGpu);
+      const gBusy = Number.isFinite(Number(primaryGpu.busyPercent)) ? Number(primaryGpu.busyPercent) : 0;
+      const gDetail = [gDesc.memory, gDesc.temperature].filter((v) => v && v !== "—").join(" · ") || gDesc.meta;
+      nodes.push(
+        buildCockpitKpiCard(
+          "GPU",
+          gDesc.name,
+          gDesc.busy,
+          gDetail,
+          gBusy,
+          "#fb923c",
+          null,
+          big,
+          "gpu",
+        ),
+      );
+    }
+    return nodes;
+  };
+
+  const root = document.createElement("div");
+
+  if (state.layout === "mission") {
+    root.className = "cockpit-layout-mission";
+    if (showStatus) root.append(buildCockpitStatusCard(snapshot));
+
+    const leftCards = [];
+    if (showOverview) {
+      const card = document.createElement("article");
+      card.className = "cockpit-card";
+      const cpuVal = snapshot?.cpu?.usagePercent ?? 0;
+      const ramVal = snapshot?.memory?.usedPercent ?? 0;
+      const swapVal = snapshot?.swap?.usedPercent ?? 0;
+      const loadPct = snapshot ? loadPercent(snapshot) : 0;
+      const sub = document.createElement("span");
+      sub.className = "cockpit-card-sub";
+      sub.textContent = snapshot ? `${snapshot.cpu.cores} cores` : "-";
+      card.append(buildCockpitCardHead("Compute & Memory", "overview", sub));
+      const stack = document.createElement("div");
+      stack.className = "cockpit-meter-stack";
+      for (const [label, text, pct, color] of [
+        ["CPU", snapshot ? formatPercent(cpuVal) : "-", cpuVal, "var(--chart-cpu)"],
+        ["RAM", snapshot ? `${formatPercent(ramVal)} (${formatBytes(snapshot.memory.usedBytes)})` : "-", ramVal, "var(--chart-ram)"],
+        ["SWAP", snapshot ? `${formatPercent(swapVal)} (${formatBytes(snapshot.swap.usedBytes)})` : "-", swapVal, "var(--chart-swap)"],
+        ["LOAD", snapshot ? `${snapshot.load.one.toFixed(2)} (${formatPercent(loadPct)})` : "-", loadPct, "var(--chart-load)"],
+      ]) {
+        const row = document.createElement("div");
+        const top = document.createElement("div");
+        top.className = "cockpit-meter-top";
+        const l = document.createElement("span");
+        l.textContent = label;
+        const r = document.createElement("strong");
+        r.style.color = color;
+        r.textContent = text;
+        top.append(l, r);
+        const track = document.createElement("div");
+        track.className = "cockpit-meter-track";
+        const fill = document.createElement("div");
+        fill.className = "cockpit-meter-fill";
+        fill.style.width = `${clampPercent(pct).toFixed(1)}%`;
+        fill.style.background = color;
+        track.append(fill);
+        row.append(top, track);
+        stack.append(row);
+      }
+      card.append(stack);
+      leftCards.push(card);
+    }
+    if (showGpu) {
+      const gDesc = describeGpuAdapter(primaryGpu);
+      const gBusy = Number.isFinite(Number(primaryGpu.busyPercent)) ? Number(primaryGpu.busyPercent) : 0;
+      const gDetail = [gDesc.memory, gDesc.temperature].filter((v) => v && v !== "—").join(" · ") || gDesc.meta;
+      leftCards.push(
+        buildCockpitKpiCard(
+          "GPU",
+          gDesc.name,
+          gDesc.busy,
+          gDetail,
+          gBusy,
+          "#fb923c",
+          null,
+          false,
+          "gpu",
+        ),
+      );
+    }
+
+    const centerCards = [];
+    if (showHistory) centerCards.push(buildCockpitHistoryCard(snapshot));
+    if (showProcesses) centerCards.push(buildCockpitProcessesCard(snapshot, 8));
+
+    const rightCards = [];
+    if (showThermals) rightCards.push(buildCockpitThermalsPanel(snapshot));
+    if (showSecondary) rightCards.push(buildCockpitSecondaryCard(snapshot));
+
+    const columns = [leftCards, centerCards, rightCards].filter((col) => col.length > 0);
+    if (columns.length > 0) {
+      const grid = document.createElement("div");
+      grid.className = "cockpit-mission-grid";
+      grid.dataset.cols = String(columns.length);
+      for (const colCards of columns) {
+        const col = document.createElement("div");
+        col.className = "cockpit-mission-col";
+        col.append(...colCards);
+        grid.append(col);
+      }
+      root.append(grid);
+    }
+  } else if (state.layout === "wallboard") {
+    root.className = "cockpit-layout-wallboard";
+    if (showStatus) root.append(buildCockpitStatusCard(snapshot));
+    const kpiNodes = makeKpiNodes(true);
+    if (kpiNodes.length > 0) {
+      const band = document.createElement("section");
+      band.className = "cockpit-wb-kpis";
+      band.append(...kpiNodes);
+      root.append(band);
+    }
+    const lower = [];
+    if (showHistory) lower.push(buildCockpitHistoryCard(snapshot));
+    if (showThermals) lower.push(buildCockpitThermalsPanel(snapshot));
+    if (showProcesses) lower.push(buildCockpitProcessesCard(snapshot, 5));
+    else if (showSecondary) lower.push(buildCockpitSecondaryCard(snapshot));
+    if (lower.length > 0) {
+      const row = document.createElement("section");
+      row.className = "cockpit-wb-lower";
+      row.dataset.cols = String(lower.length);
+      row.append(...lower);
+      root.append(row);
+    }
+  } else {
+    root.className = "cockpit-layout-bento";
+    if (showStatus) root.append(buildCockpitStatusCard(snapshot));
+    const kpiNodes = makeKpiNodes(false);
+    if (kpiNodes.length > 0) {
+      const row = document.createElement("section");
+      row.className = "cockpit-kpi-row";
+      row.append(...kpiNodes);
+      root.append(row);
+    }
+    const mid = [];
+    if (showHistory) mid.push(buildCockpitHistoryCard(snapshot));
+    if (showThermals) mid.push(buildCockpitThermalsPanel(snapshot));
+    if (mid.length > 0) {
+      const row = document.createElement("section");
+      row.className = "cockpit-mid-row";
+      row.dataset.cols = String(mid.length);
+      row.append(...mid);
+      root.append(row);
+    }
+    const bot = [];
+    if (showProcesses) bot.push(buildCockpitProcessesCard(snapshot, 6));
+    if (showSecondary) bot.push(buildCockpitSecondaryCard(snapshot));
+    if (bot.length > 0) {
+      const row = document.createElement("section");
+      row.className = "cockpit-bot-row";
+      row.dataset.cols = String(bot.length);
+      row.append(...bot);
+      root.append(row);
+    }
+  }
+
+  elements.cockpitWorkspace.replaceChildren(root);
+}
+
+function tickCockpitCarousels() {
+  if (!isCockpitLayout(state.layout)) return;
+  const staleMsg =
+    elements.stalenessBanner && !elements.stalenessBanner.hidden ? elements.stalenessBanner.textContent?.trim() : "";
+  const alerts = deriveStatusAlerts(state.lastSnapshot, state.daemonSettings.thresholds, {
+    thermalHistory: state.thermalHistory,
+    staleMessage: staleMsg || undefined,
+  });
+  const cols = effectiveAlertColumns(state.alertColumns, window.innerWidth);
+  const pages = paginateStatusAlerts(alerts, cols, state.alertSpeed);
+
+  if (pages.length > 1 && state.alertSpeed !== "manual" && !state.cockpitAlertPaused && !state.cockpitAlertHover) {
+    const page = pages[state.cockpitAlertPage % pages.length];
+    if (page?.dwellMs) {
+      state.cockpitAlertElapsedMs += 100;
+      const bar = document.getElementById("cockpit-alert-progress");
+      if (bar) bar.style.width = `${clampPercent((state.cockpitAlertElapsedMs / page.dwellMs) * 100).toFixed(1)}%`;
+      if (state.cockpitAlertElapsedMs >= page.dwellMs) {
+        state.cockpitAlertElapsedMs = 0;
+        state.cockpitAlertPage = (state.cockpitAlertPage + 1) % pages.length;
+        renderCockpit(state.lastSnapshot);
+        return;
+      }
+    }
+  }
+
+  if (state.thermalRollSec > 0 && !state.cockpitThermalHover) {
+    const dur = state.thermalRollSec * 1000;
+    state.cockpitThermalElapsedMs += 100;
+    const bar = document.getElementById("cockpit-thermal-progress");
+    if (bar) bar.style.width = `${clampPercent((state.cockpitThermalElapsedMs / dur) * 100).toFixed(1)}%`;
+    if (state.cockpitThermalElapsedMs >= dur) {
+      state.cockpitThermalElapsedMs = 0;
+      state.cockpitThermalSlide = (state.cockpitThermalSlide + 1) % COCKPIT_THERMAL_SLIDES.length;
+      renderCockpit(state.lastSnapshot);
+      return;
+    }
+  }
+
+  if (state.secondaryRollSec > 0 && !state.cockpitSecondaryHover) {
+    const dur = state.secondaryRollSec * 1000;
+    state.cockpitSecondaryElapsedMs += 100;
+    const bar = document.getElementById("cockpit-secondary-progress");
+    if (bar) bar.style.width = `${clampPercent((state.cockpitSecondaryElapsedMs / dur) * 100).toFixed(1)}%`;
+    if (state.cockpitSecondaryElapsedMs >= dur) {
+      state.cockpitSecondaryElapsedMs = 0;
+      state.cockpitSecondarySlide = (state.cockpitSecondarySlide + 1) % COCKPIT_SECONDARY_SLIDES.length;
+      renderCockpit(state.lastSnapshot);
+    }
+  }
+}
+
+function syncCockpitCarouselTimer() {
+  if (isCockpitLayout(state.layout)) {
+    if (state.cockpitCarouselTimer === null) {
+      state.cockpitCarouselTimer = window.setInterval(tickCockpitCarousels, 100);
+    }
+  } else if (state.cockpitCarouselTimer !== null) {
+    window.clearInterval(state.cockpitCarouselTimer);
+    state.cockpitCarouselTimer = null;
+  }
+}
+
+for (const button of elements.layoutButtons) {
+  button.addEventListener("click", () => {
+    applyLayout(button.dataset.layoutOption);
+    renderEffectiveSettings();
+  });
+}
+
+elements.fullscreenButton?.addEventListener("click", () => {
+  toggleFullscreen();
+});
+
+elements.cockpitFullscreenButton?.addEventListener("click", () => {
+  toggleFullscreen();
+});
+
+elements.cockpitSettingsButton?.addEventListener("click", () => {
+  openSettingsDialog();
+});
+
+elements.cockpitPauseButton?.addEventListener("click", () => {
+  setPaused(!state.paused);
+});
+
+elements.cockpitWorkspace?.addEventListener("click", (event) => {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+
+  const colsBtn = target.closest("[data-cockpit-alert-cols]");
+  if (colsBtn) {
+    setAlertColumns(colsBtn.dataset.cockpitAlertCols);
+    return;
+  }
+  const alertNav = target.closest("[data-cockpit-alert-nav]");
+  if (alertNav) {
+    const staleMsg =
+      elements.stalenessBanner && !elements.stalenessBanner.hidden ? elements.stalenessBanner.textContent?.trim() : "";
+    const alerts = deriveStatusAlerts(state.lastSnapshot, state.daemonSettings.thresholds, {
+      thermalHistory: state.thermalHistory,
+      staleMessage: staleMsg || undefined,
+    });
+    const pages = paginateStatusAlerts(alerts, effectiveAlertColumns(state.alertColumns, window.innerWidth), state.alertSpeed);
+    if (pages.length > 0) {
+      state.cockpitAlertPage = (state.cockpitAlertPage + Number(alertNav.dataset.cockpitAlertNav) + pages.length) % pages.length;
+      state.cockpitAlertElapsedMs = 0;
+      renderCockpit(state.lastSnapshot);
+    }
+    return;
+  }
+  const alertPause = target.closest("[data-cockpit-alert-pause]");
+  if (alertPause) {
+    state.cockpitAlertPaused = !state.cockpitAlertPaused;
+    renderCockpit(state.lastSnapshot);
+    return;
+  }
+  const alertPick = target.closest("[data-cockpit-alert-pick]");
+  if (alertPick) {
+    const effCols = effectiveAlertColumns(state.alertColumns, window.innerWidth);
+    state.cockpitAlertPage = Math.floor(Number(alertPick.dataset.cockpitAlertPick) / effCols);
+    state.cockpitAlertElapsedMs = 0;
+    renderCockpit(state.lastSnapshot);
+    return;
+  }
+  const tNav = target.closest("[data-cockpit-thermal-nav]");
+  if (tNav) {
+    state.cockpitThermalSlide =
+      (state.cockpitThermalSlide + Number(tNav.dataset.cockpitThermalNav) + COCKPIT_THERMAL_SLIDES.length) %
+      COCKPIT_THERMAL_SLIDES.length;
+    state.cockpitThermalElapsedMs = 0;
+    renderCockpit(state.lastSnapshot);
+    return;
+  }
+  const tPick = target.closest("[data-cockpit-thermal-pick]");
+  if (tPick) {
+    state.cockpitThermalSlide = Number(tPick.dataset.cockpitThermalPick) % COCKPIT_THERMAL_SLIDES.length;
+    state.cockpitThermalElapsedMs = 0;
+    renderCockpit(state.lastSnapshot);
+    return;
+  }
+  const sNav = target.closest("[data-cockpit-sec-nav]");
+  if (sNav) {
+    state.cockpitSecondarySlide =
+      (state.cockpitSecondarySlide + Number(sNav.dataset.cockpitSecNav) + COCKPIT_SECONDARY_SLIDES.length) %
+      COCKPIT_SECONDARY_SLIDES.length;
+    state.cockpitSecondaryElapsedMs = 0;
+    renderCockpit(state.lastSnapshot);
+    return;
+  }
+  const sPick = target.closest("[data-cockpit-sec-pick]");
+  if (sPick) {
+    state.cockpitSecondarySlide = Number(sPick.dataset.cockpitSecPick) % COCKPIT_SECONDARY_SLIDES.length;
+    state.cockpitSecondaryElapsedMs = 0;
+    renderCockpit(state.lastSnapshot);
+    return;
+  }
+  const pSort = target.closest("[data-cockpit-proc-sort]");
+  if (pSort) {
+    state.cockpitProcSort = pSort.dataset.cockpitProcSort;
+    renderCockpit(state.lastSnapshot);
+    return;
+  }
+  const drill = target.closest("[data-cockpit-drill]");
+  if (drill) {
+    drillDownFromCockpit(drill.dataset.cockpitDrill);
+  }
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+  const tag = event.target instanceof HTMLElement ? event.target.tagName : "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) return;
+  if (elements.settingsDialog?.open || elements.confirmationDialog?.open || elements.processDetailDialog?.open) return;
+
+  const key = event.key.toLowerCase();
+  if (key === "c") {
+    applyLayout(isCockpitLayout(state.layout) ? "standard" : state.lastCockpitLayout);
+    renderEffectiveSettings();
+  } else if (key === "f") {
+    toggleFullscreen();
+  } else if (isCockpitLayout(state.layout)) {
+    if (key === "1") applyLayout("bento");
+    else if (key === "2") applyLayout("mission");
+    else if (key === "3") applyLayout("wallboard");
+  }
+});
+
 window.addEventListener("resize", () => {
   state.historyChartInstance?.resize();
   redrawCharts();
+  if (isCockpitLayout(state.layout)) renderCockpit(state.lastSnapshot);
 });
 
 async function startDashboard() {

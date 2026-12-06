@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.31.0 - 2026-12-06
+
+Added **Zero-Scroll Cockpit Mode** (3 full-screen desktop layouts: `Bento`, `Mission Control`, and `Wallboard`), a multi-column **`BE AWARE OF →` / `All Good` Priority Status Carousel**, opt-in **Rolling Section Carousels**, and expanded **Display & Layout Settings**.
+
+- **Zero-scroll Cockpit Mode (`Bento`, `Mission Control`, `Wallboard`).** Switch between classic `Standard` scroll and three `100vh` zero-scroll desktop layouts from the top bar, `Settings → General → Browser` (local override), `Settings → General → Daemon` (`defaultLayout`, persisted in SQLite), `?view=bento|mission|wallboard` URL query parameters, or keyboard shortcuts (`C` toggle Cockpit, `F` fullscreen, `1`/`2`/`3` switch presets). Clicking any widget header (`↗`) drills straight into that full panel in Standard mode.
+- **Multi-column General Status / `BE AWARE OF →` Priority Carousel (`ladder-rules.js`, `app.js`, `styles.css`).** Displays a calm green **`✓ ALL GOOD`** summary when healthy and switches to a high-contrast **`BE AWARE OF →`** priority alert wall when CPU, RAM, Swap, Load, Thermals, GPU, Disk, PSI, or staleness crosses thresholds. Alerts sort `CRITICAL → WARNING → WATCH` with priority-weighted dwell times (`10s / 6s / 4s` or `5s / 3s / 2s`, or `Manual`), animated progress bar, clickable queue pills, and hover-to-pause. Supports `1c | 2c | 3c` preference with automatic viewport scaling (`> 1120px` up to 3 columns, `761–1120px` caps at 2 columns, `<= 760px` caps at 1 column).
+- **Opt-in Rolling Section Carousels.** Optionally auto-rotate **Thermals** (`Hottest → CPU Heatmap → LED Meters → Power & Board`) and the **Secondary Spotlight** (`Filesystems → Disk & Net I/O → PSI & Runtime`) on calm configurable intervals (`Off / 6s / 10s / 15s / 30s`) with hover-to-pause and manual `◀ ▶` / dot controls.
+- **Expanded `Settings → General → Display` & Auto-Reflow (`tinytop-store`, `index.html`, `app.js`).** Added `defaultLayout` and ON/OFF toggles for `Show status (Be Aware Of)`, `Show GPU`, and `Show thermals` (backward-compatible with existing SQLite rows and settings JSON) with live zero-hole grid reflow in Cockpit mode.
+- **Future roadmap recorded (`docs/plans/FUTURE_FEATURES.md`).** Tracked dedicated mobile-responsive Cockpit and touch-swipe UX as a deferred post-`v0.31.0` item.
+
 ## 0.30.0 - 2026-12-06
 
 Complete **Thermals v2** dashboard suite with **5 interactive visualization modes** (`Cards`, `Grouped`, `Trends`, `Arcs`, `LEDs`), per-subsystem headroom intelligence, 60-second live sparklines & velocity trends, and a new **Thermal (FLIR)** infrared dashboard theme.

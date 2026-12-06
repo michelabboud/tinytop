@@ -141,6 +141,8 @@ struct OptionalHistoryTables {
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSettings {
     pub default_theme: String,
+    #[serde(default = "default_layout_mode")]
+    pub default_layout: String,
     pub default_graph_mode: String,
     pub poll_interval_ms: i64,
     pub default_history_window: String,
@@ -191,7 +193,13 @@ pub struct DashboardThresholds {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSections {
+    #[serde(default = "default_section_enabled")]
+    pub status: bool,
     pub overview: bool,
+    #[serde(default = "default_section_enabled")]
+    pub gpu: bool,
+    #[serde(default = "default_section_enabled")]
+    pub thermals: bool,
     pub history: bool,
     pub filesystem: bool,
     pub pressure: bool,
@@ -202,6 +210,7 @@ impl Default for DashboardSettings {
     fn default() -> Self {
         Self {
             default_theme: "midnight".to_string(),
+            default_layout: default_layout_mode(),
             default_graph_mode: "line".to_string(),
             poll_interval_ms: 1_500,
             default_history_window: "live".to_string(),
@@ -242,7 +251,10 @@ impl Default for DashboardThresholds {
 impl Default for DashboardSections {
     fn default() -> Self {
         Self {
+            status: true,
             overview: true,
+            gpu: true,
+            thermals: true,
             history: true,
             filesystem: true,
             pressure: true,
@@ -256,6 +268,18 @@ impl DashboardSettings {
         document: JsonValue,
         persisted: Option<&DashboardSettings>,
     ) -> Result<Self, StoreError> {
+        let has_default_layout = document.get("defaultLayout").is_some();
+        let (has_section_status, has_section_gpu, has_section_thermals) = match document
+            .get("enabledSections")
+            .and_then(JsonValue::as_object)
+        {
+            Some(map) => (
+                map.contains_key("status"),
+                map.contains_key("gpu"),
+                map.contains_key("thermals"),
+            ),
+            None => (false, false, false),
+        };
         let has_retention_ladder = document.get("retentionLadder").is_some();
         let has_otel = document.get("otel").is_some();
         let has_thermal = document.get("thermal").is_some();
@@ -347,6 +371,20 @@ impl DashboardSettings {
                     persisted.filesystems.sample_heartbeat_minutes;
             }
         }
+        if let Some(persisted) = persisted {
+            if !has_default_layout {
+                settings.default_layout = persisted.default_layout.clone();
+            }
+            if !has_section_status {
+                settings.enabled_sections.status = persisted.enabled_sections.status;
+            }
+            if !has_section_gpu {
+                settings.enabled_sections.gpu = persisted.enabled_sections.gpu;
+            }
+            if !has_section_thermals {
+                settings.enabled_sections.thermals = persisted.enabled_sections.thermals;
+            }
+        }
         Ok(settings)
     }
 
@@ -359,6 +397,9 @@ impl DashboardSettings {
         let mut changed = Vec::new();
         if previous.default_theme != next.default_theme {
             changed.push("defaultTheme");
+        }
+        if previous.default_layout != next.default_layout {
+            changed.push("defaultLayout");
         }
         if previous.default_graph_mode != next.default_graph_mode {
             changed.push("defaultGraphMode");
@@ -410,6 +451,11 @@ impl DashboardSettings {
             "defaultTheme",
             &self.default_theme,
             &["midnight", "matrix", "aurora", "solar", "ember", "thermal"],
+        )?;
+        validate_one_of(
+            "defaultLayout",
+            &self.default_layout,
+            &["standard", "bento", "mission", "wallboard"],
         )?;
         validate_one_of(
             "defaultGraphMode",
@@ -5542,6 +5588,14 @@ fn default_pressure_warn() -> i64 {
 
 fn default_pressure_critical() -> i64 {
     25
+}
+
+fn default_layout_mode() -> String {
+    "standard".to_string()
+}
+
+fn default_section_enabled() -> bool {
+    true
 }
 
 #[cfg(test)]

@@ -92,6 +92,14 @@
             <button type="button" data-theme-option="ember" aria-pressed="false">Ember</button>
             <button type="button" data-theme-option="thermal" aria-pressed="false">Thermal</button>
           </fieldset>
+          <fieldset class="segmented-control">
+            <legend>Layout</legend>
+            <button type="button" data-layout-option="standard" aria-pressed="true">Standard</button>
+            <button type="button" data-layout-option="bento" aria-pressed="false">Bento</button>
+            <button type="button" data-layout-option="mission" aria-pressed="false">Mission</button>
+            <button type="button" data-layout-option="wallboard" aria-pressed="false">Wallboard</button>
+          </fieldset>
+          <button class="mini-button secondary" id="fullscreen-button" type="button" title="Toggle fullscreen (F)">Fullscreen</button>
         </section>
 
         <div class="status-message" id="status-message" role="status" hidden></div>
@@ -450,6 +458,46 @@
       </main>
     </div>
 
+    <section class="cockpit-root" id="cockpit-root" hidden aria-label="Cockpit view">
+      <header class="cockpit-hud">
+        <div class="cockpit-hud-left">
+          <div class="cockpit-brand">
+            <span class="cockpit-brand-mark" aria-hidden="true"><span></span><span></span></span>
+            <strong>TinyTop</strong>
+            <span class="cockpit-version-tag" id="cockpit-version-tag">Cockpit</span>
+          </div>
+          <span class="cockpit-live-pill" id="cockpit-live-pill">
+            <span class="cockpit-live-dot" id="cockpit-live-dot"></span>
+            <span id="cockpit-live-label">Live</span>
+          </span>
+          <span class="cockpit-meta" id="cockpit-host-meta">Connecting…</span>
+          <span class="cockpit-io-chip" id="cockpit-io-chip" hidden></span>
+        </div>
+        <div class="cockpit-hud-center">
+          <div class="cockpit-seg" role="group" aria-label="Cockpit layout">
+            <button type="button" data-layout-option="standard" aria-pressed="false">Standard</button>
+            <button type="button" data-layout-option="bento" aria-pressed="false">Bento</button>
+            <button type="button" data-layout-option="mission" aria-pressed="false">Mission</button>
+            <button type="button" data-layout-option="wallboard" aria-pressed="false">Wallboard</button>
+          </div>
+        </div>
+        <div class="cockpit-hud-right">
+          <div class="cockpit-seg" role="group" aria-label="Cockpit theme">
+            <button type="button" data-theme-option="midnight" aria-pressed="true" title="Midnight">Mid</button>
+            <button type="button" data-theme-option="matrix" aria-pressed="false" title="Matrix">Mat</button>
+            <button type="button" data-theme-option="aurora" aria-pressed="false" title="Aurora">Aur</button>
+            <button type="button" data-theme-option="solar" aria-pressed="false" title="Solar">Sol</button>
+            <button type="button" data-theme-option="ember" aria-pressed="false" title="Ember">Emb</button>
+            <button type="button" data-theme-option="thermal" aria-pressed="false" title="Thermal (FLIR)">FLIR</button>
+          </div>
+          <button class="cockpit-hud-btn" id="cockpit-settings-button" type="button">Settings</button>
+          <button class="cockpit-hud-btn" id="cockpit-pause-button" type="button">Pause</button>
+          <button class="cockpit-hud-btn" id="cockpit-fullscreen-button" type="button" title="Toggle fullscreen (F)">Fullscreen</button>
+        </div>
+      </header>
+      <div class="cockpit-workspace" id="cockpit-workspace"></div>
+    </section>
+
     <dialog class="settings-dialog" id="settings-dialog" aria-labelledby="settings-title">
       <div class="settings-card">
         <div class="settings-dialog-header">
@@ -495,6 +543,51 @@
                     </select>
                   </label>
                   <label>
+                    <span>Layout</span>
+                    <select id="browser-layout-setting">
+                      <option value="standard">Standard (Scroll)</option>
+                      <option value="bento">Cockpit · Bento</option>
+                      <option value="mission">Cockpit · Mission Control</option>
+                      <option value="wallboard">Cockpit · Wallboard</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Alert columns</span>
+                    <select id="browser-alert-columns-setting">
+                      <option value="3">3 columns (auto-scales)</option>
+                      <option value="2">2 columns (auto-scales)</option>
+                      <option value="1">1 column (spotlight)</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Alert carousel</span>
+                    <select id="browser-alert-speed-setting">
+                      <option value="priority">Priority (10s / 6s / 4s)</option>
+                      <option value="fast">Fast (5s / 3s / 2s)</option>
+                      <option value="manual">Manual only</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Rolling thermals</span>
+                    <select id="browser-thermal-roll-setting">
+                      <option value="0">Off</option>
+                      <option value="6">Every 6s</option>
+                      <option value="10">Every 10s</option>
+                      <option value="15">Every 15s</option>
+                      <option value="30">Every 30s</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Rolling secondary</span>
+                    <select id="browser-secondary-roll-setting">
+                      <option value="0">Off</option>
+                      <option value="6">Every 6s</option>
+                      <option value="10">Every 10s</option>
+                      <option value="15">Every 15s</option>
+                      <option value="30">Every 30s</option>
+                    </select>
+                  </label>
+                  <label>
                     <span>Graph</span>
                     <select id="browser-graph-setting">
                       <option value="line">Line</option>
@@ -536,6 +629,15 @@
                       <option value="solar">Solar</option>
                       <option value="ember">Ember</option>
                       <option value="thermal">Thermal (FLIR)</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Default layout</span>
+                    <select id="daemon-default-layout">
+                      <option value="standard">Standard (Scroll)</option>
+                      <option value="bento">Cockpit · Bento</option>
+                      <option value="mission">Cockpit · Mission Control</option>
+                      <option value="wallboard">Cockpit · Wallboard</option>
                     </select>
                   </label>
                   <label>
@@ -703,8 +805,20 @@
                     <span>Redact by default</span>
                   </label>
                   <label class="toggle-row">
+                    <input id="daemon-section-status" type="checkbox" role="switch" />
+                    <span>Show status (Be Aware Of)</span>
+                  </label>
+                  <label class="toggle-row">
                     <input id="daemon-section-overview" type="checkbox" role="switch" />
                     <span>Show overview</span>
+                  </label>
+                  <label class="toggle-row">
+                    <input id="daemon-section-gpu" type="checkbox" role="switch" />
+                    <span>Show GPU</span>
+                  </label>
+                  <label class="toggle-row">
+                    <input id="daemon-section-thermals" type="checkbox" role="switch" />
+                    <span>Show thermals</span>
                   </label>
                   <label class="toggle-row">
                     <input id="daemon-section-history" type="checkbox" role="switch" />
