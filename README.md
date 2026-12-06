@@ -65,7 +65,14 @@ Open **http://127.0.0.1:4274**. *(If macOS Gatekeeper flags an unsigned binary d
 
 ### Windows (`x86_64`)
 
-**Option 1 — Scoop (recommended):**
+**Option 1 — WinGet** *(initial submission live at [microsoft/winget-pkgs#498533](https://github.com/microsoft/winget-pkgs/pull/498533)):*
+
+```powershell
+winget install MichelAbboud.TinyTop
+tinytop service install --now          # zero-admin per-user startup task (port 4275)
+```
+
+**Option 2 — Scoop:**
 
 ```powershell
 scoop install https://raw.githubusercontent.com/michelabboud/tinytop/main/packaging/scoop/tinytop.json
@@ -74,7 +81,7 @@ tinytop service install --now          # zero-admin per-user startup task (port 
 
 Open **http://127.0.0.1:4275** in your browser.
 
-**Option 2 — Direct binary download:**
+**Option 3 — Direct binary download:**
 
 Download `tinytop-windows-x86_64.exe` and its `.sha256` from [GitHub Releases](https://github.com/michelabboud/tinytop/releases/latest), rename to `tinytop.exe`, and run:
 

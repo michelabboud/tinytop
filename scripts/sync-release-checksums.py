@@ -6,11 +6,13 @@ for all five release targets and updates:
   - Formula/tinytop.rb
   - packaging/homebrew/tinytop.rb
   - packaging/scoop/tinytop.json
+  - packaging/winget/manifests/m/MichelAbboud/TinyTop/<version>/
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import re
 from pathlib import Path
@@ -87,6 +89,71 @@ end
 '''
 
 
+def render_winget_manifests(version: str, windows_sha256: str, release_date: str) -> dict[str, str]:
+    sha_upper = windows_sha256.upper()
+    return {
+        "MichelAbboud.TinyTop.yaml": f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.28.0.schema.json
+
+PackageIdentifier: MichelAbboud.TinyTop
+PackageVersion: {version}
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.28.0
+""",
+        "MichelAbboud.TinyTop.installer.yaml": f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: MichelAbboud.TinyTop
+PackageVersion: {version}
+InstallerType: portable
+Commands:
+- tinytop
+ReleaseDate: {release_date}
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/michelabboud/tinytop/releases/download/v{version}/tinytop-windows-x86_64.exe
+  InstallerSha256: {sha_upper}
+ManifestType: installer
+ManifestVersion: 1.28.0
+""",
+        "MichelAbboud.TinyTop.locale.en-US.yaml": f"""# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
+PackageIdentifier: MichelAbboud.TinyTop
+PackageVersion: {version}
+PackageLocale: en-US
+Publisher: Michel Abboud
+PublisherUrl: https://github.com/michelabboud
+PublisherSupportUrl: https://github.com/michelabboud/tinytop/issues
+Author: Michel Abboud
+PackageName: TinyTop
+PackageUrl: https://github.com/michelabboud/tinytop
+License: Apache-2.0
+LicenseUrl: https://github.com/michelabboud/tinytop/blob/main/LICENSE
+Copyright: Copyright (c) Michel Abboud
+ShortDescription: Standalone local workstation monitoring dashboard and Rust telemetry daemon
+Description: |-
+  TinyTop is a lightweight, private, local system monitor shipped as a single Rust binary with an embedded web dashboard, zero-scroll Cockpit modes, built-in SQLite history, OTLP metrics export, and an MCP server.
+Moniker: tinytop
+Tags:
+- cli
+- dashboard
+- mcp
+- monitoring
+- performance
+- rust
+- sqlite
+- system-monitor
+- telemetry
+ReleaseNotesUrl: https://github.com/michelabboud/tinytop/releases/tag/v{version}
+InstallationNotes: Run 'tinytop serve' or 'tinytop service install --now' to register a zero-admin per-user startup task. Default Windows dashboard URL is http://127.0.0.1:4275.
+Documentations:
+- DocumentLabel: Documentation
+  DocumentUrl: https://github.com/michelabboud/tinytop#readme
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0
+""",
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sync TinyTop Homebrew and Scoop checksums.")
     parser.add_argument("--version", required=True, help="SemVer version (with or without leading v)")
@@ -115,7 +182,13 @@ def main() -> int:
     scoop["architecture"]["64bit"]["hash"] = hashes["windows_x86_64"]
     scoop_path.write_text(json.dumps(scoop, indent=2) + "\n", encoding="utf-8")
 
-    print(f"Synced Homebrew and Scoop manifests for v{version}:")
+    release_date = datetime.date.today().isoformat()
+    winget_dir = args.repo_root / "packaging/winget/manifests/m/MichelAbboud/TinyTop" / version
+    winget_dir.mkdir(parents=True, exist_ok=True)
+    for filename, content in render_winget_manifests(version, hashes["windows_x86_64"], release_date).items():
+        (winget_dir / filename).write_text(content, encoding="utf-8")
+
+    print(f"Synced Homebrew, Scoop, and Winget manifests for v{version}:")
     for key, digest in hashes.items():
         print(f"  {key}: {digest}")
     return 0

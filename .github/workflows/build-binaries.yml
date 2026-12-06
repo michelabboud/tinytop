@@ -266,11 +266,11 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/tinytop.rb packaging/homebrew/tinytop.rb packaging/scoop/tinytop.json
+          git add Formula/tinytop.rb packaging/homebrew/tinytop.rb packaging/scoop/tinytop.json packaging/winget/
           if git diff --cached --quiet; then
             echo "Manifests already up to date."
           else
-            git commit -m "Sync ${{ inputs.release_tag }} Homebrew and Scoop SHA-256 checksums"
+            git commit -m "Sync ${{ inputs.release_tag }} Homebrew, Scoop, and Winget SHA-256 checksums"
             git push origin main
           fi
 

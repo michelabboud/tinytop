@@ -27,4 +27,22 @@ describe("cross-platform packaging manifests (Track 4D)", () => {
     expect(formula).toContain("service do");
     expect(formula).toContain("keep_alive true");
   });
+
+  test("Winget 1.28.0 manifests match VERSION and Windows portable binary", () => {
+    const base = `packaging/winget/manifests/m/MichelAbboud/TinyTop/${VERSION}`;
+    const versionYaml = readFileSync(`${base}/MichelAbboud.TinyTop.yaml`, "utf8");
+    const installerYaml = readFileSync(`${base}/MichelAbboud.TinyTop.installer.yaml`, "utf8");
+    const localeYaml = readFileSync(`${base}/MichelAbboud.TinyTop.locale.en-US.yaml`, "utf8");
+    const scoop = JSON.parse(readFileSync("packaging/scoop/tinytop.json", "utf8"));
+
+    expect(versionYaml).toContain("PackageIdentifier: MichelAbboud.TinyTop");
+    expect(versionYaml).toContain(`PackageVersion: ${VERSION}`);
+    expect(versionYaml).toContain("ManifestVersion: 1.28.0");
+    expect(installerYaml).toContain("InstallerType: portable");
+    expect(installerYaml).toContain("- tinytop");
+    expect(installerYaml).toContain(`/releases/download/v${VERSION}/tinytop-windows-x86_64.exe`);
+    expect(installerYaml).toContain(`InstallerSha256: ${scoop.architecture["64bit"].hash.toUpperCase()}`);
+    expect(localeYaml).toContain("PackageName: TinyTop");
+    expect(localeYaml).toContain("License: Apache-2.0");
+  });
 });
