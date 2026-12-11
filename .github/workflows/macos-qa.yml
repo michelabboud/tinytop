@@ -1,0 +1,150 @@
+name: macOS full QA
+
+# Full native macOS QA: the whole Rust workspace test suite, the real release
+# binary, CLI export (Local / S3 / Azure / SCP) + headless + mode switching, and
+# a Playwright pass over every dashboard screen with screenshots.
+#
+# Runs on Apple Silicon (macos-15) and Intel (macos-15-intel). Needs no secrets:
+# S3/Azure are exercised against local mock servers, SCP against a recording shim.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref (branch, tag, or SHA) to test; defaults to the dispatched ref"
+        required: false
+        type: string
+      release_tag:
+        description: "Optional: also download and QA the published release binary for this tag (e.g. v0.32.1)"
+        required: false
+        type: string
+  schedule:
+    - cron: "17 4 * * 1"
+  pull_request:
+    paths:
+      - "agent/**"
+      - "scripts/macos-*"
+      - ".github/workflows/macos-qa.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos-qa:
+    name: macOS QA (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: apple-silicon
+            runner: macos-15
+            asset: tinytop-macos-aarch64
+          - name: intel
+            runner: macos-15-intel
+            asset: tinytop-macos-x86_64
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Select stable Rust
+        run: |
+          rustup update stable
+          rustup default stable
+          rustc --version
+          cargo --version
+          sw_vers
+
+      - name: Rust format and clippy
+        run: |
+          cargo fmt --manifest-path agent/Cargo.toml --all -- --check
+          cargo clippy --manifest-path agent/Cargo.toml --workspace --all-targets -- -D warnings
+
+      - name: Full Rust workspace tests on macOS (collectors, store, exporter, CLI, serve contract)
+        run: cargo test --manifest-path agent/Cargo.toml --workspace -- --test-threads=4
+
+      - name: Build release binary
+        run: cargo build --release --manifest-path agent/Cargo.toml -p tinytop
+
+      - name: Node UI contract tests
+        run: |
+          node --version
+          npm test
+
+      - name: Smoke binary, version, and runtime QA
+        run: |
+          set -euo pipefail
+          BIN=agent/target/release/tinytop
+          test "$($BIN --version | tr -d '\r\n')" = "$(tr -d '\r\n' < VERSION)"
+          python3 scripts/ci-runtime-qa.py "$BIN"
+
+      - name: launchd service QA (plutil lint, install, status, uninstall, headless plist)
+        run: |
+          set -euo pipefail
+          BIN="$PWD/agent/target/release/tinytop"
+          QA_HOME="$(mktemp -d)"
+          export HOME="$QA_HOME" TINYTOP_LAUNCHD_DIR="$QA_HOME/LaunchAgents" TINYTOP_LOG_DIR="$QA_HOME/Logs"
+          "$BIN" service render | plutil -lint -
+          "$BIN" service render --headless | tee "$QA_HOME/headless.plist" | plutil -lint -
+          grep -q -- "--headless" "$QA_HOME/headless.plist"
+          grep -q "TINYTOP_HEADLESS" "$QA_HOME/headless.plist"
+          "$BIN" service install --no-start --headless
+          plutil -lint "$QA_HOME/LaunchAgents/io.tinytop.agent.plist"
+          "$BIN" service status --no-ctl | grep -q "(installed)"
+          "$BIN" service uninstall --no-ctl
+          "$BIN" service status --no-ctl | grep -q "(not installed)"
+
+      - name: Export, headless and mode QA (Local, S3 SigV4, Azure Blob, SCP, formats, gzip)
+        run: python3 scripts/macos-export-qa.py agent/target/release/tinytop
+
+      - name: Install Playwright (Chromium)
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw"
+          cd "$RUNNER_TEMP/pw"
+          npm init -y >/dev/null
+          npm install playwright@1 --no-audit --no-fund
+          npx playwright install chromium
+          echo "NODE_PATH=$RUNNER_TEMP/pw/node_modules" >> "$GITHUB_ENV"
+
+      - name: Dashboard screens QA (themes, layouts, settings, export forms, screenshots)
+        run: |
+          # ESM does not honour NODE_PATH, so run the script from the Playwright dir.
+          cp scripts/macos-ui-qa.mjs "$RUNNER_TEMP/pw/macos-ui-qa.mjs"
+          cd "$RUNNER_TEMP/pw"
+          node macos-ui-qa.mjs "$GITHUB_WORKSPACE/agent/target/release/tinytop" "$GITHUB_WORKSPACE/qa-screenshots"
+
+      - name: Download and QA the published release binary
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-bin && cd release-bin
+          gh release download "${{ inputs.release_tag }}" --repo "${{ github.repository }}" -p "${{ matrix.asset }}" -p "${{ matrix.asset }}.sha256"
+          shasum -a 256 -c "${{ matrix.asset }}.sha256"
+          chmod +x "${{ matrix.asset }}"
+          xattr -d com.apple.quarantine "${{ matrix.asset }}" 2>/dev/null || true
+          ./"${{ matrix.asset }}" --version
+          cd ..
+          python3 scripts/macos-export-qa.py "release-bin/${{ matrix.asset }}"
+          cp scripts/macos-ui-qa.mjs "$RUNNER_TEMP/pw/macos-ui-qa.mjs"
+          cd "$RUNNER_TEMP/pw"
+          node macos-ui-qa.mjs "$GITHUB_WORKSPACE/release-bin/${{ matrix.asset }}" "$GITHUB_WORKSPACE/qa-screenshots-release"
+
+      - name: Upload screenshots
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-qa-screenshots-${{ matrix.name }}
+          path: |
+            qa-screenshots
+            qa-screenshots-release
+          if-no-files-found: ignore
+          retention-days: 14
