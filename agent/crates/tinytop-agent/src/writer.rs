@@ -3876,6 +3876,9 @@ pub(crate) mod tests {
         assert_eq!(published.memory, sample.snapshot.memory);
         assert_eq!(published.swap, sample.snapshot.swap);
         assert_eq!(published.load, sample.snapshot.load);
+        // Raw /proc/stat CPU times exist only on Linux; the published copy keeps
+        // them for the exporter while the persisted sample strips them.
+        #[cfg(target_os = "linux")]
         assert!(published.cpu.times.is_some());
         assert!(sample.snapshot.cpu.times.is_none());
     }
@@ -3925,11 +3928,19 @@ pub(crate) mod tests {
         collect_and_store(&state)
             .await
             .expect("initial collection should succeed");
+        // macOS and Windows hosts legitimately report a GPU, so the contract is
+        // "absent exactly when the collector found none", not "always absent".
+        let collected_gpus = state
+            .latest_snapshot
+            .borrow()
+            .as_ref()
+            .map(|snapshot| snapshot.gpus.len())
+            .expect("a snapshot was published");
 
         let (status, body) = request_json(router(state), "/api/snapshot").await;
 
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert!(body.get("gpus").is_none(), "{body}");
+        assert_eq!(body.get("gpus").is_some(), collected_gpus > 0, "{body}");
     }
 
     #[tokio::test]
