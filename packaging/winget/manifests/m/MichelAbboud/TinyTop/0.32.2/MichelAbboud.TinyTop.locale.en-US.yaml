@@ -14,7 +14,7 @@ LicenseUrl: https://github.com/michelabboud/tinytop/blob/main/LICENSE
 Copyright: Copyright (c) Michel Abboud
 ShortDescription: Standalone local workstation monitoring dashboard and Rust telemetry daemon
 Description: |-
-  TinyTop is a lightweight, private, local system monitor shipped as a single Rust binary with an embedded web dashboard, zero-scroll Cockpit modes, headless collector + S3/Azure/SCP auto-export, built-in SQLite history, OTLP metrics export, and an MCP server.
+  TinyTop is a lightweight, private, local system monitor shipped as a single Rust binary with an embedded web dashboard, zero-scroll Cockpit modes, built-in SQLite history, OTLP metrics export, and an MCP server.
 Moniker: tinytop
 Tags:
 - cli
