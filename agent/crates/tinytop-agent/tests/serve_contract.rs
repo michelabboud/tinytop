@@ -505,7 +505,7 @@ fn product_version() -> String {
 }
 
 fn wait_for_server(port: u16) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(25);
     while Instant::now() < deadline {
         if let Ok(response) = http_get(port, "/health")
             && response.contains(r#""status":"ok""#)

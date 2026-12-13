@@ -222,6 +222,9 @@ try {
   await page.waitForTimeout(150);
   check("export s3: credentials-in-URL rejected", /without credentials/.test((await page.textContent("#settings-validation-summary")) ?? ""));
   await shot("07-export-s3-validation");
+  // Clear the intentionally invalid S3 URL before switching back to local
+  // (s3Endpoint is validated whenever non-empty, regardless of active destination).
+  await page.fill("#daemon-export-s3-endpoint", "");
 
   // ---- 9. Save round-trip + Export now (test) to a local directory ----------
   await page.selectOption("#daemon-export-destination", "local");
@@ -230,9 +233,11 @@ try {
   await page.fill("#daemon-export-local-dir", exportDir);
   await page.uncheck("#daemon-export-enabled");
   await page.waitForTimeout(200);
-  await page.click("#save-settings-button");
-  await page.waitForFunction(() => /saved/i.test(document.querySelector("#settings-status")?.textContent ?? ""), null, { timeout: 15000 });
-  check("settings: save round-trip succeeds", true);
+  const [saveExportResp] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith("/api/settings") && r.request().method() === "PUT", { timeout: 15000 }),
+    page.click("#save-settings-button"),
+  ]);
+  check("settings: save round-trip succeeds", saveExportResp.ok(), `HTTP ${saveExportResp.status()}`);
   const saved = await (await fetch(`${base}/api/settings`)).json();
   check("settings: export block persisted in SQLite", saved.export?.destination === "local" && saved.export?.format === "toml" && saved.export?.localDir === exportDir);
 
@@ -248,13 +253,20 @@ try {
   await page.click("#settings-tab-general");
   await page.click('[data-subtab-parent="general"][data-settings-subtab="daemon"]');
   await page.selectOption("#daemon-mode", "dashboard-only");
-  await page.click("#save-settings-button");
-  await page.waitForFunction(() => /saved/i.test(document.querySelector("#settings-status")?.textContent ?? ""), null, { timeout: 15000 });
-  const afterMode = await (await fetch(`${base}/api/settings`)).json();
-  check("mode: dashboard-only persisted via GUI", afterMode.mode === "dashboard-only" && afterMode.interfaces?.externalApiEnabled === false);
+  const [saveDashOnlyResp] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith("/api/settings") && r.request().method() === "PUT", { timeout: 15000 }),
+    page.click("#save-settings-button"),
+  ]);
+  check("mode: dashboard-only save succeeds", saveDashOnlyResp.ok(), `HTTP ${saveDashOnlyResp.status()}`);
+  // In dashboard-only mode, direct external API calls (without the browser's UI token) return HTTP 403!
+  const blockedResp = await fetch(`${base}/api/settings`);
+  check("mode: dashboard-only blocks external /api/settings with 403", blockedResp.status === 403, `HTTP ${blockedResp.status}`);
   await page.selectOption("#daemon-mode", "full");
-  await page.click("#save-settings-button");
-  await page.waitForFunction(() => /saved/i.test(document.querySelector("#settings-status")?.textContent ?? ""), null, { timeout: 15000 });
+  const [saveFullResp] = await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith("/api/settings") && r.request().method() === "PUT", { timeout: 15000 }),
+    page.click("#save-settings-button"),
+  ]);
+  check("mode: restore full save succeeds", saveFullResp.ok(), `HTTP ${saveFullResp.status()}`);
   const restored = await (await fetch(`${base}/api/settings`)).json();
   check("mode: restored to full via GUI", restored.mode === "full" && restored.interfaces?.externalApiEnabled === true);
   await shot("09-mode-roundtrip");
