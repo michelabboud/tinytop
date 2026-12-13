@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.32.2 - 2026-12-13
+
+Security dependency refresh (`serde_json 1.0.150 → 1.0.157`), full **native macOS QA suite** (Apple Silicon + Intel), cross-platform Rust workspace test portability fixes, and **Node 24 / Node.js LTS** GitHub Actions modernization.
+
+- **Security dependency update (`agent/Cargo.toml`, `agent/Cargo.lock`).** Updated `serde_json` (`1.0.150` → `1.0.157`) resolving `RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0659` (`cargo audit` clean with `0` vulnerabilities).
+
+- **Full macOS QA workflow (`.github/workflows/macos-qa.yml`, `scripts/macos-export-qa.py`, `scripts/macos-ui-qa.mjs`).** Added an on-demand, weekly, and PR-triggered macOS QA workflow running natively on both Apple Silicon (`macos-15`) and Intel (`macos-15-intel`), exercising the full Rust workspace tests, release build, `npm test`, `launchd` plist validation (including `--headless`), 55 Local/S3 SigV4/Azure Blob/SCP/headless/mode CLI checks, and 129 Playwright browser checks with screenshots across every theme, layout, Settings tab, and export form.
+- **Cross-platform collector & workspace test fixes (`macos.rs`, `windows.rs`, `writer.rs`, `cli_db.rs`, `migration_v1.rs`, `archive.rs`, `serve_contract.rs`, `history_assembly.rs`).** Added `configure_calls()` to `MacOsCollector` and `WindowsCollector` so `cargo test --workspace` compiles and passes natively on macOS and Windows; made snapshot tests platform-aware for Linux-only `/proc/stat` `cpu.times` and GPU-bearing macOS/Windows hosts; canonicalized temp dirs for macOS `/var` → `/private/var` symlinks; closed SQLite pools explicitly before post-`VACUUM` file-size checks; and widened parallel CI timing budgets.
+- **GitHub Actions Node 24 & latest Node.js LTS (`build-binaries.yml`, `macos-qa.yml`).** Upgraded all workflow actions to Node 24 runtimes (`actions/checkout@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, `actions/setup-node@v7` with `node-version: "lts/*"`), eliminating Node 20 deprecation warnings.
+
 ## 0.32.1 - 2026-12-06
 
 Full **CLI ↔ GUI settings parity**: added **File & Remote Auto-Export (Local · S3 · Azure · SCP)** and **Runtime Mode** controls directly into the web dashboard Settings dialog, plus a live **Export now (test)** button (`POST /api/export/test`).

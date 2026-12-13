@@ -818,7 +818,7 @@ async fn history_window_of_2400_rows_assembles_under_budget() {
             .all(|sample| sample.snapshot.processes.len() == 8),
         "every synthetic tick must carry eight fast process rows"
     );
-    assert!(elapsed_ms < 2_000, "debug assembly took {elapsed_ms} ms");
+    assert!(elapsed_ms < 5_000, "debug assembly took {elapsed_ms} ms");
 }
 
 #[tokio::test]

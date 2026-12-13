@@ -1,0 +1,14 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+
+PackageIdentifier: MichelAbboud.TinyTop
+PackageVersion: 0.32.2
+InstallerType: portable
+Commands:
+- tinytop
+ReleaseDate: 2026-12-13
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/michelabboud/tinytop/releases/download/v0.32.2/tinytop-windows-x86_64.exe
+  InstallerSha256: 8450DAE5F68E119933A8D7BE87D5D9CEBF9771A0CC2FB79CA6A99A85942FF849
+ManifestType: installer
+ManifestVersion: 1.28.0
