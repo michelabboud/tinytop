@@ -217,7 +217,7 @@ async fn v0_database_is_migrated_with_pre_image_and_assembleable_window() {
     let store = SqliteHistoryStore::connect(&fixture.url)
         .await
         .expect("v0 database should migrate");
-    drop(store);
+    store.close().await.expect("migrated store should close");
 
     verify_successful_migration(&fixture, &seeded).await;
 }
@@ -501,7 +501,7 @@ async fn bun_created_database_migrates_the_same_way() {
     let store = SqliteHistoryStore::connect(&fixture.url)
         .await
         .expect("Bun-created v0 database should migrate");
-    drop(store);
+    store.close().await.expect("migrated store should close");
 
     verify_successful_migration(&fixture, &seeded).await;
 }
