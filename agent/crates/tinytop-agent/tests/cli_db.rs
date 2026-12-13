@@ -36,6 +36,8 @@ impl TempDatabase {
             std::process::id()
         ));
         fs::create_dir_all(&dir).expect("CLI database fixture directory should be created");
+        // Canonicalize so macOS /var -> /private/var symlinks match canonicalized CLI output paths.
+        let dir = fs::canonicalize(&dir).unwrap_or(dir);
         let db_path = dir.join("h.sqlite");
         let database_url = format!("sqlite://{}", db_path.display());
         let pre_image_path = PathBuf::from(format!("{}.pre-v0.sqlite", db_path.display()));

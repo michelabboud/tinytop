@@ -138,6 +138,8 @@ impl TempDatabase {
             std::env::temp_dir().join(format!("tinytop-{prefix}-{}-{stamp}", std::process::id()));
         assert!(dir.starts_with(std::env::temp_dir()));
         std::fs::create_dir_all(&dir).expect("temp dir should be created");
+        // Canonicalize so macOS /var -> /private/var symlinks match canonicalized pre-image paths.
+        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
         let path = dir.join("history.sqlite");
         let url = format!("sqlite://{}", path.display());
         Self { dir, path, url }

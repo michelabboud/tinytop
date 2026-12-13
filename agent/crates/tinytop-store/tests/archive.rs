@@ -50,6 +50,7 @@ impl TempDatabase {
         ));
         assert!(dir.starts_with(std::env::temp_dir()));
         std::fs::create_dir_all(&dir).expect("temp dir should be created");
+        let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
         let path = dir.join("history.sqlite");
         let url = format!("sqlite://{}", path.display());
         Self {
