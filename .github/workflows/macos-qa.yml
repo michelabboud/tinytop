@@ -50,9 +50,14 @@ jobs:
             asset: tinytop-macos-x86_64
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.ref || github.ref }}
+
+      - name: Set up latest stable Node.js (LTS)
+        uses: actions/setup-node@v7
+        with:
+          node-version: "lts/*"
 
       - name: Select stable Rust
         run: |
@@ -140,7 +145,7 @@ jobs:
 
       - name: Upload screenshots
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: macos-qa-screenshots-${{ matrix.name }}
           path: |

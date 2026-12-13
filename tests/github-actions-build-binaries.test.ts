@@ -48,6 +48,8 @@ describe("on-demand binary build workflow", () => {
 
     expect(workflow).toContain("actions/checkout@v7");
     expect(workflow).toContain("actions/upload-artifact@v7");
+    expect(workflow).toContain("actions/download-artifact@v8");
+    expect(workflow).not.toContain("@v4");
     expect(workflow).toContain("sha256sum");
     expect(workflow).toContain("shasum -a 256");
     expect(workflow).toContain("gh release upload");

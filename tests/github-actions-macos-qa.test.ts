@@ -22,12 +22,16 @@ describe("macOS full QA workflow", () => {
       "service install --no-start --headless",
       "scripts/macos-export-qa.py",
       "scripts/macos-ui-qa.mjs",
+      "actions/checkout@v7",
+      "actions/setup-node@v7",
+      'node-version: "lts/*"',
       "npx playwright install chromium",
-      "actions/upload-artifact@v4",
+      "actions/upload-artifact@v7",
       "shasum -a 256 -c",
     ]) {
       expect(workflow, needle).toContain(needle);
     }
+    expect(workflow).not.toContain("@v4");
   });
 
   test("needs no secrets and does not write to the repository", () => {
