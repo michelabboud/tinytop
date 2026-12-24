@@ -1129,19 +1129,20 @@ impl Drop for WriterGateGuard<'_> {
 #[cfg(test)]
 mod writer_gate_tests {
     use super::*;
+    use std::pin::pin;
 
     #[test]
     fn writer_gate_hands_off_to_three_queued_writers_in_fifo_order() {
         let gate = WriterGate::default();
         let mut context = Context::from_waker(Waker::noop());
 
-        let mut first = Box::pin(gate.lock());
+        let mut first = pin!(gate.lock());
         let Poll::Ready(first_guard) = first.as_mut().poll(&mut context) else {
             panic!("an uncontended writer should acquire immediately");
         };
-        let mut queued_one = Box::pin(gate.lock());
-        let mut queued_two = Box::pin(gate.lock());
-        let mut queued_three = Box::pin(gate.lock());
+        let mut queued_one = pin!(gate.lock());
+        let mut queued_two = pin!(gate.lock());
+        let mut queued_three = pin!(gate.lock());
         assert!(queued_one.as_mut().poll(&mut context).is_pending());
         assert!(queued_two.as_mut().poll(&mut context).is_pending());
         assert!(queued_three.as_mut().poll(&mut context).is_pending());
@@ -1169,12 +1170,12 @@ mod writer_gate_tests {
         let gate = WriterGate::default();
         let mut context = Context::from_waker(Waker::noop());
 
-        let mut first = Box::pin(gate.lock());
+        let mut first = pin!(gate.lock());
         let Poll::Ready(first_guard) = first.as_mut().poll(&mut context) else {
             panic!("an uncontended writer should acquire immediately");
         };
         let mut cancelled_front = Box::pin(gate.lock());
-        let mut queued_next = Box::pin(gate.lock());
+        let mut queued_next = pin!(gate.lock());
         assert!(cancelled_front.as_mut().poll(&mut context).is_pending());
         assert!(queued_next.as_mut().poll(&mut context).is_pending());
 
