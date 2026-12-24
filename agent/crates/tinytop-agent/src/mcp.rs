@@ -35,6 +35,7 @@ use tinytop_store::{
     resolve_history_point_source_with_poll,
 };
 
+use crate::redact::redact_snapshot;
 use crate::writer::{AppState, product_version};
 
 pub const LATEST_PROTOCOL_VERSION: &str = "2026-07-28";
@@ -929,7 +930,31 @@ fn now_epoch_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// The live snapshot as MCP clients see it. Redacting here, before a tool filters
+/// processes by text, keeps a filter from matching what the result hides.
 async fn current_snapshot(backend: &McpBackend) -> Result<SystemSnapshot, String> {
+    let mut snapshot = live_snapshot(backend).await?;
+    if redacts_commands(backend).await? {
+        redact_snapshot(&mut snapshot);
+    }
+    Ok(snapshot)
+}
+
+async fn redacts_commands(backend: &McpBackend) -> Result<bool, String> {
+    match backend {
+        McpBackend::Daemon(state) => Ok(state.interfaces.redacts_commands()),
+        McpBackend::Standalone {
+            store: Some(store), ..
+        } => store
+            .get_settings()
+            .await
+            .map(|settings| settings.redaction_default)
+            .map_err(|e| format!("failed to read settings: {e}")),
+        McpBackend::Standalone { store: None, .. } => Ok(false),
+    }
+}
+
+async fn live_snapshot(backend: &McpBackend) -> Result<SystemSnapshot, String> {
     match backend {
         McpBackend::Daemon(state) => {
             if let Some(snap) = state.latest_snapshot.borrow().clone() {

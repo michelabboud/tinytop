@@ -47,6 +47,7 @@ use crate::otel::{
     METRIC_REGISTRY, MetricDescriptor, OtelPipeline, OtelStatus, build_pipeline, disable_pipeline,
     parse_otlp_headers, record_failure, record_success,
 };
+use crate::redact::{redact_command, redact_samples, redact_snapshot};
 
 const DEFAULT_WINDOW_SECONDS: i64 = 300;
 const DEFAULT_HISTORY_LIMIT: i64 = 120;
@@ -121,6 +122,9 @@ pub(crate) const UI_TOKEN_HEADER: &str = "x-tinytop-ui";
 pub(crate) struct InterfaceRuntime {
     mcp_setting: AtomicBool,
     external_api_setting: AtomicBool,
+    /// `redactionDefault`, held here so that a response from memory honours it
+    /// without a database read.
+    redaction_setting: AtomicBool,
     cli_disable_mcp: bool,
     cli_disable_api: bool,
     ui_token: String,
@@ -135,6 +139,7 @@ impl InterfaceRuntime {
         Self {
             mcp_setting: AtomicBool::new(settings.interfaces.mcp_enabled),
             external_api_setting: AtomicBool::new(settings.interfaces.external_api_enabled),
+            redaction_setting: AtomicBool::new(settings.redaction_default),
             cli_disable_mcp,
             cli_disable_api,
             ui_token: generate_ui_session_token(),
@@ -146,6 +151,12 @@ impl InterfaceRuntime {
             .store(settings.interfaces.mcp_enabled, Ordering::Relaxed);
         self.external_api_setting
             .store(settings.interfaces.external_api_enabled, Ordering::Relaxed);
+        self.redaction_setting
+            .store(settings.redaction_default, Ordering::Relaxed);
+    }
+
+    pub(crate) fn redacts_commands(&self) -> bool {
+        self.redaction_setting.load(Ordering::Relaxed)
     }
 
     pub(crate) fn is_mcp_enabled(&self) -> bool {
@@ -1101,7 +1112,10 @@ async fn latest_snapshot(State(state): State<AppState>) -> Result<Response, Serv
     // `serve` collects once before binding, so this is normally populated for
     // every production request; the 503 covers only a pre-collection state.
     let snapshot = state.latest_snapshot.borrow().clone();
-    let snapshot = snapshot.ok_or(ServeError::NoSnapshotYet)?;
+    let mut snapshot = snapshot.ok_or(ServeError::NoSnapshotYet)?;
+    if state.interfaces.redacts_commands() {
+        redact_snapshot(Arc::make_mut(&mut snapshot));
+    }
     let envelope = SnapshotEnvelope {
         snapshot: snapshot.as_ref(),
         sampler: state.sampler_health_snapshot(),
@@ -1110,7 +1124,10 @@ async fn latest_snapshot(State(state): State<AppState>) -> Result<Response, Serv
 }
 
 async fn collect_snapshot(State(state): State<AppState>) -> Result<Response, ServeError> {
-    let sample = collect_and_store(&state).await?;
+    let mut sample = collect_and_store(&state).await?;
+    if state.interfaces.redacts_commands() {
+        redact_snapshot(&mut sample.snapshot);
+    }
     Ok(no_store(Json(sample.snapshot)).into_response())
 }
 
@@ -1118,7 +1135,10 @@ async fn history(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
 ) -> Result<Response, ServeError> {
-    let samples = read_history_with_backfill(&state, params).await?;
+    let mut samples = read_history_with_backfill(&state, params).await?;
+    if state.interfaces.redacts_commands() {
+        redact_samples(&mut samples);
+    }
     Ok(no_store(Json(HistoryResponse { samples })).into_response())
 }
 
@@ -1209,6 +1229,9 @@ async fn post_export_test(State(state): State<AppState>) -> Result<Response, Ser
             captured_at_ms: now,
             snapshot: (*latest).clone(),
         });
+    }
+    if settings.redaction_default {
+        redact_samples(&mut samples);
     }
     let hostname = samples
         .last()
@@ -1334,7 +1357,16 @@ async fn history_processes(
 ) -> Result<Response, ServeError> {
     let params = parse_history_processes_params(raw_query.as_deref())?;
     let query = detail_history_query(params.since_ms, params.until_ms, params.limit);
-    let history = state.store.read_history_processes(query).await?;
+    let mut history = state.store.read_history_processes(query).await?;
+    if state.interfaces.redacts_commands() {
+        for process in history
+            .captures
+            .iter_mut()
+            .flat_map(|capture| &mut capture.processes)
+        {
+            process.command = redact_command(&process.command);
+        }
+    }
     Ok(no_store(Json(HistoryProcessesResponse {
         source: history.source,
         captures: history.captures,
@@ -2145,7 +2177,10 @@ fn spawn_auto_export_loop_with_shutdown(
                                 })
                                 .await
                             {
-                                Ok(samples) if !samples.is_empty() => {
+                                Ok(mut samples) if !samples.is_empty() => {
+                                    if settings.redaction_default {
+                                        redact_samples(&mut samples);
+                                    }
                                     let hostname = samples
                                         .last()
                                         .map(|s| s.snapshot.identity.hostname.clone())
@@ -4904,6 +4939,110 @@ pub(crate) mod tests {
             "schema v3 stores unchanged filesystems only once"
         );
         assert!(filesystems.iter().all(|row| row["mount"] == "/data"));
+    }
+
+    #[tokio::test]
+    async fn redaction_setting_covers_every_response_that_carries_a_command() {
+        const SECRET: &str = "hunter2";
+        let (fixture, state) = test_state("redaction").await;
+        let now = now_ms().expect("test time");
+        let mut sample = insert_fixture_snapshot(&state.store, now - 60_000).await;
+        sample.snapshot.processes[0].command = format!("worker --password {SECRET} --port 80");
+        state
+            .store
+            .insert_snapshot(now - 30_000, &sample.snapshot)
+            .await
+            .expect("snapshot should insert");
+        state
+            .latest_snapshot
+            .send_replace(Some(Arc::new(sample.snapshot)));
+        let uris = [
+            "/api/snapshot".to_string(),
+            "/snapshot/latest".to_string(),
+            format!("/api/history?sinceMs={}&untilMs={now}", now - 90_000),
+            format!("/history?sinceMs={}&untilMs={now}", now - 90_000),
+            format!(
+                "/api/history/processes?sinceMs={}&untilMs={now}",
+                now - 90_000
+            ),
+        ];
+
+        for uri in &uris {
+            let (status, body) = request_json(router(state.clone()), uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            assert!(body.to_string().contains(SECRET), "{uri}: {body}");
+        }
+
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.redaction_default = true;
+        let (status, body) = put_json(
+            router(state.clone()),
+            "/api/settings",
+            serde_json::to_value(&settings).expect("settings JSON"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // The rows were stored before the switch, so this also covers history.
+        for uri in &uris {
+            let (status, body) = request_json(router(state.clone()), uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            let body = body.to_string();
+            assert!(!body.contains(SECRET), "{uri}: {body}");
+            assert!(
+                body.contains("worker --password [redacted] --port 80"),
+                "{uri}: {body}"
+            );
+        }
+
+        // MCP: the text filter must not find what the result hides.
+        for (filter, matches) in [("--password", 1), (SECRET, 0)] {
+            let (status, body) = post_json(
+                router(state.clone()),
+                "/mcp",
+                json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": "get_top_processes", "arguments": { "filter": filter } }
+                }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let result = &body["result"]["structuredContent"];
+            let processes = result["processes"].as_array().expect("processes");
+            assert_eq!(processes.len(), matches, "{filter}: {result}");
+            assert!(!result.to_string().contains(SECRET), "{result}");
+        }
+
+        // A pushed export.
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.export.destination = "local".to_string();
+        settings.export.local_dir = fixture.directory.join("exports").display().to_string();
+        settings.export.format = "json".to_string();
+        settings.export.compression = "none".to_string();
+        state.store.put_settings(&settings).await.expect("save");
+        let (status, receipt) =
+            post_json(router(state.clone()), "/api/export/test", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{receipt}");
+        let exported =
+            std::fs::read_to_string(receipt["location"].as_str().expect("location")).expect("file");
+        assert!(!exported.contains(SECRET));
+        assert!(exported.contains("worker --password [redacted] --port 80"));
+
+        // The database keeps what was collected.
+        let stored = state
+            .store
+            .read_history(HistoryQuery {
+                since_ms: Some(now - 90_000),
+                until_ms: Some(now),
+                limit: Some(10),
+            })
+            .await
+            .expect("history");
+        assert!(
+            serde_json::to_string(&stored)
+                .expect("history JSON")
+                .contains(SECRET)
+        );
     }
 
     #[tokio::test]

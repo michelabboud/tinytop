@@ -252,7 +252,7 @@ Every route that returns processes returns the same object: `/api/snapshot`, `/s
 | Key | Type | Present | Meaning |
 | --- | --- | --- | --- |
 | `pid` | integer | always | Process id |
-| `command` | string | always | Command line (redacted when `redactionDefault` is on) |
+| `command` | string | always | Command line. With `redactionDefault` on, values that look like secrets read `[redacted]`: password, token and key flags or assignments, `Authorization` headers, and logins in URLs. This is pattern matching, so an unusual form can get through (ADR 0045) |
 | `cpuPercent` | number | always | CPU used since the previous collection, as a percentage of **one core**: 100 is one core fully used, and a process running on several cores reads above 100, up to 100 × the core count (the scale `top` and `ps` use). It is not a share of the whole machine. The first sample after the daemon starts, and a one-shot `collect`, measure over 200 ms instead. A process first seen in a sample reads 0 there. The legacy Bun collector reports the `pcpu` figure of `ps` instead: the same unit, averaged over the process's whole lifetime **History recorded before 0.15.1 is not usable for this field:** it is almost always `0` and occasionally several times too high (the collector divided by CPU time since boot), and nothing on the wire marks such a capture. |
 | `memoryPercent` | number | always | Resident memory as a share of total RAM |
 | `rssBytes` | integer | always | Resident memory (RSS) in bytes |

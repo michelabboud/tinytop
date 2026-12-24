@@ -28,6 +28,7 @@ mod host_guard;
 mod llm_guide;
 mod mcp;
 mod otel;
+mod redact;
 mod service;
 mod skill;
 mod writer;
@@ -1305,6 +1306,9 @@ async fn run_export_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error
             captured_at_ms: now,
             snapshot,
         });
+    }
+    if settings.redaction_default {
+        redact::redact_samples(&mut samples);
     }
 
     let format = format_override.unwrap_or_else(|| {

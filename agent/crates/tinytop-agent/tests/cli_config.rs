@@ -463,6 +463,43 @@ fn mode_command_switches_modes_and_persists_in_sqlite() {
 }
 
 #[test]
+fn export_command_hides_secrets_when_redaction_is_on() {
+    const SECRET: &str = "hunter2";
+    let fixture = TempDatabase::new("cli-export-redaction");
+    fixture.initialize_v1();
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    runtime.block_on(async {
+        let store = SqliteHistoryStore::connect(&fixture.database_url)
+            .await
+            .expect("store");
+        let mut samples = store
+            .read_history(HistoryQuery::default())
+            .await
+            .expect("history");
+        let mut snapshot = samples.pop().expect("one sample").snapshot;
+        snapshot.processes.first_mut().expect("one process").command =
+            format!("worker --token={SECRET}");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_millis() as i64;
+        store.insert_snapshot(now, &snapshot).await.expect("insert");
+        store.close().await.expect("close");
+    });
+
+    let export = |name: &str| {
+        let path = fixture.dir.join(name);
+        assert_success(&fixture.run(&["export", "--out", path.to_str().unwrap()]));
+        fs::read_to_string(path).expect("export")
+    };
+    assert!(export("raw.jsonl").contains(SECRET));
+    assert_success(&fixture.run(&["config", "set", "redactionDefault", "true"]));
+    let redacted = export("redacted.jsonl");
+    assert!(!redacted.contains(SECRET));
+    assert!(redacted.contains("worker --token=[redacted]"));
+}
+
+#[test]
 fn export_command_writes_formats_gzip_and_local_push() {
     let fixture = TempDatabase::new("cli-export");
     fixture.initialize_v1();
