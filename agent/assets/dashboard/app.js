@@ -3834,7 +3834,9 @@ function renderSnapshotDetails(snapshot) {
   renderFilesystemFreshness(snapshot);
   renderPressure(snapshot);
   renderGpus(snapshot.gpus);
-  renderThermals(snapshot.sensors);
+  // Stored samples carry sensors too; only the newest live one feeds the
+  // session peak and the rolling sparkline.
+  renderThermals(snapshot.sensors, { record: snapshot.timestamp === state.lastSnapshot?.timestamp });
   renderProcesses(snapshot.processes);
 }
 

@@ -27,8 +27,8 @@ use tinytop_store::{
     DashboardSettings, DiskTransition, FreeBytesProvider, HistoryFilesystemSample,
     HistoryGpuSample, HistoryMarker, HistoryMarkerType, HistoryOtelCoverage, HistoryPoint,
     HistoryPointMode, HistoryPointsQuery, HistoryProcessCapture, HistoryQuery, HistorySample,
-    ProcessHistorySource, SqliteHistoryStore, SysinfoFreeBytes, SystemSnapshot,
-    apply_disk_measurement,
+    HistorySensorSample, ProcessHistorySource, SqliteHistoryStore, SysinfoFreeBytes,
+    SystemSnapshot, apply_disk_measurement,
     otel_settings::{OTEL_INTERVAL_SEC_RANGE, OtelSettings},
     resolve_history_point_source_with_poll,
     settings_transfer::{
@@ -497,6 +497,14 @@ struct HistoryGpusParams {
     limit: Option<i64>,
 }
 
+#[derive(Debug, Clone)]
+struct HistorySensorsParams {
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+    sensor: Option<String>,
+    limit: Option<i64>,
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryProcessesParams {
@@ -529,6 +537,11 @@ struct HistoryFilesystemsResponse {
 #[derive(Debug, Serialize)]
 struct HistoryGpusResponse {
     gpus: Vec<HistoryGpuSample>,
+}
+
+#[derive(Debug, Serialize)]
+struct HistorySensorsResponse {
+    sensors: Vec<HistorySensorSample>,
 }
 
 #[derive(Debug, Serialize)]
@@ -823,6 +836,7 @@ fn router(state: AppState) -> Router {
         .route("/api/history/markers", get(history_markers))
         .route("/api/history/filesystems", get(history_filesystems))
         .route("/api/history/gpus", get(history_gpus))
+        .route("/api/history/sensors", get(history_sensors))
         .route("/api/history/processes", get(history_processes))
         .route(
             "/mcp",
@@ -1299,6 +1313,19 @@ async fn history_gpus(
         .read_history_gpus(query, params.adapter.as_deref())
         .await?;
     Ok(no_store(Json(HistoryGpusResponse { gpus })).into_response())
+}
+
+async fn history_sensors(
+    State(state): State<AppState>,
+    RawQuery(raw_query): RawQuery,
+) -> Result<Response, ServeError> {
+    let params = parse_history_sensors_params(raw_query.as_deref())?;
+    let query = detail_history_query(params.since_ms, params.until_ms, params.limit);
+    let sensors = state
+        .store
+        .read_history_sensors(query, params.sensor.as_deref())
+        .await?;
+    Ok(no_store(Json(HistorySensorsResponse { sensors })).into_response())
 }
 
 async fn history_processes(
@@ -2310,21 +2337,44 @@ fn parse_history_gpus_params(raw_query: Option<&str>) -> Result<HistoryGpusParam
         adapter: query_string(&pairs, "adapter", &["adapter"])?,
         limit: query_i64(&pairs, "limit", &["limit"])?,
     };
-    if let Some(limit) = params.limit
+    check_detail_bounds(params.since_ms, params.until_ms, params.limit)?;
+    Ok(params)
+}
+
+fn parse_history_sensors_params(
+    raw_query: Option<&str>,
+) -> Result<HistorySensorsParams, ServeError> {
+    let pairs = parse_query_pairs(raw_query)?;
+    let params = HistorySensorsParams {
+        since_ms: query_i64(&pairs, "sinceMs", &["sinceMs", "since_ms"])?,
+        until_ms: query_i64(&pairs, "untilMs", &["untilMs", "until_ms"])?,
+        sensor: query_string(&pairs, "sensor", &["sensor"])?,
+        limit: query_i64(&pairs, "limit", &["limit"])?,
+    };
+    check_detail_bounds(params.since_ms, params.until_ms, params.limit)?;
+    Ok(params)
+}
+
+fn check_detail_bounds(
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+    limit: Option<i64>,
+) -> Result<(), ServeError> {
+    if let Some(limit) = limit
         && !(1..=10_000).contains(&limit)
     {
         return Err(invalid_query(format!(
             "limit must be between 1 and 10000; observed {limit}"
         )));
     }
-    if let (Some(since_ms), Some(until_ms)) = (params.since_ms, params.until_ms)
+    if let (Some(since_ms), Some(until_ms)) = (since_ms, until_ms)
         && since_ms > until_ms
     {
         return Err(invalid_query(format!(
             "sinceMs must be less than or equal to untilMs; observed sinceMs={since_ms}, untilMs={until_ms}"
         )));
     }
-    Ok(params)
+    Ok(())
 }
 
 fn parse_history_processes_params(
@@ -3206,6 +3256,63 @@ pub(crate) mod tests {
             body,
             json!({ "error": "sinceMs must be less than or equal to untilMs; observed sinceMs=200, untilMs=100" })
         );
+    }
+
+    #[tokio::test]
+    async fn history_sensors_route_serves_stored_readings_and_checks_its_bounds() {
+        // Break caught: stored temperatures have no route, or a bad bound reads as empty.
+        let (_fixture, state) = test_state("sensors-route").await;
+        let mut snapshot = collect_and_store(&state)
+            .await
+            .expect("collection")
+            .snapshot;
+        snapshot.sensors = vec![tinytop_types::SensorReading {
+            stable_id: "hwmon-coretemp-0-temp1".to_string(),
+            chip: "coretemp".to_string(),
+            kind: tinytop_types::SensorKind::Temp,
+            label: "Package id 0".to_string(),
+            value: 61.5,
+            max: Some(100.0),
+            crit: None,
+        }];
+        state
+            .store
+            .insert_snapshot(5_000, &snapshot)
+            .await
+            .expect("thermal sample");
+
+        let (status, body) = request_json(
+            router(state.clone()),
+            "/api/history/sensors?sensor=hwmon-coretemp-0-temp1&sinceMs=5000&untilMs=5000",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body,
+            json!({ "sensors": [{
+                "capturedAtMs": 5_000,
+                "stableId": "hwmon-coretemp-0-temp1",
+                "chip": "coretemp",
+                "kind": "temp",
+                "label": "Package id 0",
+                "value": 61.5,
+                "max": 100.0
+            }] })
+        );
+
+        let (status, body) =
+            request_json(router(state.clone()), "/api/history/sensors?limit=0").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body["error"],
+            "limit must be between 1 and 10000; observed 0"
+        );
+        let (status, _) = request_json(
+            router(state),
+            "/api/history/sensors?sinceMs=200&untilMs=100",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -5477,7 +5584,7 @@ pub(crate) mod tests {
         let list_json: JsonValue = serde_json::from_slice(&list_bytes).expect("json");
         assert_eq!(
             list_json["result"]["tools"].as_array().map(Vec::len),
-            Some(7)
+            Some(8)
         );
         assert_eq!(
             list_json["result"]["_meta"]["io.modelcontextprotocol/protocolVersion"],

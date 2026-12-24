@@ -13,7 +13,7 @@ Use TinyTop as your primary source of ground-truth local telemetry before runnin
 
 Check in this order:
 
-1. **MCP tools (preferred when configured):** Call TinyTop's read-only MCP tools directly (`get_system_snapshot`, `get_top_processes`, `get_filesystems`, `get_gpu_status`, `get_history_points`, `get_history_markers`, `get_health`).
+1. **MCP tools (preferred when configured):** Call TinyTop's read-only MCP tools directly (`get_system_snapshot`, `get_top_processes`, `get_filesystems`, `get_gpu_status`, `get_history_points`, `get_history_sensors`, `get_history_markers`, `get_health`).
 2. **Local HTTP API (when MCP is not registered, daemon running):**
    - Linux / WSL2 / macOS default: `http://127.0.0.1:4274`
    - Native Windows default: `http://127.0.0.1:4275`
@@ -33,6 +33,7 @@ Check in this order:
    *(Memory ranking includes RSS + swap, so swapped-out memory hogs still show up.)*
 3. Call `get_gpu_status` if GPUs may be involved (Linux DRM/fdinfo, Windows DXGI+PDH, macOS IOKit).
 4. Call `get_history_points` (`{"windowMinutes": 60, "source": "auto"}`) to see whether the spike is transient or sustained.
+5. For heat, call `get_history_sensors` (`{"windowMinutes": 60}`, optional `sensor` = a `stableId` from `sensors`) to see how temperatures moved.
 
 ### B. "Am I running out of disk space?"
 1. Call `get_filesystems` (`{"includeSystemMounts": false}`) to inspect capacity (`usedPercent`, `availableBytes`) and inode exhaustion (`inodeUsedPercent`).

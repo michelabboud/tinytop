@@ -440,7 +440,9 @@ describe("dashboard thermal DOM contracts", () => {
     expect(html).toContain('id="daemon-thermal-enabled"');
     expect(html).toContain('id="daemon-thermal-extra-chips"');
     expect(html).toContain('id="thermal-status"');
-    expect(app).toContain("renderThermals(snapshot.sensors)");
+    expect(app).toContain(
+      "renderThermals(snapshot.sensors, { record: snapshot.timestamp === state.lastSnapshot?.timestamp })",
+    );
     expect(app).toContain("renderThermalCoverage(coverage?.thermal)");
     expect(styles).toContain(".thermal-panel");
     expect(styles).toContain(".thermal-cards");

@@ -167,7 +167,7 @@ TinyTop ships a built-in, read-only **Model Context Protocol (MCP)** server impl
 }
 ```
 
-Exposes 7 read-only tools (`get_system_snapshot`, `get_top_processes`, `get_filesystems`, `get_gpu_status`, `get_history_points`, `get_history_markers`, `get_health`), 3 JSON resources (`tinytop://snapshot`, `tinytop://health`, `tinytop://settings`), and 2 diagnostic prompts.
+Exposes 8 read-only tools (`get_system_snapshot`, `get_top_processes`, `get_filesystems`, `get_gpu_status`, `get_history_points`, `get_history_sensors`, `get_history_markers`, `get_health`), 3 JSON resources (`tinytop://snapshot`, `tinytop://health`, `tinytop://settings`), and 2 diagnostic prompts.
 
 **Install the Agent Skill (`SKILL.md`)** directly from the CLI so Claude Code, Codex, Antigravity, Cursor, Grok, OpenCode, or Copilot automatically know how to query TinyTop via MCP, HTTP API, or CLI:
 

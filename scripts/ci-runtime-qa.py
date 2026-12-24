@@ -256,7 +256,7 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
             )
             assert status == 200, f"POST /mcp tools/list status={status}: {mcp_list_bytes}"
             mcp_list = json.loads(mcp_list_bytes.decode("utf-8"))
-            assert len(mcp_list["result"]["tools"]) == 7, f"expected 7 MCP tools: {mcp_list}"
+            assert len(mcp_list["result"]["tools"]) == 8, f"expected 8 MCP tools: {mcp_list}"
             assert mcp_list["result"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
 
             mcp_call_body = json.dumps({

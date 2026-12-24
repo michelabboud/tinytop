@@ -19,6 +19,7 @@ Browser
   | GET /api/history/points
   | GET /api/history/markers
   | GET /api/history/gpus
+  | GET /api/history/sensors
   | GET /api/version
   | GET/PUT /api/settings
   | GET /api/settings/export, POST /api/settings/import[?dryRun=true]
@@ -46,7 +47,7 @@ The supported Linux/WSL operator entrypoint is the root `./tinytop` Bash command
 3. `app.js` reads browser-local theme, graph-mode, history-range, visible-series, process-table, filesystem-toggle, and last-section overrides from `localStorage`.
 4. The frontend requests `/api/history` with explicit `since_ms` and `until_ms` bounds for the raw Live, 15m, and 1h ranges.
 5. For 6h, 24h, 7d, 30d, 90d, 1y, and All, the frontend makes one `/api/history/points?source=auto&limit=10000` request and renders the tier reported by `source` and `resolutionMs`.
-6. The Rust read surface also exposes `/api/history/filesystems`, `/api/history/gpus`, and `/api/history/processes` for typed historical detail.
+6. The Rust read surface also exposes `/api/history/filesystems`, `/api/history/gpus`, `/api/history/sensors`, and `/api/history/processes` for typed historical detail.
 7. The frontend requests `/api/history/markers` for daemon starts, settings changes, migration events, and computed coverage gaps.
 8. The frontend requests `/api/history/coverage` when the Rust daemon is serving the page; dashboard polling coalesces concurrent requests and throttles routine refreshes.
 9. The frontend requests `/api/version` once to display the serving runtime and product version.
@@ -102,7 +103,9 @@ the tick has no GPU work and the snapshot omits `gpus`.
 The opt-in Linux thermal collector follows the same two-phase cadence: it
 discovers allowed hwmon sensors on the slow tick and reads their values on every
 fast tick. Stable identities are interned in `sensor_dim`, while raw values are
-stored in `sensor_samples` and pruned at the L1 horizon.
+stored in `sensor_samples` and pruned at the L1 horizon. Assembled
+`/api/history` samples, `/api/history/sensors`, JSON exports and the
+`get_history_sensors` MCP tool read them back.
 
 The daemon task set includes collection (`MissedTickBehavior::Delay`), a dedicated background maintenance task (`30 s` interval, `2 s` wall-clock budget, 5,000-row batched deletes so maintenance never blocks sampling), disk checking, cold archive export, and the OTel exporter. Collection publishes each freshly collected snapshot on a Tokio `watch` channel before attempting SQLite persistence; both `/api/version` (`/version`) and `/api/snapshot` (`/snapshot/latest`) attach live `sampler` health (`lastTickDurationMs`, `lastMaintenanceDurationMs`, `lastSampleAtMs`, `pollIntervalMs`, `lagMs`). The exporter task samples the most recent value at export time, applies configured resource attributes and environment-provided headers, and never delays collection when persistence or an export fails. `SqliteHistoryStore` maintains a single serialized writer pool (`10 s` acquire timeout) and a separate 4-connection read-only pool (`read_only(true)`, `PRAGMA query_only = ON`, `3 s` acquire timeout) for API reads so dashboard routes do not queue behind writes or maintenance. Container-runtime mounts are excluded by default (`filesystems.includeContainerMounts = false`, ADR 0038) before `statvfs` inode reads; changing `topProcessCount`, `detailIntervalSec`, `filesystems.includeContainerMounts`, or either thermal setting re-configures the collector immediately (ADR 0031).
 
@@ -134,6 +137,7 @@ The Rust daemon and legacy Bun dashboard expose:
 - `GET /api/history/points?limit=&window_seconds=&since_ms=&until_ms=&source=`
 - `GET /api/history/filesystems?sinceMs=&untilMs=&mount=&limit=` in the Rust daemon
 - `GET /api/history/gpus?sinceMs=&untilMs=&adapter=&limit=` in the Rust daemon
+- `GET /api/history/sensors?sinceMs=&untilMs=&sensor=&limit=` in the Rust daemon
 - `GET /api/history/processes?sinceMs=&untilMs=&limit=` in the Rust daemon
 - `GET /api/history/markers?limit=&window_seconds=&since_ms=&until_ms=&expected_gap_ms=`
 - `GET /vendor/echarts.min.js`

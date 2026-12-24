@@ -626,6 +626,35 @@ Response:
 
 Every row has `capturedAtMs`, `id`, `vendor`, `name`, and `driver`. `busyPercent`, `memoryUsedBytes`, `memoryTotalBytes`, and `temperatureC` are absent when the backend has no value. Linux fdinfo-derived busy has the same readable-process limitation as the live snapshot.
 
+### GET /api/history/sensors
+
+Rust daemon endpoint for stored hardware sensor readings. It accepts inclusive `sinceMs` / `untilMs`, `limit` from `1` through `10000` (default `120`), and optional `sensor` as an exact `stableId` match. Snake-case time aliases are also accepted. `limit` counts readings, not ticks, and keeps the newest; results are ordered oldest first. The list is empty unless thermals are, or have been, enabled.
+
+```bash
+curl -fsS 'http://127.0.0.1:4274/api/history/sensors?sensor=hwmon-coretemp-0-temp1&limit=1'
+```
+
+Response:
+
+```json
+{
+  "sensors": [
+    {
+      "capturedAtMs": 1782296146568,
+      "stableId": "hwmon-coretemp-0-temp1",
+      "chip": "coretemp",
+      "kind": "temp",
+      "label": "Package id 0",
+      "value": 61.5,
+      "max": 100.0,
+      "crit": 105.0
+    }
+  ]
+}
+```
+
+`max` and `crit` are the sensor's current limits and are absent when the chip reports none. The same readings appear as `sensors` inside `/api/history` samples and in `jsonl`, `json` and `toml` exports; the `csv` export keeps its fixed columns and has no temperatures.
+
 ### GET /api/history/processes
 
 Rust daemon endpoint for typed process history. It accepts inclusive `sinceMs` / `untilMs` and a capture-group `limit` clamped to `1..10000`; snake_case time aliases are also accepted. The response is `{ "source": "fast" | "minute", "captures": [{ "capturedAtMs": ..., "processes": [...] }] }`; each capture is complete (every row stored for that instant, between N and 2N of them) and each row is the process object described under `GET /api/snapshot`, plus `rank`.

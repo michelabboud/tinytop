@@ -55,7 +55,7 @@ const COMPACT_GUIDE: &str = r#"# tinytop for agents
 - **Port collisions:** Default ports are `4274` (Linux/WSL/macOS) and `4275` (Windows). Use `port check --pick-free` or `serve --auto-port` (`4277..4324`) when occupied by another process; keep `4274` when `status == "tinytop"`.
 - **Backups:** Always use `tinytop db backup <out.sqlite>` (online WAL-safe `VACUUM INTO`, never overwrites existing files).
 - **MCP tools (all `readOnlyHint: true`, return `content` + `structuredContent`):**
-  `get_system_snapshot`, `get_top_processes` (`sortBy`: `cpu|memory`, `grouped: true`), `get_filesystems`, `get_gpu_status`, `get_history_points`, `get_history_markers`, `get_health`.
+  `get_system_snapshot`, `get_top_processes` (`sortBy`: `cpu|memory`, `grouped: true`), `get_filesystems`, `get_gpu_status`, `get_history_points`, `get_history_sensors`, `get_history_markers`, `get_health`.
 - **MCP resources:** `tinytop://snapshot`, `tinytop://health`, `tinytop://settings`.
 - **MCP prompts:** `diagnose_performance`, `check_disk_health`.
 
@@ -93,6 +93,7 @@ curl -fsS http://127.0.0.1:4274/mcp \
 - `get_filesystems`: `{ includeSystemMounts?: bool }`
 - `get_gpu_status`: `{}`
 - `get_history_points`: `{ windowMinutes?: 1..525600, source?: "auto"|"raw"|"rollup"|"5m"|"1h"|"archive", limit?: 1..2000 }`
+- `get_history_sensors`: `{ windowMinutes?: 1..525600, sensor?: string, limit?: 1..2000 }`
 - `get_history_markers`: `{ windowHours?: 1..8760, limit?: 1..500 }`
 - `get_health`: `{}`
 
@@ -109,6 +110,7 @@ curl -fsS http://127.0.0.1:4274/mcp \
 | `/api/history/markers` | `GET` | Persisted events (`daemonStart`, `settingsChange`, `diskPressure`, `diskRecovered`, gaps) |
 | `/api/history/filesystems` | `GET` | Typed filesystem history (`mount`, `sinceMs`, `untilMs`, `limit`) |
 | `/api/history/gpus` | `GET` | Typed GPU history (`adapter`, `sinceMs`, `untilMs`, `limit`) |
+| `/api/history/sensors` | `GET` | Stored sensor readings (`sensor`, `sinceMs`, `untilMs`, `limit`) |
 | `/api/history/processes` | `GET` | Typed process captures (`fast` or `minute` source, includes `swapBytes`, `cpuRank`, `memoryRank`) |
 | `/api/settings` | `GET`/`PUT` | SQLite-backed daemon defaults (thresholds, ladder, thermals, alerts, OTel) |
 | `/api/settings/export` | `GET` | Versioned secret-free JSON settings export |
