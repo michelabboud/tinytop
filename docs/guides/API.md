@@ -820,7 +820,7 @@ curl -fsS -X POST http://127.0.0.1:4274/api/alerts/test \
 | `400` | `{ "error": "alerts.webhookUrl must be an http:// or https:// URL ... save a valid URL first" }` |
 | `502` | `{ "ok": false, "error": "webhook returned HTTP 500" }` — the error never contains the URL or a header value |
 
-Delivery has a 3 s connect and 5 s total timeout and does not follow redirects. A critical/recovery message has the same JSON shape: `source`, `kind` (`critical`, `recovery`, `test`), `metric` (`cpu`, `memory`, `disk`, `load`, `pressure`), `value`, `threshold`, `host`, `timestampMs`, `message` and `text` (a copy of `message` for chat-style receivers).
+Delivery has a 3 s connect and 5 s total timeout and does not follow redirects. A critical/recovery message has the same JSON shape: `source`, `kind` (`critical`, `recovery`, `test`), `metric` (`cpu`, `memory`, `disk`, `load`, `pressure`, `temperature`), `value`, `threshold`, `unit` (`%` or `°C`), `host`, `timestampMs`, `message` and `text` (a copy of `message` for chat-style receivers). `disk` and `temperature` messages also carry `resource` (the mount, chip or GPU), and `temperature` messages from a chip carry `sensor` (the label of its hottest sensor). Every disk and chip has its own streak, cooldown and recovery (ADR 0047).
 
 ### CLI: `db stats --json`
 

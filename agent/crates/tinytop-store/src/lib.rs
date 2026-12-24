@@ -31,12 +31,12 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-pub use tinytop_types::SystemSnapshot;
 use tinytop_types::{
-    CpuSnapshot, DiskIoSnapshot, FilesystemSnapshot, GpuSnapshot, IdentitySnapshot, LoadSnapshot,
-    MemorySnapshot, NetworkIoSnapshot, PressureGroup, PressureSnapshot, ProcessSnapshot,
-    RuntimeConfidence, RuntimeDetection, RuntimeKind, SensorKind, SensorReading, SwapSnapshot,
+    CpuSnapshot, DiskIoSnapshot, GpuSnapshot, IdentitySnapshot, LoadSnapshot, MemorySnapshot,
+    NetworkIoSnapshot, PressureGroup, PressureSnapshot, ProcessSnapshot, RuntimeConfidence,
+    RuntimeDetection, RuntimeKind, SwapSnapshot,
 };
+pub use tinytop_types::{FilesystemSnapshot, SensorKind, SensorReading, SystemSnapshot};
 
 pub use crate::alert_settings::{
     AlertSettings, DEFAULT_ALERT_CONSECUTIVE_TICKS, DEFAULT_ALERT_COOLDOWN_SEC,

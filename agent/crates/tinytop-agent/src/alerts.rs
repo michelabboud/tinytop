@@ -1,7 +1,7 @@
 //! Optional local threshold webhook alerts (ADR 0041).
 //!
-//! Off by default. The evaluator is a pure state machine over per-metric
-//! readings; delivery is a bounded, non-blocking HTTP POST that can never stall
+//! Off by default. The evaluator is a pure state machine over the readings that
+//! `alert_readings` takes from a snapshot; delivery is a bounded, non-blocking HTTP POST that can never stall
 //! the collection tick. Secret header values come only from the daemon
 //! environment and are never stored, exported, logged or echoed in errors.
 
@@ -13,19 +13,22 @@ use std::{
 
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value as JsonValue, json};
-use tinytop_store::{
-    AlertSettings, DashboardSettings, DashboardThresholds, HistoryAlertCoverage, SystemSnapshot,
-    load_percent,
-};
+use tinytop_store::{AlertSettings, DashboardSettings, HistoryAlertCoverage, SystemSnapshot};
 use tokio::sync::Semaphore;
 
-use crate::otel::parse_otlp_headers;
+use crate::{
+    alert_readings::{Reading, readings_from},
+    otel::parse_otlp_headers,
+};
 
 pub(crate) const MAX_IN_FLIGHT_DELIVERIES: usize = 4;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ERROR_CHARS: usize = 200;
 const MS_PER_SEC: i64 = 1_000;
+/// How long a disk or sensor that is gone keeps its state, so that one that
+/// comes back soon is still seen as the same.
+const ABSENT_STATE_MS: i64 = 60 * 60 * MS_PER_SEC;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AlertKind {
@@ -48,65 +51,27 @@ impl AlertKind {
 pub(crate) struct AlertEvent {
     pub kind: AlertKind,
     pub metric: &'static str,
+    pub resource: Option<String>,
+    pub sensor: Option<String>,
+    pub unit: &'static str,
     pub value: f64,
     pub threshold: f64,
     pub at_ms: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Reading {
-    pub metric: &'static str,
-    pub value: Option<f64>,
-    pub critical: f64,
-}
-
-/// Critical-level readings for every metric the alert evaluator watches.
-pub(crate) fn readings_from(
-    snapshot: &SystemSnapshot,
-    thresholds: &DashboardThresholds,
-) -> Vec<Reading> {
-    let root_used = snapshot
-        .filesystems
-        .iter()
-        .find(|filesystem| filesystem.mount == "/")
-        .map(|filesystem| filesystem.used_percent);
-    let pressure = [
-        &snapshot.pressure.cpu,
-        &snapshot.pressure.memory,
-        &snapshot.pressure.io,
-    ]
-    .iter()
-    .filter_map(|group| group.some.as_ref().map(|line| line.avg10))
-    .fold(None, |best: Option<f64>, value| {
-        Some(best.map_or(value, |current| current.max(value)))
-    });
-    vec![
-        Reading {
-            metric: "cpu",
-            value: Some(snapshot.cpu.usage_percent),
-            critical: thresholds.cpu_critical as f64,
-        },
-        Reading {
-            metric: "memory",
-            value: Some(snapshot.memory.used_percent),
-            critical: thresholds.memory_critical as f64,
-        },
-        Reading {
-            metric: "disk",
-            value: root_used,
-            critical: thresholds.disk_critical as f64,
-        },
-        Reading {
-            metric: "load",
-            value: Some(load_percent(snapshot)),
-            critical: thresholds.load_critical as f64,
-        },
-        Reading {
-            metric: "pressure",
-            value: pressure,
-            critical: thresholds.pressure_critical as f64,
-        },
-    ]
+impl AlertEvent {
+    fn new(kind: AlertKind, reading: &Reading, value: f64, at_ms: i64) -> Self {
+        Self {
+            kind,
+            metric: reading.metric,
+            resource: reading.resource.clone(),
+            sensor: reading.sensor.clone(),
+            unit: reading.unit,
+            value,
+            threshold: reading.critical,
+            at_ms,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -114,12 +79,16 @@ struct MetricState {
     consecutive: i64,
     firing: bool,
     last_fired_ms: Option<i64>,
+    last_seen_ms: i64,
 }
+
+/// A metric, and the disk, chip or adapter where it has several.
+type ReadingKey = (&'static str, Option<String>);
 
 /// Consecutive-tick, cooldown and recovery gating. Pure: no clock, no I/O.
 #[derive(Debug, Default)]
 pub(crate) struct AlertEvaluator {
-    metrics: HashMap<&'static str, MetricState>,
+    metrics: HashMap<ReadingKey, MetricState>,
 }
 
 impl AlertEvaluator {
@@ -140,7 +109,9 @@ impl AlertEvaluator {
         let cooldown_ms = settings.cooldown_sec.saturating_mul(MS_PER_SEC);
         let mut events = Vec::new();
         for reading in readings {
-            let state = self.metrics.entry(reading.metric).or_default();
+            let key = (reading.metric, reading.resource.clone());
+            let state = self.metrics.entry(key).or_default();
+            state.last_seen_ms = now_ms;
             // A reading that is unavailable this tick neither confirms nor
             // clears a breach: it must not fabricate a recovery.
             let Some(value) = reading.value else {
@@ -154,30 +125,21 @@ impl AlertEvaluator {
                 if state.consecutive >= settings.consecutive_ticks && cooled {
                     state.firing = true;
                     state.last_fired_ms = Some(now_ms);
-                    events.push(AlertEvent {
-                        kind: AlertKind::Critical,
-                        metric: reading.metric,
-                        value,
-                        threshold: reading.critical,
-                        at_ms: now_ms,
-                    });
+                    events.push(AlertEvent::new(AlertKind::Critical, reading, value, now_ms));
                 }
             } else {
                 state.consecutive = 0;
                 if state.firing {
                     state.firing = false;
                     if settings.notify_recovery {
-                        events.push(AlertEvent {
-                            kind: AlertKind::Recovery,
-                            metric: reading.metric,
-                            value,
-                            threshold: reading.critical,
-                            at_ms: now_ms,
-                        });
+                        events.push(AlertEvent::new(AlertKind::Recovery, reading, value, now_ms));
                     }
                 }
             }
         }
+        let keep_ms = cooldown_ms.max(ABSENT_STATE_MS);
+        self.metrics
+            .retain(|_, state| now_ms.saturating_sub(state.last_seen_ms) <= keep_ms);
         events
     }
 }
@@ -256,21 +218,29 @@ impl AlertRuntime {
             let readings = readings_from(snapshot, &settings.thresholds);
             evaluator.evaluate(&settings.alerts, &readings, now_ms)
         };
-        for event in events {
-            let Ok(permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
+        if events.is_empty() {
+            return;
+        }
+        let Ok(permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
+            for _ in &events {
                 self.record_failure(now_ms, "alert dropped: too many deliveries in flight");
-                continue;
-            };
-            let runtime = Arc::clone(self);
-            let url = settings.alerts.webhook_url.clone();
-            let env_var = settings.alerts.headers_env_var.clone();
-            let hostname = snapshot.identity.hostname.clone();
-            tokio::spawn(async move {
-                let _permit = permit;
-                let payload = alert_payload(&event, &hostname);
-                let result = match load_headers(&env_var, |name| std::env::var(name).ok()) {
-                    Ok(headers) => deliver(&url, &headers, &payload).await,
-                    Err(error) => Err(error),
+            }
+            return;
+        };
+        let runtime = Arc::clone(self);
+        let url = settings.alerts.webhook_url.clone();
+        let env_var = settings.alerts.headers_env_var.clone();
+        let hostname = snapshot.identity.hostname.clone();
+        // One task for the tick, not one per event: many disks or sensors can
+        // cross their limits together, and none of those messages may be lost
+        // to the bound on deliveries.
+        tokio::spawn(async move {
+            let _permit = permit;
+            let headers = load_headers(&env_var, |name| std::env::var(name).ok());
+            for event in &events {
+                let result = match &headers {
+                    Ok(headers) => deliver(&url, headers, &alert_payload(event, &hostname)).await,
+                    Err(error) => Err(error.clone()),
                 };
                 match result {
                     Ok(_) => runtime.record_success(event.at_ms),
@@ -279,8 +249,8 @@ impl AlertRuntime {
                         runtime.record_failure(event.at_ms, &error);
                     }
                 }
-            });
-        }
+            }
+        });
     }
 }
 
@@ -291,38 +261,54 @@ pub(crate) struct DeliveryOutcome {
 }
 
 pub(crate) fn alert_payload(event: &AlertEvent, hostname: &str) -> JsonValue {
+    let AlertEvent {
+        metric,
+        unit,
+        value,
+        threshold,
+        ..
+    } = event;
+    let subject = match (&event.resource, &event.sensor) {
+        (Some(resource), Some(sensor)) => format!("{metric} {resource} ({sensor})"),
+        (Some(resource), None) => format!("{metric} {resource}"),
+        _ => (*metric).to_string(),
+    };
     let message = match event.kind {
         AlertKind::Critical => format!(
-            "TinyTop {hostname}: {} is critical at {:.1}% (threshold {:.0}%)",
-            event.metric, event.value, event.threshold
+            "TinyTop {hostname}: {subject} is critical at {value:.1}{unit} (threshold {threshold:.0}{unit})"
         ),
         AlertKind::Recovery => format!(
-            "TinyTop {hostname}: {} recovered to {:.1}% (threshold {:.0}%)",
-            event.metric, event.value, event.threshold
+            "TinyTop {hostname}: {subject} recovered to {value:.1}{unit} (threshold {threshold:.0}{unit})"
         ),
         AlertKind::Test => format!("TinyTop {hostname}: test alert"),
     };
-    json!({
+    let mut payload = json!({
         "source": "tinytop",
         "kind": event.kind.as_str(),
-        "metric": event.metric,
-        "value": event.value,
-        "threshold": event.threshold,
+        "metric": metric,
+        "value": value,
+        "threshold": threshold,
+        "unit": unit,
         "host": hostname,
         "timestampMs": event.at_ms,
         "message": message,
         "text": message,
-    })
+    });
+    for (key, part) in [("resource", &event.resource), ("sensor", &event.sensor)] {
+        if let Some(part) = part {
+            payload[key] = json!(part);
+        }
+    }
+    payload
 }
 
 pub(crate) fn test_event(now_ms: i64) -> AlertEvent {
-    AlertEvent {
-        kind: AlertKind::Test,
-        metric: "test",
-        value: 0.0,
-        threshold: 0.0,
-        at_ms: now_ms,
-    }
+    AlertEvent::new(
+        AlertKind::Test,
+        &Reading::percent("test", None, 0),
+        0.0,
+        now_ms,
+    )
 }
 
 /// Read webhook headers from the named environment variable. Errors never
@@ -423,11 +409,7 @@ mod tests {
     }
 
     fn cpu(value: Option<f64>) -> Vec<Reading> {
-        vec![Reading {
-            metric: "cpu",
-            value,
-            critical: 90.0,
-        }]
+        vec![Reading::percent("cpu", value, 90)]
     }
 
     #[test]
@@ -520,20 +502,93 @@ mod tests {
         let mut evaluator = AlertEvaluator::default();
         let s = settings(1, 30, true);
         let readings = vec![
-            Reading {
-                metric: "cpu",
-                value: Some(95.0),
-                critical: 90.0,
-            },
-            Reading {
-                metric: "memory",
-                value: Some(10.0),
-                critical: 90.0,
-            },
+            Reading::percent("cpu", Some(95.0), 90),
+            Reading::percent("memory", Some(10.0), 90),
         ];
         let events = evaluator.evaluate(&s, &readings, 0);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].metric, "cpu");
+    }
+
+    fn disk(mount: &str, value: f64) -> Reading {
+        Reading {
+            resource: Some(mount.to_string()),
+            ..Reading::percent("disk", Some(value), 90)
+        }
+    }
+
+    #[test]
+    fn each_disk_fires_and_recovers_on_its_own() {
+        let mut evaluator = AlertEvaluator::default();
+        let s = settings(1, 60, true);
+        let summary = |events: Vec<AlertEvent>| {
+            events
+                .into_iter()
+                .map(|event| (event.kind, event.resource.unwrap_or_default()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            summary(evaluator.evaluate(&s, &[disk("/", 95.0), disk("/data", 50.0)], 0)),
+            [(AlertKind::Critical, "/".to_string())]
+        );
+        // The cooldown of one disk must not silence the other.
+        assert_eq!(
+            summary(evaluator.evaluate(&s, &[disk("/", 95.0), disk("/data", 95.0)], 1_000)),
+            [(AlertKind::Critical, "/data".to_string())]
+        );
+        assert_eq!(
+            summary(evaluator.evaluate(&s, &[disk("/", 50.0), disk("/data", 95.0)], 2_000)),
+            [(AlertKind::Recovery, "/".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_disk_that_is_gone_stays_quiet_and_is_forgotten_later() {
+        let mut evaluator = AlertEvaluator::default();
+        let s = settings(1, 60, true);
+        evaluator.evaluate(&s, &[disk("/usb", 95.0)], 0);
+        assert!(evaluator.evaluate(&s, &[], 1_000).is_empty());
+        assert_eq!(evaluator.metrics.len(), 1);
+        assert!(evaluator.evaluate(&s, &[], ABSENT_STATE_MS + 1).is_empty());
+        assert!(evaluator.metrics.is_empty());
+    }
+
+    #[test]
+    fn messages_name_the_resource_and_use_its_unit() {
+        let event = AlertEvent::new(AlertKind::Critical, &disk("/data", 95.0), 95.0, 7);
+        let payload = alert_payload(&event, "wiz");
+        assert_eq!(
+            payload["message"],
+            "TinyTop wiz: disk /data is critical at 95.0% (threshold 90%)"
+        );
+        assert_eq!(payload["metric"], "disk");
+        assert_eq!(payload["resource"], "/data");
+        assert_eq!(payload["unit"], "%");
+        assert!(payload.get("sensor").is_none());
+
+        let hot = Reading {
+            metric: "temperature",
+            resource: Some("coretemp".to_string()),
+            sensor: Some("Core 1".to_string()),
+            unit: "°C",
+            value: Some(97.0),
+            critical: 95.0,
+        };
+        let payload = alert_payload(&AlertEvent::new(AlertKind::Critical, &hot, 97.0, 7), "wiz");
+        assert_eq!(
+            payload["message"],
+            "TinyTop wiz: temperature coretemp (Core 1) is critical at 97.0°C (threshold 95°C)"
+        );
+        assert_eq!(payload["sensor"], "Core 1");
+
+        // Host-wide metrics keep the message they had.
+        let cpu = Reading::percent("cpu", Some(99.0), 90);
+        let payload = alert_payload(&AlertEvent::new(AlertKind::Recovery, &cpu, 20.0, 7), "wiz");
+        assert_eq!(
+            payload["message"],
+            "TinyTop wiz: cpu recovered to 20.0% (threshold 90%)"
+        );
+        assert!(payload.get("resource").is_none());
     }
 
     #[test]
@@ -624,6 +679,66 @@ mod tests {
         assert!(request.to_ascii_lowercase().contains("x-api-key: k-123"));
         assert!(request.contains("\"kind\":\"test\""));
         assert!(request.contains("\"host\":\"wiz\""));
+    }
+
+    #[tokio::test]
+    async fn every_event_of_one_tick_is_delivered() {
+        const DISKS: usize = MAX_IN_FLIGHT_DELIVERIES + 3;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            for _ in 0..DISKS {
+                let (mut socket, _) = listener.accept().await.expect("accept");
+                let mut chunk = [0_u8; 4096];
+                let _ = socket.read(&mut chunk).await.expect("read");
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    .await
+                    .expect("write");
+            }
+        });
+        let mut snapshot = tinytop_collectors::Collector::collect(
+            &mut tinytop_collectors::NativeCollector::default(),
+        )
+        .expect("snapshot");
+        let template = snapshot.filesystems.first().expect("a filesystem").clone();
+        snapshot.filesystems = (0..DISKS)
+            .map(|index| tinytop_store::FilesystemSnapshot {
+                filesystem: format!("/dev/sd{index}"),
+                fs_type: "ext4".to_string(),
+                size_bytes: 1_000,
+                used_percent: 100.0,
+                mount: format!("/data/{index}"),
+                ..template.clone()
+            })
+            .collect();
+        snapshot.sensors.clear();
+        snapshot.gpus.clear();
+        let mut settings = DashboardSettings {
+            alerts: AlertSettings {
+                webhook_url: format!("http://{address}/hook"),
+                ..settings(1, 60, true)
+            },
+            ..DashboardSettings::default()
+        };
+        // Only the disks may fire, whatever the test machine is doing.
+        snapshot.cpu.usage_percent = 0.0;
+        snapshot.memory.used_percent = 0.0;
+        snapshot.load.one = 0.0;
+        settings.thresholds.pressure_critical = 101;
+        settings.thresholds.disk_critical = 95;
+
+        let runtime = Arc::new(AlertRuntime::new());
+        runtime.process_snapshot(&settings, &snapshot, 1_000);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while runtime.lock_status().sent_count < DISKS as u64 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("every disk should be reported");
+        assert_eq!(runtime.lock_status().failure_count, 0);
+        server.await.expect("server");
     }
 
     #[tokio::test]

@@ -291,7 +291,7 @@ Configured in **Settings → History** (or `retentionLadder` in `/api/settings`)
 Disabled by default (`thermal.enabled = false`). Enable under **Settings → Thermals** to collect CPU/hardware temperatures (Linux `coretemp`/`k10temp` + `extraChips` via `/sys/class/hwmon`, Windows WMI, macOS SMC/HID) without root or external `sensors` tools.
 
 ### Optional Local Threshold Webhook Alerts
-Disabled by default (`alerts.enabled = false`). Configure under **Settings → General → Alerts** with CPU/RAM/swap/disk thresholds, consecutive-tick gating, cooldown, recovery notifications, an environment-variable-only secret header (`headersEnvVar`), and a live **Send test alert** button (`POST /api/alerts/test`).
+Disabled by default (`alerts.enabled = false`). Configure under **Settings → General → Alerts** with consecutive-tick gating, cooldown, recovery notifications, an environment-variable-only secret header (`headersEnvVar`), and a live **Send test alert** button (`POST /api/alerts/test`). Alerts watch CPU, RAM, load and pressure, every disk, GPU temperature, and with thermals on the hottest sensor of each chip.
 
 ### Optional OpenTelemetry (OTLP/HTTP) Export
 Disabled by default (`otel.enabled = false`). Pushes `METRIC_REGISTRY` gauges (including CPU, memory, swap, load, filesystems, pressure, Disk I/O, and Network I/O) over OTLP HTTP/protobuf. Supply auth headers via a service environment variable such as `TINYTOP_OTEL_HEADERS="authorization=Bearer <token>"` (never stored in SQLite or config exports).

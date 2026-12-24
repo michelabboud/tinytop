@@ -21,6 +21,7 @@ use tinytop_store::{
     settings_transfer::{apply_import, export_document, import_marker, plan_import},
 };
 
+mod alert_readings;
 mod alerts;
 mod exporter;
 mod help;

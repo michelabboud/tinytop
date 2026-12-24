@@ -772,7 +772,7 @@
                 </fieldset>
                 <fieldset class="settings-group daemon-settings-group" id="alerts-settings-group" hidden>
                   <legend class="settings-legend">Webhook alerts<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-general-alerts" aria-label="About webhook alerts">?</button></legend>
-                  <p class="settings-help-text" id="help-general-alerts" hidden>Off by default. When on, TinyTop POSTs a JSON message to your webhook once a metric has been at or above its critical threshold for the chosen number of consecutive samples, then stays quiet for the cooldown. Secret headers are never stored: put them in the daemon's environment variable named below, as key=value pairs separated by commas. The test button uses the SAVED settings.</p>
+                  <p class="settings-help-text" id="help-general-alerts" hidden>Off by default. When on, TinyTop POSTs a JSON message to your webhook once CPU, RAM, load, pressure, any disk, or any temperature has been at or above its critical level for the chosen number of consecutive samples, then stays quiet about it for the cooldown. Temperatures use each sensor's own limit; chip sensors need thermals switched on. Secret headers are never stored: put them in the daemon's environment variable named below, as key=value pairs separated by commas. The test button uses the SAVED settings.</p>
                   <label class="toggle-row">
                     <input id="daemon-alerts-enabled" type="checkbox" role="switch" />
                     <span>Send webhook alerts</span>
