@@ -1,9 +1,9 @@
 # TinyTop Handoff
 
-Current seam tape: [`docs/handoffs/2026-12-01-history-store-stall.md`](docs/handoffs/2026-12-01-history-store-stall.md) (2026-12-01). The previous tape, from 2026-06-29, is `docs/handoffs/2026-06-29-handoff.md`.
+Current seam tape: [`docs/handoffs/2026-12-24-claude-orchestrator-seam.md`](docs/handoffs/2026-12-24-claude-orchestrator-seam.md) (2026-12-24). The previous tape is `docs/handoffs/2026-12-01-history-store-stall.md`.
 
 Where we are:
 
-- The history database grew to 19 GB (`fs_samples`, 3,203 Docker Desktop bind mounts) and the sampler has run below 5 % of its cadence since 2026-10-24; the plan `docs/plans/2026-12-01-history-store-stall-plan.md` is approved and no code has changed yet (`VERSION` 0.15.2).
-- Next: T1 (container mounts off by default, 0.16.0), then T2, T3; T4 waits for Michel's pick of the filesystem storage model; T5 (deploy and repair the live database) needs his explicit OK.
-- The production daemon (pid 529, v0.15.2) is running and untouched; do not restart it before T5.
+- `main` at v0.32.2, clean. The 19 GB history stall is fixed and deployed: the live database is 2.9 GB, and the daemon is healthy on `127.0.0.1:4274`.
+- Held on Michel's agy hold: the crates.io lane (stray-folder test fix, binstall metadata, package and publish dry-runs) plus the `/tmp` test-leak fix, both to go to Ari via `hexe run --profile ari-sol`.
+- winget PR microsoft/winget-pkgs#498533 has been waiting for Microsoft's manual review since 2026-12-06; nothing to fix on our side.
