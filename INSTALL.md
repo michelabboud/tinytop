@@ -287,6 +287,7 @@ Dashboard settings:
 
 - Browser-local active theme, graph mode, history range, visible series, process table preferences, filesystem system-mount toggle, and last section are stored in `localStorage`.
 - Rust daemon defaults are stored in SQLite through `/api/settings`.
+- Saving them from the dashboard or the API needs the settings token. Run `tinytop token` on the machine and paste the result when the dashboard asks; each browser asks once. `tinytop config set` needs no token.
 - Ladder retention, derived legacy mirrors, DB budget, warning/critical threshold, and enabled-section defaults are applied by the Rust daemon/dashboard.
 
 ## Verify Installation

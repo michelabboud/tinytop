@@ -346,6 +346,10 @@ const SECTIONS: &[Section] = &[
                 description: "Show or switch the persisted TinyTop runtime mode in SQLite and restart the installed background service.",
             },
             Row {
+                usage: "tinytop token [--sqlite PATH] [--json]",
+                description: "Print the token that the dashboard and API need to change settings (created when the daemon first starts).",
+            },
+            Row {
                 usage: "tinytop serve-writer [--host HOST] [--port PORT] [--sqlite PATH] [--poll-ms MS]",
                 description: "Run the history-writer API without serving dashboard HTML (default port 4276).",
             },
@@ -645,7 +649,7 @@ pub(crate) fn render_json() -> Value {
 
 pub(crate) fn subcommand_section(command: &str) -> Option<&'static Section> {
     match command {
-        "serve" | "start" | "serve-writer" | "mode" => Some(&SECTIONS[1]),
+        "serve" | "start" | "serve-writer" | "mode" | "token" => Some(&SECTIONS[1]),
         "status" | "doctor" | "collect" | "export" | "port" => Some(&SECTIONS[2]),
         "mcp" | "skill" | "integration" => Some(&SECTIONS[3]),
         "service" | "systemd" | "launchd" | "task" => Some(&SECTIONS[4]),

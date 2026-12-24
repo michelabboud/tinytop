@@ -104,7 +104,7 @@ describe("webhook alert settings (Track 3C, ADR 0041)", () => {
   });
 
   test("the test button posts to the daemon and never sends form values", () => {
-    expect(app).toContain('fetch(apiPath("/api/alerts/test"), { method: "POST"');
+    expect(app).toContain('settingsFetch(apiPath("/api/alerts/test"), { method: "POST"');
     expect(app).toContain("describeAlertStatus(alerts)");
   });
 });

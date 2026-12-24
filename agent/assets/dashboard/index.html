@@ -1328,6 +1328,30 @@
       </div>
     </dialog>
 
+    <dialog
+      class="confirmation-dialog"
+      id="settings-token-dialog"
+      aria-labelledby="settings-token-title"
+      aria-describedby="settings-token-message"
+    >
+      <form class="confirmation-card" id="settings-token-form">
+        <div>
+          <span class="confirmation-kicker">Settings</span>
+          <h2 id="settings-token-title">Enter the settings token</h2>
+          <p id="settings-token-message">Run <code>tinytop token</code> on the computer that TinyTop runs on and paste the result here. This browser remembers it, so you only do this once.</p>
+        </div>
+        <label class="settings-token-field">
+          <span>Settings token</span>
+          <input id="settings-token-input" type="password" autocomplete="off" spellcheck="false" required />
+        </label>
+        <p class="settings-token-error" id="settings-token-error" role="alert" hidden>TinyTop did not accept that token.</p>
+        <div class="confirmation-actions">
+          <button class="mini-button secondary" id="settings-token-cancel" type="button">Cancel</button>
+          <button class="mini-button" id="settings-token-submit" type="submit">Continue</button>
+        </div>
+      </form>
+    </dialog>
+
     <!-- Relative (not root-absolute) so the dashboard also loads correctly when
          served behind a reverse-proxy sub-path, e.g. tutus-remotus embedding
          /embed at /proxy/{id}/embed. Standalone is unaffected: relative to "/"

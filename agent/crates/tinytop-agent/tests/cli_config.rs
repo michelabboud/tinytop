@@ -463,6 +463,32 @@ fn mode_command_switches_modes_and_persists_in_sqlite() {
 }
 
 #[test]
+fn token_command_refuses_before_the_daemon_has_created_one() {
+    let fixture = TempDatabase::new("cli-token");
+    fixture.initialize_v1();
+    let output = fixture.run(&["token"]);
+    assert!(!output.status.success());
+    let response = stdout_json(&output);
+    assert_eq!(response["status"], "refused");
+    assert!(
+        response["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("start the daemon once")),
+        "{response}"
+    );
+    assert!(!fixture.dir.join("h.sqlite.token").exists());
+
+    let token = "0123456789abcdef".repeat(4);
+    fs::write(fixture.dir.join("h.sqlite.token"), format!("{token}\n")).expect("token file");
+    let output = fixture.run(&["token"]);
+    assert_success(&output);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{token}\n")
+    );
+}
+
+#[test]
 fn export_command_hides_secrets_when_redaction_is_on() {
     const SECRET: &str = "hunter2";
     let fixture = TempDatabase::new("cli-export-redaction");

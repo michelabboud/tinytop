@@ -13,7 +13,7 @@
 // Works on any OS; it is run on macOS runners by .github/workflows/macos-qa.yml.
 
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, existsSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -75,6 +75,10 @@ try {
 
   browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
+  // Saving settings needs the token that `tinytop token` prints. Store it the way
+  // the dashboard does after it has been entered once.
+  const settingsToken = readFileSync(join(home, "history.sqlite.token"), "utf8").trim();
+  await context.addInitScript((token) => localStorage.setItem("tinytop.settingsToken", token), settingsToken);
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];

@@ -130,7 +130,7 @@ The Rust daemon and legacy Bun dashboard expose:
 - `GET /health`
 - `GET /api/version`
 - `GET /api/settings`
-- `PUT /api/settings`
+- `PUT /api/settings` (needs the settings token, ADR 0046)
 - `GET /api/snapshot`
 - `GET /api/history?limit=&window_seconds=&since_ms=&until_ms=`
 - `GET /api/history/coverage` in the Rust daemon

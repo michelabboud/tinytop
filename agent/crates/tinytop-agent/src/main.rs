@@ -30,6 +30,7 @@ mod mcp;
 mod otel;
 mod redact;
 mod service;
+mod settings_token;
 mod skill;
 mod writer;
 
@@ -109,6 +110,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "config" => config(rest).await,
         "mode" => run_mode_cmd(rest).await,
         "export" => run_export_cmd(rest).await,
+        "token" => run_token_cmd(rest),
         "mcp" => run_mcp(rest).await,
         "skill" | "integration" => skill::run_skill_cmd(rest),
         "--skill" => {
@@ -1180,6 +1182,49 @@ fn parse_window_seconds(raw: &str) -> Result<i64, Box<dyn std::error::Error>> {
     value
         .checked_mul(multiplier)
         .ok_or_else(|| format!("--window duration overflow: {raw:?}").into())
+}
+
+/// Prints the token that a request needs to change settings (ADR 0046).
+fn run_token_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let mut sqlite_url = None;
+    let mut json_output = false;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--sqlite" => {
+                sqlite_url = Some(normalize_sqlite_url(&require_value(
+                    args, index, "--sqlite",
+                )?)?);
+                index += 2;
+            }
+            "--json" => {
+                json_output = true;
+                index += 1;
+            }
+            other => return Err(format!("unknown token option: {other}").into()),
+        }
+    }
+    let sqlite_url = match sqlite_url {
+        Some(url) => url,
+        None => default_sqlite_url()?,
+    };
+    let token = settings_token::SettingsToken::load(&sqlite_url).map_err(|reason| Refused {
+        reason,
+        details: None,
+    })?;
+    if json_output {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "status": "ok",
+                "token": token.value(),
+                "path": token.path.as_deref().map(|path| path.display().to_string()),
+            }))?
+        );
+    } else {
+        println!("{}", token.value());
+    }
+    Ok(())
 }
 
 async fn run_export_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {

@@ -1,0 +1,342 @@
+//! The token that a request must carry to change settings (ADR 0046).
+//!
+//! It is created once, in a file beside the database that only its owner can
+//! read, and stays the same across restarts. `tinytop token` prints it. Reading
+//! that file is the proof that the caller may change this machine's settings.
+
+use std::{
+    fs::{self, File, OpenOptions},
+    hash::{BuildHasher, Hasher, RandomState},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use axum::http::HeaderMap;
+use tinytop_store::{database_path_from_url, inspect_database_path};
+
+pub(crate) const SETTINGS_TOKEN_HEADER: &str = "x-tinytop-token";
+const FILE_SUFFIX: &str = ".token";
+const TOKEN_BYTES: usize = 32;
+const MIN_TOKEN_CHARS: usize = 32;
+const MAX_FILE_BYTES: u64 = 4 * 1024;
+
+pub(crate) struct SettingsToken {
+    value: String,
+    /// Where the token is stored, or `None` when it lives only in this process.
+    pub(crate) path: Option<PathBuf>,
+}
+
+impl SettingsToken {
+    /// The token stored for a database, created on first use. A database in
+    /// memory has no file to sit beside, so its token lasts as long as the
+    /// process.
+    pub(crate) fn load_or_create(sqlite_url: &str) -> Result<Self, String> {
+        let Some(path) = token_path(sqlite_url)? else {
+            return Ok(Self::in_memory());
+        };
+        match create_token_file(&path) {
+            Ok(value) => Ok(Self {
+                value,
+                path: Some(path),
+            }),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Self::read(path),
+            Err(error) => Err(format!("cannot create {}: {error}", path.display())),
+        }
+    }
+
+    /// The token stored for a database, without creating one.
+    pub(crate) fn load(sqlite_url: &str) -> Result<Self, String> {
+        let path = token_path(sqlite_url)?.ok_or(
+            "a database in memory has no token file; the daemon prints its token when it starts",
+        )?;
+        if !path.exists() {
+            return Err(format!(
+                "{} does not exist; start the daemon once to create it",
+                path.display()
+            ));
+        }
+        Self::read(path)
+    }
+
+    pub(crate) fn in_memory() -> Self {
+        Self {
+            value: random_token(),
+            path: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_value(value: &str) -> Self {
+        Self {
+            value: value.to_string(),
+            path: None,
+        }
+    }
+
+    fn read(path: PathBuf) -> Result<Self, String> {
+        let describe = |error: io::Error| format!("cannot read {}: {error}", path.display());
+        let mut value = String::new();
+        // A daemon that starts at the same moment may have created the file and
+        // not have written it yet.
+        for _ in 0..20 {
+            check_and_tighten(&path)?;
+            value.clear();
+            File::open(&path)
+                .map_err(describe)?
+                .take(MAX_FILE_BYTES)
+                .read_to_string(&mut value)
+                .map_err(describe)?;
+            if !value.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let value = value.trim();
+        if value.len() < MIN_TOKEN_CHARS || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err(format!(
+                "{} does not hold a token of at least {MIN_TOKEN_CHARS} printable characters; delete it and restart the daemon to get a new one",
+                path.display()
+            ));
+        }
+        Ok(Self {
+            value: value.to_string(),
+            path: Some(path),
+        })
+    }
+
+    pub(crate) fn value(&self) -> &str {
+        &self.value
+    }
+
+    pub(crate) fn permits(&self, headers: &HeaderMap) -> bool {
+        headers
+            .get(SETTINGS_TOKEN_HEADER)
+            .is_some_and(|provided| constant_time_eq(provided.as_bytes(), self.value.as_bytes()))
+    }
+}
+
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// `history.sqlite.token` for `history.sqlite`, or `None` for a database in
+/// memory. The path is resolved, so a link to the database finds the same file.
+fn token_path(sqlite_url: &str) -> Result<Option<PathBuf>, String> {
+    if is_memory_url(sqlite_url) {
+        return Ok(None);
+    }
+    let database = match inspect_database_path(sqlite_url).map_err(|error| error.to_string())? {
+        Some(path) => path,
+        None => database_path_from_url(sqlite_url).map_err(|error| error.to_string())?,
+    };
+    let mut path = database.into_os_string();
+    path.push(FILE_SUFFIX);
+    Ok(Some(PathBuf::from(path)))
+}
+
+pub(crate) fn is_memory_url(sqlite_url: &str) -> bool {
+    sqlite_url.contains(":memory:") || sqlite_url.contains("mode=memory")
+}
+
+fn create_token_file(path: &Path) -> io::Result<String> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    let value = random_token();
+    let written = file
+        .write_all(format!("{value}\n").as_bytes())
+        .and_then(|()| file.sync_all());
+    if let Err(error) = written {
+        let _ = fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(value)
+}
+
+/// Refuses a token that somebody else could have put there, and closes one that
+/// others can read. On Windows the file inherits the access rules of the
+/// per-user data directory.
+fn check_and_tighten(path: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let database = path.with_extension("");
+        if let Ok(database) = fs::metadata(&database)
+            && database.uid() != metadata.uid()
+        {
+            return Err(format!(
+                "{} belongs to a different user than the database",
+                path.display()
+            ));
+        }
+        if metadata.permissions().mode() & 0o077 != 0 {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|error| {
+                format!(
+                    "{} is open to other users and could not be closed: {error}",
+                    path.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn random_token() -> String {
+    let mut bytes = [0_u8; TOKEN_BYTES];
+    #[cfg(unix)]
+    let filled = File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .is_ok();
+    #[cfg(not(unix))]
+    let filled = false;
+    if !filled {
+        fill_from_thread_seeds(&mut bytes);
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The standard library seeds each thread's first `RandomState` from the
+/// operating system's random source. One new thread per eight bytes gives every
+/// part of the token a seed of its own, without another dependency.
+fn fill_from_thread_seeds(bytes: &mut [u8]) {
+    for chunk in bytes.chunks_mut(8) {
+        let word = std::thread::spawn(|| RandomState::new().build_hasher().finish())
+            .join()
+            .unwrap_or_else(|_| RandomState::new().build_hasher().finish());
+        chunk.copy_from_slice(&word.to_le_bytes()[..chunk.len()]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "tinytop-token-{label}-{}-{stamp}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).expect("temp dir");
+            Self(path)
+        }
+
+        fn url(&self) -> String {
+            let database = self.0.join("history.sqlite");
+            fs::write(&database, b"").expect("database file");
+            format!("sqlite://{}", database.display())
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn the_token_is_created_once_and_kept() {
+        let dir = TempDir::new("kept");
+        let url = dir.url();
+        assert!(SettingsToken::load(&url).is_err(), "nothing to read yet");
+        let created = SettingsToken::load_or_create(&url).expect("create");
+        assert_eq!(created.value().len(), TOKEN_BYTES * 2);
+        assert_eq!(
+            created.path.as_deref().and_then(Path::file_name),
+            Some("history.sqlite.token".as_ref())
+        );
+        for again in [
+            SettingsToken::load_or_create(&url).expect("reuse"),
+            SettingsToken::load(&url).expect("load"),
+        ] {
+            assert_eq!(again.value(), created.value());
+        }
+    }
+
+    #[test]
+    fn a_damaged_token_file_is_refused() {
+        let dir = TempDir::new("damaged");
+        let url = dir.url();
+        fs::write(dir.0.join("history.sqlite.token"), "short\n").expect("write");
+        let error = SettingsToken::load_or_create(&url).err().expect("refusal");
+        assert!(error.contains("delete it"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_can_read_the_token_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("mode");
+        let url = dir.url();
+        let path = dir.0.join("history.sqlite.token");
+        let mode = || fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+        SettingsToken::load_or_create(&url).expect("create");
+        assert_eq!(mode(), 0o600);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+        SettingsToken::load_or_create(&url).expect("load");
+        assert_eq!(mode(), 0o600);
+
+        fs::remove_file(&path).expect("remove");
+        let elsewhere = dir.0.join("elsewhere");
+        fs::write(&elsewhere, "x".repeat(64)).expect("write");
+        std::os::unix::fs::symlink(&elsewhere, &path).expect("symlink");
+        assert!(SettingsToken::load_or_create(&url).is_err());
+    }
+
+    #[test]
+    fn only_the_exact_token_is_permitted() {
+        let token = SettingsToken::in_memory();
+        let headers = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                SETTINGS_TOKEN_HEADER,
+                HeaderValue::from_str(value).expect("header"),
+            );
+            headers
+        };
+        assert!(token.permits(&headers(token.value())));
+        assert!(!token.permits(&HeaderMap::new()));
+        assert!(!token.permits(&headers("")));
+        assert!(!token.permits(&headers(&token.value()[1..])));
+        assert!(!token.permits(&headers(SettingsToken::in_memory().value())));
+        assert!(token.path.is_none());
+    }
+
+    #[test]
+    fn the_fallback_fills_every_part_of_the_token() {
+        let mut first = [0_u8; TOKEN_BYTES];
+        let mut second = [0_u8; TOKEN_BYTES];
+        fill_from_thread_seeds(&mut first);
+        fill_from_thread_seeds(&mut second);
+        assert_ne!(first, second);
+        for bytes in [first, second] {
+            assert!(bytes.chunks(8).all(|chunk| chunk != [0_u8; 8]));
+        }
+    }
+}

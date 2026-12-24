@@ -18,7 +18,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
@@ -48,6 +48,7 @@ use crate::otel::{
     parse_otlp_headers, record_failure, record_success,
 };
 use crate::redact::{redact_command, redact_samples, redact_snapshot};
+use crate::settings_token::{SettingsToken, constant_time_eq, is_memory_url};
 
 const DEFAULT_WINDOW_SECONDS: i64 = 300;
 const DEFAULT_HISTORY_LIMIT: i64 = 120;
@@ -181,17 +182,6 @@ impl InterfaceRuntime {
         };
         constant_time_eq(provided.as_bytes(), self.ui_token.as_bytes())
     }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn generate_ui_session_token() -> String {
@@ -396,6 +386,7 @@ pub(crate) struct AppState {
     pub(crate) allow_remote: bool,
     host_guard: Arc<HostGuard>,
     pub(crate) interfaces: Arc<InterfaceRuntime>,
+    settings_token: Arc<SettingsToken>,
     pub(crate) otel: Arc<Mutex<OtelStatus>>,
     pub(crate) alerts: Arc<AlertRuntime>,
     pub(crate) latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
@@ -708,6 +699,19 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         }
     };
 
+    // Without a listener nobody can send a settings request.
+    let settings_token = if effective_headless {
+        SettingsToken::in_memory()
+    } else {
+        SettingsToken::load_or_create(&options.sqlite_url).unwrap_or_else(|error| {
+            eprintln!(
+                "tinytop: settings cannot be changed over HTTP because the settings token is unavailable: {error}"
+            );
+            SettingsToken::in_memory()
+        })
+    };
+    let settings_token = Arc::new(settings_token);
+
     let (latest_snapshot, _) = watch::channel(None);
     let state = AppState {
         collector: Arc::new(Mutex::new(NativeCollector::default())),
@@ -726,6 +730,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             options.disable_mcp,
             options.disable_api,
         )),
+        settings_token: Arc::clone(&settings_token),
         otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
         alerts: Arc::new(AlertRuntime::new()),
         latest_snapshot: Arc::new(latest_snapshot),
@@ -793,6 +798,14 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             println!("External JSON API: disabled (dashboard-only mode)");
         }
         println!("History database: {}", options.sqlite_url);
+        if is_memory_url(&options.sqlite_url) {
+            println!("Settings token for this run: {}", settings_token.value());
+        } else if let Some(path) = &settings_token.path {
+            println!(
+                "Settings token: {} (print it with `tinytop token`)",
+                path.display()
+            );
+        }
 
         axum::serve(listener, app)
             .with_graceful_shutdown(shutdown_signal())
@@ -828,6 +841,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
 }
 
 fn router(state: AppState) -> Router {
+    let needs_token = middleware::from_fn_with_state(state.clone(), require_settings_token);
     Router::new()
         .route("/health", get(health))
         .route("/snapshot/latest", get(latest_snapshot))
@@ -835,12 +849,26 @@ fn router(state: AppState) -> Router {
         .route("/history", get(history))
         .route("/version", get(version))
         .route("/api/version", get(version))
-        .route("/api/settings", get(get_settings).put(update_settings))
+        .route(
+            "/api/settings",
+            put(update_settings)
+                .route_layer(needs_token.clone())
+                .get(get_settings),
+        )
         .route("/api/otel/metrics", get(get_otel_metrics))
-        .route("/api/alerts/test", post(post_alert_test))
-        .route("/api/export/test", post(post_export_test))
+        .route(
+            "/api/alerts/test",
+            post(post_alert_test).route_layer(needs_token.clone()),
+        )
+        .route(
+            "/api/export/test",
+            post(post_export_test).route_layer(needs_token.clone()),
+        )
         .route("/api/settings/export", get(export_settings))
-        .route("/api/settings/import", post(import_settings))
+        .route(
+            "/api/settings/import",
+            post(import_settings).route_layer(needs_token),
+        )
         .route("/api/snapshot", get(latest_snapshot))
         .route("/api/history/coverage", get(history_coverage))
         .route("/api/history/points", get(history_points))
@@ -900,6 +928,26 @@ async fn enforce_host_guard(
         Json(ErrorResponse {
             error: "This host name is not allowed. Open TinyTop on localhost or 127.0.0.1, or list the name with --allowed-host or TINYTOP_ALLOWED_HOSTS.".to_string(),
         }),
+    ))
+}
+
+/// Guards the routes that change settings or make the daemon send data to a
+/// configured address. `code` lets the dashboard tell this refusal from the 401
+/// of a proxy in front of the daemon.
+async fn require_settings_token(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if state.settings_token.permits(request.headers()) {
+        return next.run(request).await;
+    }
+    no_store((
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "error": "This request needs the settings token. Run `tinytop token` on this machine and send the result in the X-TinyTop-Token header.",
+            "code": "settings_token_required",
+        })),
     ))
 }
 
@@ -2799,6 +2847,7 @@ impl From<std::time::SystemTimeError> for ServeError {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::settings_token::SETTINGS_TOKEN_HEADER;
     use axum::{
         body::Body,
         http::{Request, StatusCode},
@@ -2954,6 +3003,8 @@ pub(crate) mod tests {
             .collect()
     }
 
+    const TEST_SETTINGS_TOKEN: &str = "test-settings-token-0123456789abcdef";
+
     pub(crate) async fn test_state(prefix: &str) -> (TempDatabase, AppState) {
         let fixture = TempDatabase::new(prefix);
         let store = SqliteHistoryStore::connect(&fixture.url)
@@ -2994,6 +3045,7 @@ pub(crate) mod tests {
             embed_frame_ancestors: "'self'".to_string(),
             allow_remote: false,
             host_guard: Arc::new(HostGuard::default()),
+            settings_token: Arc::new(SettingsToken::from_value(TEST_SETTINGS_TOKEN)),
             interfaces: Arc::new(InterfaceRuntime::new(&settings, false, false)),
             otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
             alerts: Arc::new(AlertRuntime::new()),
@@ -3054,6 +3106,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("POST")
                     .uri(uri)
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         serde_json::to_vec(&body).expect("request body should serialize"),
@@ -3079,6 +3132,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri(uri)
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         serde_json::to_vec(&body).expect("request body should serialize"),
@@ -5046,6 +5100,79 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn settings_change_only_with_the_token() {
+        let (_fixture, state) = test_state("settings-token").await;
+        let before = state.store.get_settings().await.expect("settings");
+        let mut changed = before.clone();
+        changed.top_process_count = 7;
+        let changed = serde_json::to_string(&changed).expect("settings JSON");
+        let send = |method: &'static str, uri: &'static str, token: Option<&'static str>| {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                // The dashboard's page token is not enough: any local process
+                // can read it from the served page.
+                .header(UI_TOKEN_HEADER, state.interfaces.ui_token());
+            if let Some(token) = token {
+                request = request.header(SETTINGS_TOKEN_HEADER, token);
+            }
+            let request = request
+                .body(Body::from(changed.clone()))
+                .expect("request should build");
+            let app = router(state.clone());
+            async move {
+                let response = app.oneshot(request).await.expect("response");
+                let status = response.status();
+                let bytes = response.into_body().collect().await.expect("body");
+                (
+                    status,
+                    serde_json::from_slice::<JsonValue>(&bytes.to_bytes()).expect("JSON"),
+                )
+            }
+        };
+
+        for (method, uri) in [
+            ("PUT", "/api/settings"),
+            ("POST", "/api/settings/import"),
+            ("POST", "/api/settings/import?dryRun=true"),
+            ("POST", "/api/alerts/test"),
+            ("POST", "/api/export/test"),
+        ] {
+            for token in [None, Some(""), Some("test-settings-token")] {
+                let (status, body) = send(method, uri, token).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}: {body}");
+                assert_eq!(body["code"], "settings_token_required");
+                assert!(!body.to_string().contains(TEST_SETTINGS_TOKEN));
+            }
+            let (status, body) = send(method, uri, Some(TEST_SETTINGS_TOKEN)).await;
+            assert_ne!(status, StatusCode::UNAUTHORIZED, "{method} {uri}: {body}");
+        }
+        assert_eq!(
+            state
+                .store
+                .get_settings()
+                .await
+                .expect("settings")
+                .top_process_count,
+            7,
+            "the request with the token should have been applied"
+        );
+
+        // Reading stays open, and other refusals keep their status.
+        for (method, uri, expected) in [
+            ("GET", "/api/settings", StatusCode::OK),
+            ("GET", "/api/settings/export", StatusCode::OK),
+            ("DELETE", "/api/settings", StatusCode::METHOD_NOT_ALLOWED),
+            ("GET", "/api/alerts/test", StatusCode::METHOD_NOT_ALLOWED),
+            ("POST", "/api/missing", StatusCode::NOT_FOUND),
+        ] {
+            let (status, body) = send(method, uri, None).await;
+            assert_eq!(status, expected, "{method} {uri}: {body}");
+        }
+    }
+
+    #[tokio::test]
     async fn processes_endpoint_groups_by_capture_time() {
         let (_fixture, state) = test_state("processes").await;
         let now = now_ms().expect("test time");
@@ -5332,6 +5459,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri("/api/settings")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         serde_json::to_vec(&settings).expect("request body should serialize"),
@@ -5649,6 +5777,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri("/api/settings")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(huge_payload))
                     .expect("request"),
@@ -5910,6 +6039,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri("/api/settings")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(serde_json::to_vec(&settings).expect("json")))
                     .expect("put request"),
@@ -6007,6 +6137,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri("/api/settings")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .header(header::CONTENT_TYPE, "application/json")
                     .header(UI_TOKEN_HEADER, &ui_token)
                     .body(Body::from(serde_json::to_vec(&settings).expect("json")))
@@ -6091,6 +6222,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/api/export/test")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .body(Body::empty())
                     .expect("invalid export test req"),
             )
@@ -6112,6 +6244,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/api/export/test")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .body(Body::empty())
                     .expect("ok export test req"),
             )

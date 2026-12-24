@@ -282,6 +282,8 @@ fn serve_exposes_version_identity() {
 #[test]
 fn serve_persists_dashboard_settings_api() {
     let port = reserve_port();
+    let dir = temp_empty_dir("tinytop-agent-settings");
+    let db_url = format!("sqlite://{}", dir.join("history.sqlite").display());
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
@@ -290,7 +292,7 @@ fn serve_persists_dashboard_settings_api() {
             "--port",
             &port.to_string(),
             "--sqlite",
-            "sqlite::memory:",
+            &db_url,
             "--poll-ms",
             "100000",
             "--no-dashboard",
@@ -310,6 +312,13 @@ fn serve_persists_dashboard_settings_api() {
         })
         .and_then(|_| http_request(port, "PUT", "/api/settings", Some(settings)))
         .map(|response| {
+            assert!(
+                response.starts_with("HTTP/1.1 401"),
+                "settings should not change without the token, got {response}"
+            );
+        })
+        .and_then(|_| put_settings(port, &settings_token(&db_url), settings))
+        .map(|response| {
             assert!(response.contains(r#""defaultTheme":"aurora""#));
             assert!(response.contains(r#""defaultGraphMode":"heatmap""#));
             assert!(response.contains(r#""pollIntervalMs":3000"#));
@@ -323,6 +332,7 @@ fn serve_persists_dashboard_settings_api() {
         });
 
     stop_child(&mut child);
+    fs::remove_dir_all(dir).ok();
 
     result.expect("server should persist dashboard settings through the API");
 }
@@ -330,6 +340,8 @@ fn serve_persists_dashboard_settings_api() {
 #[test]
 fn serve_rejects_invalid_dashboard_settings_api() {
     let port = reserve_port();
+    let dir = temp_empty_dir("tinytop-agent-settings");
+    let db_url = format!("sqlite://{}", dir.join("history.sqlite").display());
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
@@ -338,7 +350,7 @@ fn serve_rejects_invalid_dashboard_settings_api() {
             "--port",
             &port.to_string(),
             "--sqlite",
-            "sqlite::memory:",
+            &db_url,
             "--poll-ms",
             "100000",
             "--no-dashboard",
@@ -351,7 +363,7 @@ fn serve_rejects_invalid_dashboard_settings_api() {
     let settings = r#"{"defaultTheme":"midnight","defaultGraphMode":"line","pollIntervalMs":100,"defaultHistoryWindow":"live","retentionHours":72,"rollupRetentionDays":30,"topProcessCount":8,"redactionDefault":false,"thresholds":{"cpuWarn":80,"memoryWarn":85,"diskWarn":85},"enabledSections":{"overview":true,"history":true,"filesystem":true,"pressure":true,"processes":true}}"#;
 
     let result = wait_for_server(port)
-        .and_then(|_| http_request(port, "PUT", "/api/settings", Some(settings)))
+        .and_then(|_| put_settings(port, &settings_token(&db_url), settings))
         .map(|response| {
             assert!(
                 response.starts_with("HTTP/1.1 400"),
@@ -361,6 +373,7 @@ fn serve_rejects_invalid_dashboard_settings_api() {
         });
 
     stop_child(&mut child);
+    fs::remove_dir_all(dir).ok();
 
     result.expect("server should reject invalid dashboard settings");
 }
@@ -410,6 +423,8 @@ fn serve_exposes_history_coverage_api() {
 #[test]
 fn serve_exposes_rollup_history_points_and_markers_api() {
     let port = reserve_port();
+    let dir = temp_empty_dir("tinytop-agent-settings");
+    let db_url = format!("sqlite://{}", dir.join("history.sqlite").display());
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
@@ -418,7 +433,7 @@ fn serve_exposes_rollup_history_points_and_markers_api() {
             "--port",
             &port.to_string(),
             "--sqlite",
-            "sqlite::memory:",
+            &db_url,
             "--poll-ms",
             "100000",
             "--no-dashboard",
@@ -448,7 +463,7 @@ fn serve_exposes_rollup_history_points_and_markers_api() {
                 "startup should write a daemonStart marker, got {response}"
             );
         })
-        .and_then(|_| http_request(port, "PUT", "/api/settings", Some(settings)))
+        .and_then(|_| put_settings(port, &settings_token(&db_url), settings))
         .map(|response| {
             assert!(response.contains(r#""defaultHistoryWindow":"7d""#));
             assert!(response.contains(r#""targetDatabaseBytes":268435456"#));
@@ -463,6 +478,7 @@ fn serve_exposes_rollup_history_points_and_markers_api() {
         });
 
     stop_child(&mut child);
+    fs::remove_dir_all(dir).ok();
 
     result.expect("server should expose history points and markers");
 }
@@ -535,7 +551,44 @@ fn http_get_raw(port: u16, path: &str) -> Result<String, String> {
     Ok(response.to_ascii_lowercase())
 }
 
+/// What `tinytop token` prints for this database.
+fn settings_token(db_url: &str) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .args(["token", "--sqlite", db_url])
+        .output()
+        .expect("tinytop token should run");
+    assert!(
+        output.status.success(),
+        "tinytop token failed: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    String::from_utf8(output.stdout)
+        .expect("the token should be text")
+        .trim()
+        .to_string()
+}
+
+fn put_settings(port: u16, token: &str, body: &str) -> Result<String, String> {
+    http_request_with(
+        port,
+        "PUT",
+        "/api/settings",
+        &format!("X-TinyTop-Token: {token}\r\n"),
+        Some(body),
+    )
+}
+
 fn http_request(port: u16, method: &str, path: &str, body: Option<&str>) -> Result<String, String> {
+    http_request_with(port, method, path, "", body)
+}
+
+fn http_request_with(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: Option<&str>,
+) -> Result<String, String> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).map_err(|error| error.to_string())?;
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -543,14 +596,14 @@ fn http_request(port: u16, method: &str, path: &str, body: Option<&str>) -> Resu
     if let Some(body) = body {
         write!(
             stream,
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
         .map_err(|error| error.to_string())?;
     } else {
         write!(
             stream,
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{headers}Connection: close\r\n\r\n"
         )
         .map_err(|error| error.to_string())?;
     }

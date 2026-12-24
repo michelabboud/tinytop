@@ -112,7 +112,7 @@ curl -fsS http://127.0.0.1:4274/mcp \
 | `/api/history/gpus` | `GET` | Typed GPU history (`adapter`, `sinceMs`, `untilMs`, `limit`) |
 | `/api/history/sensors` | `GET` | Stored sensor readings (`sensor`, `sinceMs`, `untilMs`, `limit`) |
 | `/api/history/processes` | `GET` | Typed process captures (`fast` or `minute` source, includes `swapBytes`, `cpuRank`, `memoryRank`) |
-| `/api/settings` | `GET`/`PUT` | SQLite-backed daemon defaults (thresholds, ladder, thermals, alerts, OTel) |
+| `/api/settings` | `GET`/`PUT` | SQLite-backed daemon defaults (thresholds, ladder, thermals, alerts, OTel); every settings write and test route needs `X-TinyTop-Token` (`tinytop token`) |
 | `/api/settings/export` | `GET` | Versioned secret-free JSON settings export |
 | `/api/settings/import` | `POST` | Validate/apply settings envelope (`?dryRun=true` previews exact `wouldDelete` counts) |
 | `/api/alerts/test` | `POST` | Send one test webhook using the saved `alerts.webhookUrl` |
@@ -123,6 +123,7 @@ curl -fsS http://127.0.0.1:4274/mcp \
 
 - `tinytop serve [--host <h>] [--port <p>] [--auto-port] [--headless] [--sqlite <url>] [--poll-ms <ms>] [--public-dir <dir>] [--allowed-host <name>] [--allow-remote]`
 - `tinytop mode [full|dashboard-only|api-only|headless] [--no-restart] [--sqlite <url>] [--json]`
+- `tinytop token [--sqlite <url>] [--json]`
 - `tinytop service render|install|uninstall|start|stop|restart|status|logs [--now] [--no-start] [--headless]`
 - `tinytop status | doctor`
 - `tinytop mcp [--url <daemon-url>] [--sqlite <url>] [--standalone]`

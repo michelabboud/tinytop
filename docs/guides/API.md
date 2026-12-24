@@ -10,16 +10,24 @@ This guide documents the local HTTP APIs used by TinyTop.
 | Rust collector/dashboard daemon on native Windows | `http://127.0.0.1:4275` | Browser dashboard, local API clients, MCP `2026-07-28` (`/mcp`) |
 | Headless writer (`tinytop serve-writer`) | `http://127.0.0.1:4276` | Headless collector/API without embedded dashboard HTML |
 
-Most TinyTop APIs are `GET` requests. `PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, and `POST /mcp` are the supported write/RPC endpoints. Unsupported methods return JSON errors with HTTP `405`.
+Most TinyTop APIs are `GET` requests. `PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`, and `POST /mcp` are the supported write/RPC endpoints. Unsupported methods return JSON errors with HTTP `405`.
 
 Every route checks `Host`: it must be `localhost`, a `127.x` address, `[::1]`, or a name listed with `--allowed-host` / `TINYTOP_ALLOWED_HOSTS`. A write that carries an `Origin` must come from one of those too. Anything else returns HTTP `403`. `--allow-remote` skips both checks (ADR 0044).
+
+The four routes that change settings or make the daemon send something (`PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`) need the settings token in an `X-TinyTop-Token` header. `tinytop token` prints it on the machine that runs the daemon. Without it they return HTTP `401`:
+
+```json
+{ "error": "This request needs the settings token. …", "code": "settings_token_required" }
+```
+
+The token is stored in `<database>.token`, for example `~/.local/share/tinytop/history.sqlite.token`, readable only by its owner, and stays the same across restarts. Delete the file and restart the daemon to get a new one. With `--sqlite sqlite::memory:` the daemon prints a token for that run instead (ADR 0046).
 
 ## Dashboard-Only Mode & Interface Controls
 
 TinyTop persists two interface switches under `settings.interfaces` (both `true` by default) and supports per-run CLI/env overrides on `tinytop serve`:
 
 - **`interfaces.mcpEnabled`** (`--no-mcp` / `TINYTOP_DISABLE_MCP=1`): when `false`, `POST`/`GET`/`DELETE /mcp` return HTTP `403` JSON-RPC errors and `"mcp"` is omitted from `/api/version` `capabilities`.
-- **`interfaces.externalApiEnabled`** (`--no-api` / `TINYTOP_DISABLE_API=1`): when `false`, TinyTop enters **dashboard-only mode**. Direct external calls to `/api/*` (except `/api/version`), `/snapshot/*`, and `/history` return HTTP `403`. The served dashboard HTML (`/`, `/index.html`, `/embed`) receives a per-process `<meta name="tinytop-ui-token">` and sends `X-TinyTop-UI` automatically on local fetches so the UI and Settings modal continue working and can re-enable External API at any time. `/health` and `/api/version` remain accessible for local diagnostics (`tinytop status`, `tinytop port check`, `install.sh`).
+- **`interfaces.externalApiEnabled`** (`--no-api` / `TINYTOP_DISABLE_API=1`): when `false`, TinyTop enters **dashboard-only mode**. Direct external calls to `/api/*` (except `/api/version`), `/snapshot/*`, and `/history` return HTTP `403`. The served dashboard HTML (`/`, `/index.html`, `/embed`) receives a per-process `<meta name="tinytop-ui-token">` and sends `X-TinyTop-UI` automatically on local fetches so the UI and Settings modal continue working and can re-enable External API at any time (saving also needs the settings token). `/health` and `/api/version` remain accessible for local diagnostics (`tinytop status`, `tinytop port check`, `install.sh`).
 - **`--no-dashboard`** (`TINYTOP_DISABLE_DASHBOARD=1`): disables embedded HTML/static dashboard routes (`/` and `/embed` return `404`).
 
 ## Public Dashboard API
@@ -493,6 +501,7 @@ Example:
 
 ```bash
 curl -fsS -X PUT http://127.0.0.1:4274/api/settings \
+  -H "X-TinyTop-Token: $(tinytop token)" \
   -H 'content-type: application/json' \
   --data '{"defaultTheme":"aurora","defaultGraphMode":"line","pollIntervalMs":3000,"defaultHistoryWindow":"7d","retentionHours":96,"rollupRetentionDays":45,"targetDatabaseBytes":268435456,"topProcessCount":12,"redactionDefault":false,"thresholds":{"cpuWarn":80,"cpuCritical":95,"memoryWarn":85,"memoryCritical":95,"diskWarn":85,"diskCritical":95,"loadWarn":80,"loadCritical":100,"pressureWarn":10,"pressureCritical":25},"enabledSections":{"overview":true,"history":true,"filesystem":true,"pressure":true,"processes":true}}'
 ```
@@ -801,7 +810,8 @@ Response:
 Rust daemon endpoint (since 0.22.0, ADR 0041). Sends one test message (`"kind": "test"`) to the **saved** `alerts.webhookUrl`, even while `alerts.enabled` is `false`, so a receiver can be verified before alerts are switched on. The request has no body and never accepts a URL. Headers named by `alerts.headersEnvVar` (read from the daemon's environment, format `key=value,key2=value2`, values percent-decoded) are attached; their values are never logged or returned.
 
 ```bash
-curl -fsS -X POST http://127.0.0.1:4274/api/alerts/test
+curl -fsS -X POST http://127.0.0.1:4274/api/alerts/test \
+  -H "X-TinyTop-Token: $(tinytop token)"
 ```
 
 | Status | Body |

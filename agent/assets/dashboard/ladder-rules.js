@@ -2084,3 +2084,36 @@ export function paginateStatusAlerts(alerts, columns = 3, speedPreset = "priorit
   }
   return pages;
 }
+
+export const SETTINGS_TOKEN_HEADER = "X-TinyTop-Token";
+
+// `code` separates the daemon's refusal from the 401 of a proxy in front of it.
+async function isSettingsTokenRefusal(response) {
+  if (response.status !== 401) return false;
+  const body = await response.clone().json().catch(() => null);
+  return body?.code === "settings_token_required";
+}
+
+// Sends a settings request with the saved token (ADR 0046). When the daemon
+// refuses it, asks for a token and sends the request again until one is
+// accepted, and saves that one. Cancelling returns the refusal, so the caller
+// shows the daemon's own message.
+export function createSettingsFetch({ send, readToken, saveToken, askToken }) {
+  return async (url, init = {}) => {
+    let token = readToken();
+    let entered = false;
+    for (;;) {
+      const headers = { ...(init.headers ?? {}) };
+      if (token) headers[SETTINGS_TOKEN_HEADER] = token;
+      const response = await send(url, { ...init, headers });
+      if (!(await isSettingsTokenRefusal(response))) {
+        if (entered) saveToken(token);
+        return response;
+      }
+      const next = await askToken({ rejected: Boolean(token) });
+      if (!next) return response;
+      token = next;
+      entered = true;
+    }
+  };
+}
