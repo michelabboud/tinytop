@@ -8,6 +8,7 @@ pub mod interface_settings;
 pub mod ladder;
 pub mod maintenance;
 pub mod migration;
+pub mod minute_summaries;
 pub mod otel_settings;
 pub mod retention_ladder;
 pub mod settings_transfer;

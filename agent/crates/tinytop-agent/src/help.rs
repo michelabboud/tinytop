@@ -377,6 +377,27 @@ const SECTIONS: &[Section] = &[
         ],
     },
     Section {
+        title: "HUB",
+        rows: &[
+            Row {
+                usage: "tinytop hub join <JOIN LINE> [--processes on|off] [--mounts show|hide] [--replace] [--sqlite PATH] [--json]",
+                description: "Send this machine's telemetry to a hub. The line comes from the hub and works once. A running daemon follows within seconds.",
+            },
+            Row {
+                usage: "tinytop hub status [--sqlite PATH] [--json]",
+                description: "Show which hub this machine reports to, how often, what is sent, and the last problem.",
+            },
+            Row {
+                usage: "tinytop hub set [--processes on|off] [--mounts show|hide] [--fastest SECONDS] [--sqlite PATH] [--json]",
+                description: "Choose whether program names and mount paths are sent, and the fastest interval this machine accepts.",
+            },
+            Row {
+                usage: "tinytop hub leave [--sqlite PATH] [--json]",
+                description: "Stop sending and forget the hub.",
+            },
+        ],
+    },
+    Section {
         title: "AI & MCP",
         rows: &[
             Row {
@@ -651,9 +672,10 @@ pub(crate) fn subcommand_section(command: &str) -> Option<&'static Section> {
     match command {
         "serve" | "start" | "serve-writer" | "mode" | "token" => Some(&SECTIONS[1]),
         "status" | "doctor" | "collect" | "export" | "port" => Some(&SECTIONS[2]),
-        "mcp" | "skill" | "integration" => Some(&SECTIONS[3]),
-        "service" | "systemd" | "launchd" | "task" => Some(&SECTIONS[4]),
-        "db" | "config" => Some(&SECTIONS[5]),
+        "hub" => Some(&SECTIONS[3]),
+        "mcp" | "skill" | "integration" => Some(&SECTIONS[4]),
+        "service" | "systemd" | "launchd" | "task" => Some(&SECTIONS[5]),
+        "db" | "config" => Some(&SECTIONS[6]),
         _ => None,
     }
 }
@@ -662,7 +684,7 @@ pub(crate) fn render_subcommand(command: &str, color: bool) -> Option<String> {
     let section = subcommand_section(command)?;
     let mut out = identity(color);
     render_section(&mut out, section, color);
-    render_section(&mut out, &SECTIONS[6], color);
+    render_section(&mut out, &SECTIONS[7], color);
     out.push_str(&format!("\n  {URL}\n\n"));
     Some(out)
 }

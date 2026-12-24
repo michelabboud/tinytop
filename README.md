@@ -333,6 +333,7 @@ Supported destinations: `local` (atomic partitioned directory), `s3` (AWS SigV4 
 | [docs/guides/MACOS.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/MACOS.md) | macOS `launchd` lifecycle, Homebrew formula, IOKit GPU, and Gatekeeper notes |
 | [docs/guides/WINDOWS.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/WINDOWS.md) | Native Windows `tinytop.exe`, per-user Scheduled Tasks, Scoop, DXGI/PDH GPU, and WSL side-by-side |
 | [docs/guides/API.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/API.md) | HTTP endpoints (`/api/version`, `/api/snapshot`, `/api/history/*`, `/api/settings`) |
+| [docs/guides/HUB.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/HUB.md) | Sending telemetry to a hub that collects from several machines: joining, what is sent, leaving |
 | [docs/guides/MCP.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/MCP.md) | Model Context Protocol (`2026-07-28`) Streamable HTTP `/mcp` & stdio server guide |
 | [skills/tinytop/SKILL.md](https://github.com/michelabboud/tinytop/blob/main/skills/tinytop/SKILL.md) | Agent Skill teaching Claude Code, Codex & AI harnesses how to query TinyTop |
 | [docs/guides/OPERATIONS.md](https://github.com/michelabboud/tinytop/blob/main/docs/guides/OPERATIONS.md) | Diagnostics, SQLite maintenance, backups, and troubleshooting |

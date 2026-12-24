@@ -26,6 +26,8 @@ mod alerts;
 mod exporter;
 mod help;
 mod host_guard;
+mod hub_cmd;
+mod hub_link;
 mod llm_guide;
 mod mcp;
 mod otel;
@@ -112,6 +114,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "mode" => run_mode_cmd(rest).await,
         "export" => run_export_cmd(rest).await,
         "token" => run_token_cmd(rest),
+        "hub" => hub_cmd::run(rest).await,
         "mcp" => run_mcp(rest).await,
         "skill" | "integration" => skill::run_skill_cmd(rest),
         "--skill" => {

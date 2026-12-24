@@ -1,0 +1,32 @@
+[package]
+name = "tinytop-link"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "How a TinyTop machine and a hub talk to each other: join line, requests, replies, and the sending loop"
+keywords = ["monitoring", "metrics", "tinytop"]
+categories = ["network-programming"]
+
+[features]
+default = []
+# The sending side: HTTP client, joining and the loop.
+client = ["dep:flate2", "dep:getrandom", "dep:reqwest", "dep:tokio"]
+# Finds a hub again on the local network after its address changed.
+discover = ["client", "dep:mdns-sd"]
+
+[dependencies]
+flate2 = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+mdns-sd = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

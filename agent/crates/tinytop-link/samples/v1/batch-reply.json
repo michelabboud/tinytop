@@ -1,0 +1,6 @@
+{
+  "pace": { "fastSeconds": 5, "slowSeconds": 300 },
+  "nextMinuteMs": 1798119660000,
+  "wantSlow": true,
+  "authorities": ["3082010a", "3082010b"]
+}

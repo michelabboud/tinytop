@@ -779,7 +779,12 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             Duration::from_secs(OTEL_TICK_SECS),
             shutdown_rx.clone(),
         ),
-        spawn_auto_export_loop_with_shutdown(state.clone(), shutdown_rx),
+        spawn_auto_export_loop_with_shutdown(state.clone(), shutdown_rx.clone()),
+        crate::hub_link::spawn(
+            state.store.clone(),
+            state.latest_snapshot.subscribe(),
+            shutdown_rx,
+        ),
     ];
 
     let store_for_shutdown = state.store.clone();
