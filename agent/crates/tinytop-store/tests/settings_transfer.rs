@@ -174,6 +174,51 @@ fn validation_message(error: StoreError) -> String {
 }
 
 #[tokio::test]
+async fn a_stored_foreign_variable_name_reads_as_the_default_and_is_reported() {
+    // Break caught: settings saved by 0.32.2 or earlier with a custom variable
+    // name either stop the daemon from starting or keep that variable in use.
+    let fixture = TempDatabase::new("foreign-env-name");
+    let store = fixture.store().await;
+    let mut settings = store.get_settings().await.expect("settings should read");
+    settings.top_process_count = 9;
+    store
+        .put_settings(&settings)
+        .await
+        .expect("settings should save");
+    let pool = fixture.pool().await;
+    sqlx::query(
+        "UPDATE app_settings SET value_json = json_set(value_json, '$.export.azureSasEnv', 'OTHER_APP_SAS') WHERE setting_key = 'dashboard'",
+    )
+    .execute(&pool)
+    .await
+    .expect("older document should be written");
+    pool.close().await;
+
+    let read = store.get_settings().await.expect("older document reads");
+    assert_eq!(read.export.azure_sas_env, "TINYTOP_AZURE_BLOB_SAS");
+    assert_eq!(read.top_process_count, 9, "other settings are untouched");
+
+    let replaced = store.replaced_env_var_names().await.expect("report");
+    assert_eq!(replaced.len(), 1);
+    assert_eq!(replaced[0].field, "export.azureSasEnv");
+    assert_eq!(replaced[0].stored, "OTHER_APP_SAS");
+    assert_eq!(replaced[0].used, "TINYTOP_AZURE_BLOB_SAS");
+
+    store
+        .put_settings(&read)
+        .await
+        .expect("the next save should succeed");
+    assert!(
+        store
+            .replaced_env_var_names()
+            .await
+            .expect("report after save")
+            .is_empty(),
+        "the next save stores the accepted name"
+    );
+}
+
+#[tokio::test]
 async fn export_document_carries_the_otel_block_and_still_no_secret_shaped_key() {
     // Break caught: exports omit envelope provenance or begin carrying credentials.
     let fixture = TempDatabase::new("export-envelope");

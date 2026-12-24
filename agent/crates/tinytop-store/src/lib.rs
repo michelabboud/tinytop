@@ -1,6 +1,7 @@
 pub mod alert_settings;
 pub mod archive;
 pub mod disk;
+mod env_names;
 pub mod export_settings;
 pub mod filesystem_settings;
 pub mod interface_settings;
@@ -46,6 +47,7 @@ pub use crate::disk::{
     DiskCheckReport, DiskTransition, FreeBytesProvider, SysinfoFreeBytes, apply_disk_measurement,
     check_disk,
 };
+pub use crate::env_names::{ENV_VAR_PREFIX, ReplacedEnvVarName};
 pub use crate::export_settings::{ExportSettings, RUNTIME_MODES};
 pub use crate::filesystem_settings::{
     DEFAULT_FS_SAMPLE_CHANGE_THRESHOLD_BYTES, DEFAULT_FS_SAMPLE_HEARTBEAT_MINUTES,
@@ -1298,6 +1300,14 @@ pub(crate) async fn history_state_get_on<T: DeserializeOwned>(
 async fn get_settings_on(
     connection: &mut SqliteConnection,
 ) -> Result<DashboardSettings, StoreError> {
+    Ok(read_settings_on(connection).await?.0)
+}
+
+/// The stored settings, plus every credential variable name that had to be
+/// replaced while reading them.
+async fn read_settings_on(
+    connection: &mut SqliteConnection,
+) -> Result<(DashboardSettings, Vec<ReplacedEnvVarName>), StoreError> {
     let row = sqlx::query(
         r#"
         SELECT value_json
@@ -1309,14 +1319,15 @@ async fn get_settings_on(
     .await?;
 
     let Some(row) = row else {
-        return Ok(DashboardSettings::default());
+        return Ok((DashboardSettings::default(), Vec::new()));
     };
 
     let value_json = row.try_get::<String, _>("value_json")?;
     let document: JsonValue = serde_json::from_str(&value_json)?;
-    let settings = DashboardSettings::from_document(document, None)?;
+    let mut settings = DashboardSettings::from_document(document, None)?;
+    let replaced = settings.replace_foreign_env_var_names();
     settings.validate()?;
-    Ok(settings)
+    Ok((settings, replaced))
 }
 
 async fn rollback_settings_transaction<T>(
@@ -1896,6 +1907,14 @@ impl SqliteHistoryStore {
     pub async fn get_settings(&self) -> Result<DashboardSettings, StoreError> {
         let mut connection = self.read_pool.acquire().await?;
         get_settings_on(&mut connection).await
+    }
+
+    /// Credential variable names in the stored settings that are no longer
+    /// accepted. [`Self::get_settings`] already returns the defaults in their
+    /// place; this lets the daemon say so once at startup.
+    pub async fn replaced_env_var_names(&self) -> Result<Vec<ReplacedEnvVarName>, StoreError> {
+        let mut connection = self.read_pool.acquire().await?;
+        Ok(read_settings_on(&mut connection).await?.1)
     }
 
     pub async fn history_state_get<T: DeserializeOwned>(

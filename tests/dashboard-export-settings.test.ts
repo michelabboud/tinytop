@@ -97,6 +97,15 @@ describe("GUI File & Remote Auto-Export + Runtime Mode settings", () => {
     ).toBeGreaterThan(0);
   });
 
+  test("credential variables must carry the TINYTOP_ prefix", () => {
+    for (const key of ["s3AccessKeyEnv", "s3SigningKeyEnv", "azureSasEnv"]) {
+      expect(validateExportSettings(validExport({ [key]: "OTHER_APP_TOKEN" }))).toEqual([
+        `export.${key} must match ^TINYTOP_[A-Z0-9_]+$`,
+      ]);
+      expect(validateExportSettings(validExport({ [key]: "TINYTOP_BACKUP_KEY" }))).toEqual([]);
+    }
+  });
+
   test("capabilities and PUT payload gate mode and export cleanly", () => {
     expect(exportCapabilityFrom({ export: {} })).toBe(true);
     expect(exportCapabilityFrom({})).toBe(false);

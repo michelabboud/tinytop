@@ -24,6 +24,7 @@ use tinytop_store::{
 mod alerts;
 mod exporter;
 mod help;
+mod host_guard;
 mod llm_guide;
 mod mcp;
 mod otel;
@@ -1928,6 +1929,10 @@ where
         writer::DashboardAssets::Disabled
     };
     let mut allow_remote = env_flag_truthy(lookup("TINYTOP_ALLOW_REMOTE").as_deref());
+    let mut allowed_hosts = match lookup("TINYTOP_ALLOWED_HOSTS") {
+        Some(raw) => host_guard::parse_allowed_hosts("TINYTOP_ALLOWED_HOSTS", &raw)?,
+        None => Vec::new(),
+    };
     let mut auto_port = env_flag_truthy(lookup("TINYTOP_AUTO_PORT").as_deref());
     let mut disable_mcp = env_flag_truthy(lookup("TINYTOP_DISABLE_MCP").as_deref());
     let mut disable_api = env_flag_truthy(lookup("TINYTOP_DISABLE_API").as_deref());
@@ -1978,6 +1983,11 @@ where
                 allow_remote = true;
                 index += 1;
             }
+            "--allowed-host" => {
+                let raw = require_value(args, index, "--allowed-host")?;
+                allowed_hosts.extend(host_guard::parse_allowed_hosts("--allowed-host", &raw)?);
+                index += 2;
+            }
             "--auto-port" => {
                 auto_port = true;
                 index += 1;
@@ -2009,6 +2019,7 @@ where
         embed_frame_ancestors: lookup("TINYTOP_EMBED_FRAME_ANCESTORS")
             .unwrap_or_else(|| "'self'".to_string()),
         allow_remote,
+        allowed_hosts,
         auto_port,
         disable_mcp,
         disable_api,
@@ -3310,6 +3321,38 @@ mod tests {
         .expect("localhost must be accepted without --allow-remote");
         assert_eq!(opts.host, "localhost");
         assert!(!opts.allow_remote);
+        assert!(opts.allowed_hosts.is_empty());
+    }
+
+    #[test]
+    fn parse_serve_options_collects_allowed_hosts_from_env_and_flags() {
+        let env = HashMap::from([
+            ("HOME", "/home/michel"),
+            ("TINYTOP_ALLOWED_HOSTS", "mon.example, box.example"),
+        ]);
+        let opts = parse_serve_options_from_env(
+            &["--allowed-host".to_string(), "nas.example".to_string()],
+            ServeDefaults::dashboard(),
+            env_lookup(env.clone()),
+            "linux",
+        )
+        .expect("host names should parse");
+        assert_eq!(
+            opts.allowed_hosts,
+            ["mon.example", "box.example", "nas.example"]
+        );
+
+        let error = parse_serve_options_from_env(
+            &[
+                "--allowed-host".to_string(),
+                "https://nas.example".to_string(),
+            ],
+            ServeDefaults::dashboard(),
+            env_lookup(env),
+            "linux",
+        )
+        .expect_err("a URL is not a host name");
+        assert!(error.to_string().starts_with("--allowed-host"));
     }
 
     #[test]

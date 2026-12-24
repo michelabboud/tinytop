@@ -12,6 +12,8 @@ This guide documents the local HTTP APIs used by TinyTop.
 
 Most TinyTop APIs are `GET` requests. `PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, and `POST /mcp` are the supported write/RPC endpoints. Unsupported methods return JSON errors with HTTP `405`.
 
+Every route checks `Host`: it must be `localhost`, a `127.x` address, `[::1]`, or a name listed with `--allowed-host` / `TINYTOP_ALLOWED_HOSTS`. A write that carries an `Origin` must come from one of those too. Anything else returns HTTP `403`. `--allow-remote` skips both checks (ADR 0044).
+
 ## Dashboard-Only Mode & Interface Controls
 
 TinyTop persists two interface switches under `settings.interfaces` (both `true` by default) and supports per-run CLI/env overrides on `tinytop serve`:

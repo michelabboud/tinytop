@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::StoreError;
+use crate::{StoreError, env_names::validate_env_var_name};
 
 pub const DEFAULT_ALERT_HEADERS_ENV_VAR: &str = "TINYTOP_ALERT_WEBHOOK_HEADERS";
 pub const DEFAULT_ALERT_CONSECUTIVE_TICKS: i64 = 3;
@@ -74,11 +74,7 @@ impl AlertSettings {
             ));
         }
 
-        if !is_valid_env_var_name(&self.headers_env_var) {
-            return Err(StoreError::Validation(
-                "alerts.headersEnvVar must match ^[A-Z][A-Z0-9_]*$".to_string(),
-            ));
-        }
+        validate_env_var_name("alerts.headersEnvVar", &self.headers_env_var)?;
 
         if !(MIN_ALERT_CONSECUTIVE_TICKS..=MAX_ALERT_CONSECUTIVE_TICKS)
             .contains(&self.consecutive_ticks)
@@ -146,12 +142,6 @@ pub fn is_valid_webhook_url(url: &str) -> bool {
     true
 }
 
-fn is_valid_env_var_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_uppercase())
-        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -217,11 +207,13 @@ mod tests {
 
     #[test]
     fn invalid_headers_env_var_and_bounds_are_rejected() {
-        let bad_env = AlertSettings {
-            headers_env_var: "lower_case".to_string(),
-            ..AlertSettings::default()
-        };
-        assert!(matches!(bad_env.validate(), Err(StoreError::Validation(_))));
+        for name in ["lower_case", "OTHER_APP_TOKEN"] {
+            let bad_env = AlertSettings {
+                headers_env_var: name.to_string(),
+                ..AlertSettings::default()
+            };
+            assert!(matches!(bad_env.validate(), Err(StoreError::Validation(_))));
+        }
 
         for bad_ticks in [0, -1, MAX_ALERT_CONSECUTIVE_TICKS + 1] {
             let alerts = AlertSettings {

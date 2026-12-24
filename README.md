@@ -261,6 +261,7 @@ Most settings can be changed live in the dashboard under **Settings** (*General 
 | `HOST` | `127.0.0.1` | Bind address (`localhost`, IPv4, `::1`, or `[::1]`) |
 | `PORT` | `4274` (Linux/WSL/macOS), `4275` (Windows) | Dashboard HTTP port |
 | `TINYTOP_ALLOW_REMOTE` | unset | Set to `1` (or pass `--allow-remote`) to allow non-loopback binds |
+| `TINYTOP_ALLOWED_HOSTS` | unset | Extra host names the loopback listener answers to, comma-separated (or repeat `--allowed-host NAME`); needed behind a reverse proxy that forwards its own `Host` |
 | `TINYTOP_AUTO_PORT` | unset | Set to `1` (or pass `--auto-port`) to automatically pick a free port if `PORT` is in use |
 | `TINYTOP_DISABLE_MCP` | unset | Set to `1` (or pass `--no-mcp`) to hard-disable `/mcp` for the current run |
 | `TINYTOP_DISABLE_API` | unset | Set to `1` (or pass `--no-api`) to hard-disable External JSON API (dashboard-only mode) |

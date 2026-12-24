@@ -119,7 +119,7 @@ curl -fsS http://127.0.0.1:4274/mcp \
 
 ## CLI subcommands
 
-- `tinytop serve [--host <h>] [--port <p>] [--auto-port] [--headless] [--sqlite <url>] [--poll-ms <ms>] [--public-dir <dir>] [--allow-remote]`
+- `tinytop serve [--host <h>] [--port <p>] [--auto-port] [--headless] [--sqlite <url>] [--poll-ms <ms>] [--public-dir <dir>] [--allowed-host <name>] [--allow-remote]`
 - `tinytop mode [full|dashboard-only|api-only|headless] [--no-restart] [--sqlite <url>] [--json]`
 - `tinytop service render|install|uninstall|start|stop|restart|status|logs [--now] [--no-start] [--headless]`
 - `tinytop status | doctor`

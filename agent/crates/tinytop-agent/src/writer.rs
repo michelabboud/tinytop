@@ -42,6 +42,7 @@ use tokio::{
 };
 
 use crate::alerts::{self, AlertRuntime};
+use crate::host_guard::HostGuard;
 use crate::otel::{
     METRIC_REGISTRY, MetricDescriptor, OtelPipeline, OtelStatus, build_pipeline, disable_pipeline,
     parse_otlp_headers, record_failure, record_success,
@@ -108,6 +109,7 @@ pub struct ServeOptions {
     pub dashboard_assets: DashboardAssets,
     pub embed_frame_ancestors: String,
     pub allow_remote: bool,
+    pub allowed_hosts: Vec<String>,
     pub auto_port: bool,
     pub disable_mcp: bool,
     pub disable_api: bool,
@@ -381,6 +383,7 @@ pub(crate) struct AppState {
     pub(crate) daemon: DaemonMetadata,
     embed_frame_ancestors: String,
     pub(crate) allow_remote: bool,
+    host_guard: Arc<HostGuard>,
     pub(crate) interfaces: Arc<InterfaceRuntime>,
     pub(crate) otel: Arc<Mutex<OtelStatus>>,
     pub(crate) alerts: Arc<AlertRuntime>,
@@ -643,6 +646,13 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         }
     };
 
+    for replaced in store.replaced_env_var_names().await.unwrap_or_default() {
+        eprintln!(
+            "tinytop: {} was set to {}, which is no longer accepted; using {} instead. Move the value to a TINYTOP_ variable and save its name in Settings.",
+            replaced.field, replaced.stored, replaced.used
+        );
+    }
+
     let effective_headless = options.headless || settings.mode == "headless";
     if !effective_headless && settings.mode == "api-only" {
         options.dashboard_assets = DashboardAssets::Disabled;
@@ -683,6 +693,10 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         daemon: daemon_metadata(&options),
         embed_frame_ancestors: options.embed_frame_ancestors.clone(),
         allow_remote: options.allow_remote,
+        host_guard: Arc::new(HostGuard::new(
+            options.allow_remote,
+            options.allowed_hosts.clone(),
+        )),
         interfaces: Arc::new(InterfaceRuntime::new(
             &settings,
             options.disable_mcp,
@@ -831,6 +845,10 @@ fn router(state: AppState) -> Router {
             state.clone(),
             enforce_external_api_gate,
         ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            enforce_host_guard,
+        ))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
 }
@@ -839,6 +857,25 @@ fn is_external_api_gated_path(path: &str) -> bool {
     (path.starts_with("/api/") && path != "/api/version")
         || path.starts_with("/snapshot/")
         || path == "/history"
+}
+
+async fn enforce_host_guard(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if state
+        .host_guard
+        .permits(request.method(), request.headers())
+    {
+        return next.run(request).await;
+    }
+    no_store((
+        StatusCode::FORBIDDEN,
+        Json(ErrorResponse {
+            error: "This host name is not allowed. Open TinyTop on localhost or 127.0.0.1, or list the name with --allowed-host or TINYTOP_ALLOWED_HOSTS.".to_string(),
+        }),
+    ))
 }
 
 async fn enforce_external_api_gate(
@@ -2871,6 +2908,7 @@ pub(crate) mod tests {
             },
             embed_frame_ancestors: "'self'".to_string(),
             allow_remote: false,
+            host_guard: Arc::new(HostGuard::default()),
             interfaces: Arc::new(InterfaceRuntime::new(&settings, false, false)),
             otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
             alerts: Arc::new(AlertRuntime::new()),
@@ -3601,6 +3639,73 @@ pub(crate) mod tests {
             .put_settings(&settings)
             .await
             .expect("alert settings should save");
+    }
+
+    #[tokio::test]
+    async fn every_route_refuses_a_foreign_host_and_writes_refuse_a_foreign_origin() {
+        // Break caught: a page on another host name reaches the loopback API.
+        let (_fixture, state) = test_state("host-guard").await;
+        let app = router(state);
+        let request = |method: &str, uri: &str, host: &str, origin: Option<&str>| {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::HOST, host)
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(origin) = origin {
+                builder = builder.header(header::ORIGIN, origin);
+            }
+            builder
+                .body(Body::from("{}"))
+                .expect("request should build")
+        };
+        for (method, uri) in [
+            ("GET", "/"),
+            ("GET", "/health"),
+            ("GET", "/api/settings"),
+            ("PUT", "/api/settings"),
+            ("POST", "/api/export/test"),
+            ("POST", "/mcp"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(request(method, uri, "dashboard.example:4274", None))
+                .await
+                .expect("router request should complete");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+        }
+        let response = app
+            .clone()
+            .oneshot(request(
+                "PUT",
+                "/api/settings",
+                "127.0.0.1:4274",
+                Some("https://dashboard.example"),
+            ))
+            .await
+            .expect("router request should complete");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = app
+            .oneshot(request("GET", "/api/settings", "localhost:4274", None))
+            .await
+            .expect("router request should complete");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn put_settings_refuses_a_credential_variable_of_another_program() {
+        // Break caught: a settings write picks which daemon variable is sent out.
+        let (_fixture, state) = test_state("put-foreign-env-name").await;
+        let mut payload =
+            serde_json::to_value(state.store.get_settings().await.expect("default settings"))
+                .expect("settings should serialize");
+        payload["export"]["azureSasEnv"] = json!("OTHER_APP_TOKEN");
+        let (status, body) = put_json(router(state), "/api/settings", payload).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            body["error"],
+            "export.azureSasEnv must match ^TINYTOP_[A-Z0-9_]+$"
+        );
     }
 
     #[tokio::test]

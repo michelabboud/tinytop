@@ -338,7 +338,7 @@ const SECTIONS: &[Section] = &[
         title: "DAEMON & DASHBOARD",
         rows: &[
             Row {
-                usage: "tinytop serve [--host HOST] [--port PORT] [--auto-port] [--headless] [--sqlite PATH] [--poll-ms MS] [--public-dir DIR] [--no-dashboard] [--no-mcp] [--no-api] [--allow-remote]",
+                usage: "tinytop serve [--host HOST] [--port PORT] [--auto-port] [--headless] [--sqlite PATH] [--poll-ms MS] [--public-dir DIR] [--no-dashboard] [--no-mcp] [--no-api] [--allowed-host NAME] [--allow-remote]",
                 description: "Run the telemetry daemon, embedded web dashboard, REST API, and Streamable HTTP /mcp endpoint (alias: start; --headless binds zero TCP ports).",
             },
             Row {
@@ -487,6 +487,8 @@ const NOTES: &[Note] = &[
         lines: &[
             "DEFAULTS: Loopback only (127.0.0.1:4274 on Linux/macOS, 127.0.0.1:4275 on Windows).",
             "Non-loopback binds require --allow-remote (or TINYTOP_ALLOW_REMOTE=1).",
+            "Behind a reverse proxy that forwards its own Host, list that name with --allowed-host",
+            "(or TINYTOP_ALLOWED_HOSTS=name1,name2).",
         ],
         hang: 12,
     },

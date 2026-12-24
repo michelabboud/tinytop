@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::StoreError;
+use crate::{StoreError, env_names::validate_env_var_name};
 
 pub const EXPORT_INTERVAL_SEC_RANGE: (i64, i64) = (60, 86_400);
 pub const EXPORT_WINDOW_SEC_RANGE: (i64, i64) = (60, 86_400);
@@ -257,22 +257,6 @@ impl ExportSettings {
     }
 }
 
-fn validate_env_var_name(field: &str, name: &str) -> Result<(), StoreError> {
-    let mut chars = name.chars();
-    let valid = match chars.next() {
-        Some(first) if first.is_ascii_uppercase() => {
-            chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-        }
-        _ => false,
-    };
-    if !valid {
-        return Err(StoreError::Validation(format!(
-            "{field} must match ^[A-Z][A-Z0-9_]*$"
-        )));
-    }
-    Ok(())
-}
-
 fn validate_http_url_without_credentials(field: &str, url: &str) -> Result<(), StoreError> {
     let rest = url
         .strip_prefix("https://")
@@ -321,6 +305,22 @@ mod tests {
 
         settings.export.s3_endpoint = "https://s3.example.com".to_string();
         assert!(settings.validate().is_ok());
+    }
+
+    #[test]
+    fn credential_variables_must_carry_the_tinytop_prefix() {
+        for field in ["s3AccessKeyEnv", "s3SigningKeyEnv", "azureSasEnv"] {
+            let mut document = serde_json::to_value(DashboardSettings::default()).unwrap();
+            document["export"][field] = json!("OTHER_APP_TOKEN");
+            let error = DashboardSettings::from_document(document, None)
+                .unwrap()
+                .validate()
+                .expect_err("a variable of another program must be refused");
+            assert_eq!(
+                error.to_string(),
+                format!("export.{field} must match ^TINYTOP_[A-Z0-9_]+$")
+            );
+        }
     }
 
     #[test]

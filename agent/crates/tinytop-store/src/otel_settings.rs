@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{StoreError, validate_one_of, validate_range};
+use crate::{StoreError, env_names::validate_env_var_name, validate_one_of, validate_range};
 
 pub const OTEL_INTERVAL_SEC_RANGE: (i64, i64) = (5, 3_600);
 pub const SECRET_SHAPED_KEY_WORDS: [&str; 9] = [
@@ -66,11 +66,6 @@ impl OtelSettings {
             OTEL_INTERVAL_SEC_RANGE.0,
             OTEL_INTERVAL_SEC_RANGE.1,
         )?;
-        if !valid_headers_env_var(&self.headers_env_var) {
-            return Err(StoreError::Validation(
-                "otel.headersEnvVar must match ^[A-Z][A-Z0-9_]*$".to_string(),
-            ));
-        }
         if matches!(
             self.headers_env_var.as_str(),
             "OTEL_EXPORTER_OTLP_HEADERS" | "OTEL_EXPORTER_OTLP_METRICS_HEADERS"
@@ -80,6 +75,7 @@ impl OtelSettings {
                     .to_string(),
             ));
         }
+        validate_env_var_name("otel.headersEnvVar", &self.headers_env_var)?;
         let service_name_len = self.service_name.chars().count();
         if !(1..=128).contains(&service_name_len) || self.service_name.chars().any(char::is_control)
         {
@@ -161,16 +157,6 @@ fn valid_http_endpoint(endpoint: &str) -> bool {
             !host.is_empty()
         })
         .unwrap_or(false)
-}
-
-fn valid_headers_env_var(value: &str) -> bool {
-    let mut characters = value.chars();
-    characters
-        .next()
-        .is_some_and(|first| first.is_ascii_uppercase())
-        && characters.all(|character| {
-            character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
-        })
 }
 
 fn valid_resource_attribute_key(key: &str) -> bool {
@@ -355,12 +341,12 @@ mod tests {
             cases.push((value, "otel.intervalSec must be between 5 and 3600"));
         }
 
-        for name in ["tinytop_headers", "1TINYTOP_HEADERS"] {
+        for name in ["tinytop_headers", "1TINYTOP_HEADERS", "OTHER_APP_HEADERS"] {
             let value = OtelSettings {
                 headers_env_var: name.to_string(),
                 ..OtelSettings::default()
             };
-            cases.push((value, "otel.headersEnvVar must match ^[A-Z][A-Z0-9_]*$"));
+            cases.push((value, "otel.headersEnvVar must match ^TINYTOP_[A-Z0-9_]+$"));
         }
 
         for service_name in [String::new(), "x".repeat(129)] {

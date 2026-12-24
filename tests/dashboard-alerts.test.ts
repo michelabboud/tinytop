@@ -38,7 +38,11 @@ describe("webhook alert settings (Track 3C, ADR 0041)", () => {
   });
 
   test("env var name, tick and cooldown bounds mirror the daemon", () => {
-    expect(validateAlertSettings({ ...valid, headersEnvVar: "lower" })[0]).toContain("headersEnvVar");
+    for (const headersEnvVar of ["lower", "OTHER_APP_TOKEN", "TINYTOP_"]) {
+      expect(validateAlertSettings({ ...valid, headersEnvVar })).toEqual([
+        "alerts.headersEnvVar must match ^TINYTOP_[A-Z0-9_]+$",
+      ]);
+    }
     expect(validateAlertSettings({ ...valid, consecutiveTicks: 0 })[0]).toContain("between 1 and 60");
     expect(validateAlertSettings({ ...valid, consecutiveTicks: 61 })[0]).toContain("between 1 and 60");
     expect(validateAlertSettings({ ...valid, cooldownSec: 29 })[0]).toContain("between 30 and 86400");

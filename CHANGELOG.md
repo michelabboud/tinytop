@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Breaking: credential settings only accept `TINYTOP_*` variable names (ADR 0044).** `alerts.headersEnvVar`, `otel.headersEnvVar`, `export.s3AccessKeyEnv`, `export.s3SigningKeyEnv` and `export.azureSasEnv` must match `^TINYTOP_[A-Z0-9_]+$`. If you saved another name, the daemon starts with the default name instead and says so once in its log. Copy the value to a `TINYTOP_` variable in the daemon's environment and save that name in Settings.
+- **Breaking behind a reverse proxy: the loopback listener checks `Host` (ADR 0044).** Requests must name `localhost`, a `127.x` address or `[::1]`, and a write that carries an `Origin` must come from one of those too. A proxy that forwards its own host name needs it listed with the new `--allowed-host NAME` or `TINYTOP_ALLOWED_HOSTS=name1,name2`. `--allow-remote` skips the check, as before.
+
 ## 0.32.2 - 2026-12-13
 
 Security dependency refresh (`serde_json 1.0.150 → 1.0.157`), full **native macOS QA suite** (Apple Silicon + Intel), cross-platform Rust workspace test portability fixes, and **Node 24 / Node.js LTS** GitHub Actions modernization.

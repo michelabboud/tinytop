@@ -1016,9 +1016,13 @@ export function formatThermalExtraChips(extraChips) {
   return Array.isArray(extraChips) ? extraChips.join("\n") : "";
 }
 
+// Mirrors tinytop-store/src/env_names.rs: a setting may only name one of
+// TinyTop's own variables.
+const TINYTOP_ENV_NAME = /^TINYTOP_[A-Z0-9_]+$/u;
+
 const ALERT_URL_ERROR =
   "alerts.webhookUrl must be an http:// or https:// URL with a host and without credentials";
-const ALERT_ENV_ERROR = "alerts.headersEnvVar must match ^[A-Z][A-Z0-9_]*$";
+const ALERT_ENV_ERROR = "alerts.headersEnvVar must match ^TINYTOP_[A-Z0-9_]+$";
 export const ALERT_TICKS_RANGE = Object.freeze([1, 60]);
 export const ALERT_COOLDOWN_RANGE = Object.freeze([30, 86_400]);
 
@@ -1031,7 +1035,7 @@ export function validateAlertSettings(alerts) {
       return [ALERT_URL_ERROR];
     }
   }
-  if (typeof settings.headersEnvVar !== "string" || !/^[A-Z][A-Z0-9_]*$/u.test(settings.headersEnvVar)) {
+  if (typeof settings.headersEnvVar !== "string" || !TINYTOP_ENV_NAME.test(settings.headersEnvVar)) {
     return [ALERT_ENV_ERROR];
   }
   const ticksError = rangeError(
@@ -1098,8 +1102,8 @@ export function validateExportSettings(exportSettings) {
     ["export.s3SigningKeyEnv", "s3SigningKeyEnv"],
     ["export.azureSasEnv", "azureSasEnv"],
   ]) {
-    if (typeof s[key] !== "string" || !/^[A-Z][A-Z0-9_]*$/u.test(s[key])) {
-      errors.push(`${label} must match ^[A-Z][A-Z0-9_]*$`);
+    if (typeof s[key] !== "string" || !TINYTOP_ENV_NAME.test(s[key])) {
+      errors.push(`${label} must match ^TINYTOP_[A-Z0-9_]+$`);
     }
   }
   const s3Endpoint = typeof s.s3Endpoint === "string" ? s.s3Endpoint.trim() : "";
@@ -1141,7 +1145,7 @@ export function validateExportSettings(exportSettings) {
 const OTEL_PROTOCOL_ERROR = "otel.protocol must be one of http/protobuf";
 const OTEL_ENDPOINT_ERROR = "otel.endpoint must be an http:// or https:// URL with a host and without credentials";
 const OTEL_INTERVAL_ERROR = "otel.intervalSec must be between 5 and 3600";
-const OTEL_HEADERS_ERROR = "otel.headersEnvVar must match ^[A-Z][A-Z0-9_]*$";
+const OTEL_HEADERS_ERROR = "otel.headersEnvVar must match ^TINYTOP_[A-Z0-9_]+$";
 export const OTEL_HEADERS_RESERVED_ERROR =
   "otel.headersEnvVar must not be OTEL_EXPORTER_OTLP_HEADERS or OTEL_EXPORTER_OTLP_METRICS_HEADERS; tinytop reads headers only from its own variable";
 const OTEL_SERVICE_ERROR = "otel.serviceName must be 1–128 characters without control characters";
@@ -1220,14 +1224,14 @@ export function validateOtelSettings(otel) {
   if (!Number.isInteger(settings.intervalSec) || settings.intervalSec < 5 || settings.intervalSec > 3600) {
     return [OTEL_INTERVAL_ERROR];
   }
-  if (typeof settings.headersEnvVar !== "string" || !/^[A-Z][A-Z0-9_]*$/u.test(settings.headersEnvVar)) {
-    return [OTEL_HEADERS_ERROR];
-  }
   if (
     settings.headersEnvVar === "OTEL_EXPORTER_OTLP_HEADERS" ||
     settings.headersEnvVar === "OTEL_EXPORTER_OTLP_METRICS_HEADERS"
   ) {
     return [OTEL_HEADERS_RESERVED_ERROR];
+  }
+  if (typeof settings.headersEnvVar !== "string" || !TINYTOP_ENV_NAME.test(settings.headersEnvVar)) {
+    return [OTEL_HEADERS_ERROR];
   }
   if (
     typeof settings.serviceName !== "string" ||
