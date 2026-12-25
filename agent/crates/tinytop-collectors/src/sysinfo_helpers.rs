@@ -37,7 +37,8 @@ pub(crate) fn sanitize_command_line(raw: &str) -> String {
 /// Linux cuts a process's name to this many bytes.
 const CUT_NAME_BYTES: usize = 15;
 
-/// Whether the system may have cut this name.
+/// Whether the system may have cut this name. Only Linux does.
+#[cfg(all(feature = "linux-collector", target_os = "linux"))]
 pub(crate) fn may_be_cut(name: &OsStr) -> bool {
     name.len() >= CUT_NAME_BYTES
 }
