@@ -1,16 +1,27 @@
 //! `tinytop hub join|status|set|leave`.
 
-use std::path::Path;
+use std::{io::Read, path::Path};
 
 use serde_json::{Value, json};
-use tinytop_link::{JoinLine, client, limits::MAX_FAST_SECONDS, state::LinkState};
+use tinytop_link::{
+    JoinLine, client,
+    limits::{MAX_FAST_SECONDS, MIN_FAST_SECONDS},
+    state::LinkState,
+};
 use tinytop_store::database_path_from_url;
 
 use crate::{
     create_sqlite_parent, default_sqlite_url,
-    hub_link::{SavedStatus, link_path, status_path},
+    hub_link::{SavedStatus, link_path, load_link, status_path},
     normalize_sqlite_url, require_value,
+    settings_token::is_memory_url,
 };
+
+/// In place of the join line: read it from standard input, so that its code is
+/// neither in the shell's history nor in the list of running programs.
+const READ_LINE: &str = "-";
+/// Longer than any join line.
+const MAX_LINE_BYTES: u64 = 4 * 1024;
 
 type Outcome<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -66,9 +77,9 @@ fn parse(command: &str, args: &[String]) -> Outcome<Options> {
                 let seconds = value
                     .parse()
                     .ok()
-                    .filter(|seconds| (1..=MAX_FAST_SECONDS).contains(seconds))
+                    .filter(|seconds| (MIN_FAST_SECONDS..=MAX_FAST_SECONDS).contains(seconds))
                     .ok_or_else(|| {
-                        format!("--fastest must be 1 to {MAX_FAST_SECONDS} seconds (got {value:?})")
+                        format!("--fastest must be {MIN_FAST_SECONDS} to {MAX_FAST_SECONDS} seconds (got {value:?})")
                     })?;
                 options.fastest = Some(seconds);
                 2
@@ -77,7 +88,10 @@ fn parse(command: &str, args: &[String]) -> Outcome<Options> {
                 options.replace = true;
                 1
             }
-            line if command == "join" && options.line.is_none() && !line.starts_with('-') => {
+            line if command == "join"
+                && options.line.is_none()
+                && (line == READ_LINE || !line.starts_with('-')) =>
+            {
                 options.line = Some(line.to_string());
                 1
             }
@@ -126,29 +140,50 @@ pub(crate) async fn run(args: &[String]) -> Outcome<()> {
         return Err(usage.into());
     }
     let options = parse(command, rest)?;
-    let database = database_path_from_url(&options.database_url()?)?;
+    let url = options.database_url()?;
+    if is_memory_url(&url) {
+        return Err(
+            "a database in memory has no folder to keep a hub link in: use --sqlite with a file"
+                .into(),
+        );
+    }
+    let database = database_path_from_url(&url)?;
     match command.as_str() {
-        "join" => join(&options, &link_path(&database)).await,
-        "set" => set(&options, &link_path(&database)),
-        "leave" => leave(&options, &link_path(&database), &status_path(&database)),
-        _ => status(&options, &link_path(&database), &status_path(&database)),
+        "join" => join(&options, &database).await,
+        "set" => set(&options, &database),
+        "leave" => leave(&options, &database),
+        _ => status(&options, &database),
     }
 }
 
-fn load(path: &Path) -> Outcome<LinkState> {
-    LinkState::load(path)?.ok_or_else(|| {
+fn load(database: &Path) -> Outcome<LinkState> {
+    load_link(&link_path(database), database)?.ok_or_else(|| {
         "this machine has not joined a hub: run `tinytop hub join` with a line from the hub".into()
     })
 }
 
-async fn join(options: &Options, path: &Path) -> Outcome<()> {
-    let line: JoinLine = options
-        .line
-        .as_deref()
-        .ok_or("tinytop hub join needs the line that the hub made")?
-        .parse()?;
+/// The join line from the arguments, or from standard input.
+fn read_line(given: &str) -> Outcome<JoinLine> {
+    if given != READ_LINE {
+        return Ok(given.parse()?);
+    }
+    let mut text = String::new();
+    std::io::stdin()
+        .take(MAX_LINE_BYTES)
+        .read_to_string(&mut text)?;
+    Ok(text.trim().parse()?)
+}
+
+async fn join(options: &Options, database: &Path) -> Outcome<()> {
+    let path = &link_path(database);
+    let line = read_line(
+        options
+            .line
+            .as_deref()
+            .ok_or("tinytop hub join needs the line that the hub made")?,
+    )?;
     // Before the code is used up, which works only once.
-    if let Some(old) = LinkState::load(path)?
+    if let Some(old) = load_link(path, database)?
         && !options.replace
     {
         return Err(format!(
@@ -158,10 +193,14 @@ async fn join(options: &Options, path: &Path) -> Outcome<()> {
         .into());
     }
     create_sqlite_parent(&options.database_url()?)?;
-    let hostname = own_hostname();
+    // The hub uses its own name for this computer and shows this one beside it.
+    let hostname = tinytop_collectors::host_name().unwrap_or_else(|| "unknown".to_string());
     let mut link = client::join(&line, &hostname, env!("CARGO_PKG_VERSION")).await?;
     options.apply(&mut link);
-    link.save(path)?;
+    {
+        let _lock = LinkState::lock(path)?;
+        link.save(path)?;
+    }
     let document = json!({
         "status": "ok",
         "hub": format!("{}:{}", link.host, link.port),
@@ -170,24 +209,14 @@ async fn join(options: &Options, path: &Path) -> Outcome<()> {
         "hidesMounts": link.hide_mounts,
     });
     let text = format!(
-        "Joined the hub at {} as {}. A running TinyTop starts sending within a few seconds.\n\
-         {}\nSee `tinytop hub status` for how it goes.",
+        "Joined the hub at {} as {}. A running TinyTop starts sending within a few seconds, the \
+         stored history included.\n{}\nTo change that: `tinytop hub set --mounts show|hide \
+         --processes on|off`. See `tinytop hub status` for how it goes.",
         link.host,
         link.machine_name,
         what_is_sent(&link)
     );
     options.print(&document, &text)
-}
-
-/// The name this computer calls itself. The hub uses its own name for it.
-fn own_hostname() -> String {
-    ["HOSTNAME", "COMPUTERNAME"]
-        .iter()
-        .find_map(|name| std::env::var(name).ok())
-        .or_else(|| std::fs::read_to_string("/proc/sys/kernel/hostname").ok())
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "unknown".to_string())
 }
 
 fn what_is_sent(link: &LinkState) -> String {
@@ -203,8 +232,12 @@ fn what_is_sent(link: &LinkState) -> String {
     )
 }
 
-fn set(options: &Options, path: &Path) -> Outcome<()> {
-    let mut link = load(path)?;
+fn set(options: &Options, database: &Path) -> Outcome<()> {
+    let path = &link_path(database);
+    // Without a link there is nothing to lock, and no file to leave behind.
+    load(database)?;
+    let _lock = LinkState::lock(path)?;
+    let mut link = load(database)?;
     options.apply(&mut link);
     link.save(path)?;
     let document = json!({
@@ -221,10 +254,13 @@ fn set(options: &Options, path: &Path) -> Outcome<()> {
     options.print(&document, &text)
 }
 
-fn leave(options: &Options, path: &Path, status: &Path) -> Outcome<()> {
-    let link = load(path)?;
+fn leave(options: &Options, database: &Path) -> Outcome<()> {
+    let path = &link_path(database);
+    load(database)?;
+    let _lock = LinkState::lock(path)?;
+    let link = load(database)?;
     std::fs::remove_file(path)?;
-    match std::fs::remove_file(status) {
+    match std::fs::remove_file(status_path(database)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
@@ -239,15 +275,43 @@ fn leave(options: &Options, path: &Path, status: &Path) -> Outcome<()> {
     )
 }
 
-fn status(options: &Options, path: &Path, status: &Path) -> Outcome<()> {
-    let Some(link) = LinkState::load(path)? else {
+/// What the daemon last wrote, in words.
+fn describe(saved: &SavedStatus) -> String {
+    if saved.revoked {
+        return "The hub removed this machine. Join again with a new line, or run `tinytop hub \
+                leave`."
+            .to_string();
+    }
+    if let Some(error) = &saved.last_error {
+        return format!("Problem: {error}. It keeps trying.");
+    }
+    let mut text = format!("Connected, every {} seconds.", saved.fast_seconds);
+    if let Some(error) = &saved.history_error {
+        text.push_str(&format!(" Its history waits: {error}."));
+    } else if saved.minutes_behind > 1 {
+        text.push_str(&format!(
+            " {} minutes of history are still on their way.",
+            saved.minutes_behind
+        ));
+    }
+    if saved.minutes_left_out > 0 {
+        text.push_str(&format!(
+            " Minutes that the hub refused and does not have: {}.",
+            saved.minutes_left_out
+        ));
+    }
+    text
+}
+
+fn status(options: &Options, database: &Path) -> Outcome<()> {
+    let Some(link) = load_link(&link_path(database), database)? else {
         return options.print(
             &json!({ "joined": false }),
             "This machine does not report to a hub.",
         );
     };
     // Missing, unreadable or about an earlier link all mean: not known yet.
-    let saved: Option<SavedStatus> = std::fs::read(status)
+    let saved: Option<SavedStatus> = std::fs::read(status_path(database))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .filter(|saved: &SavedStatus| saved.machine_id == link.machine_id);
@@ -264,18 +328,7 @@ fn status(options: &Options, path: &Path, status: &Path) -> Outcome<()> {
         None => {
             "The daemon has not picked it up yet. Is it running? See `tinytop status`.".to_string()
         }
-        Some(saved) if saved.revoked => {
-            "The hub removed this machine. Join again with a new line, or run `tinytop hub leave`."
-                .to_string()
-        }
-        Some(saved) => match &saved.last_error {
-            Some(error) => format!("Problem: {error}. It keeps trying."),
-            None if saved.minutes_behind > 1 => format!(
-                "Connected, every {} seconds. {} minutes of history are still on their way.",
-                saved.fast_seconds, saved.minutes_behind
-            ),
-            None => format!("Connected, every {} seconds.", saved.fast_seconds),
-        },
+        Some(saved) => describe(saved),
     };
     let text = format!(
         "Hub: {}:{} (this machine is called {} there)\n{state}\n{}",
@@ -285,4 +338,60 @@ fn status(options: &Options, path: &Path, status: &Path) -> Outcome<()> {
         what_is_sent(&link)
     );
     options.print(&document, &text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved() -> SavedStatus {
+        SavedStatus {
+            machine_id: "m-1".to_string(),
+            written_at_ms: 0,
+            connected: true,
+            revoked: false,
+            last_success_ms: Some(0),
+            last_error: None,
+            minutes_behind: 0,
+            history_error: None,
+            minutes_left_out: 0,
+            fast_seconds: 5,
+            slow_seconds: 300,
+        }
+    }
+
+    #[test]
+    fn a_problem_with_the_history_is_named() {
+        assert_eq!(describe(&saved()), "Connected, every 5 seconds.");
+        let waits = SavedStatus {
+            minutes_behind: 500,
+            history_error: Some("the hub refuses this machine's history".to_string()),
+            ..saved()
+        };
+        assert!(describe(&waits).contains("the hub refuses this machine's history"));
+        assert!(!describe(&waits).contains("on their way"));
+        let refused = SavedStatus {
+            minutes_left_out: 2,
+            ..saved()
+        };
+        assert!(describe(&refused).contains("does not have: 2."));
+    }
+
+    #[test]
+    fn a_status_file_from_before_still_loads() {
+        let mut old = serde_json::to_value(saved()).expect("JSON");
+        let fields = old.as_object_mut().expect("an object");
+        fields.remove("historyError");
+        fields.remove("minutesLeftOut");
+        let read: SavedStatus = serde_json::from_value(old).expect("still a status");
+        assert_eq!(read, saved());
+    }
+
+    #[test]
+    fn the_shortest_interval_is_the_protocols() {
+        let parse = |seconds: &str| parse("set", &["--fastest".to_string(), seconds.to_string()]);
+        let error = parse("1").expect_err("too fast").to_string();
+        assert!(error.contains("must be 2 to 3600"), "{error}");
+        assert_eq!(parse("2").expect("allowed").fastest, Some(2));
+    }
 }

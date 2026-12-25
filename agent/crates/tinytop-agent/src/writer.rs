@@ -2734,6 +2734,8 @@ fn shutdown_signal() -> impl Future<Output = ()> {
     }
 }
 
+/// Unlike the one above, this listens from the first `await`, so a stop in the
+/// moment before that is not a clean one.
 #[cfg(not(unix))]
 async fn shutdown_signal() {
     if let Err(error) = tokio::signal::ctrl_c().await {

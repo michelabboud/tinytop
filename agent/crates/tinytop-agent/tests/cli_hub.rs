@@ -29,6 +29,55 @@ fn a_machine_without_a_hub_says_so() {
     }
 }
 
+/// `sqlite::memory:` has no folder. The link would land in the current one, which
+/// can be a checkout that is pushed somewhere, and it holds a token.
+#[test]
+fn a_database_in_memory_is_refused_and_leaves_no_file_behind() {
+    let folder = tempfile::tempdir().expect("folder");
+    let line = format!("tth1,127.0.0.1,9,{},{}", "ab".repeat(32), "c".repeat(32));
+    // A link that is there already is not this database's either.
+    std::fs::write(folder.path().join("hub-link.json"), "{}").expect("write");
+    for args in [&["join", &line][..], &["status"], &["set"], &["leave"]] {
+        for url in ["sqlite::memory:", "sqlite:file:x?mode=memory"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+                .arg("hub")
+                .args(args)
+                .args(["--sqlite", url])
+                .current_dir(folder.path())
+                .output()
+                .expect("run tinytop");
+            assert!(!output.status.success(), "{args:?}");
+            let error = text(&output.stderr);
+            assert!(error.contains("database in memory"), "{args:?}: {error}");
+        }
+    }
+    let files = std::fs::read_dir(folder.path()).expect("read").count();
+    assert_eq!(files, 1);
+}
+
+#[test]
+fn a_join_line_can_come_from_standard_input() {
+    use std::{io::Write, process::Stdio};
+    let folder = tempfile::tempdir().expect("folder");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .args(["hub", "join", "-"])
+        .env("TINYTOP_HISTORY_DB", folder.path().join("history.sqlite"))
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run tinytop");
+    let line = format!("tth1,127.0.0.1,9,{},{}\n", "ab".repeat(32), "c".repeat(32));
+    child
+        .stdin
+        .take()
+        .expect("input")
+        .write_all(line.as_bytes())
+        .expect("write");
+    let output = child.wait_with_output().expect("end");
+    let error = text(&output.stderr);
+    assert!(error.contains("can't be reached"), "{error}");
+}
+
 #[test]
 fn a_bad_line_or_option_is_refused_before_anything_happens() {
     let folder = tempfile::tempdir().expect("folder");

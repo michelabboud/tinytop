@@ -124,6 +124,16 @@ impl SqliteHistoryStore {
         .await?)
     }
 
+    /// When the newest stored sample was taken. Samples are stored in order and each
+    /// one as a whole, so every minute before this one is complete.
+    pub async fn newest_sample_ms(&self) -> Result<Option<i64>, StoreError> {
+        Ok(
+            sqlx::query_scalar("SELECT MAX(captured_at_ms) FROM metric_samples")
+                .fetch_one(&self.read_pool)
+                .await?,
+        )
+    }
+
     /// Everything but the main percentages, which `read_tier_buckets` has, from
     /// `since_ms` up to `until_ms`, not included.
     pub async fn read_minute_rows(

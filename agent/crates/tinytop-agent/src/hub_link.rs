@@ -18,7 +18,7 @@ use tinytop_link::{
     FilesystemFacts, GpuFacts, MinuteBlock, ProcessLine, SeriesDef, Unit,
     limits::{DISK_SUMMARY_MINUTES, MAX_MINUTES_PER_BATCH, MINUTE_MS},
     sender::{Facts, LinkStatus, MinuteBuilder, Reading, Sender, Source},
-    state::LinkState,
+    state::{LinkState, replace_file},
 };
 use tinytop_store::{
     HistoryQuery, SqliteHistoryStore, StoreError,
@@ -35,6 +35,10 @@ const LOOK_EVERY: Duration = Duration::from_secs(5);
 const WRITE_STATUS_EVERY: Duration = Duration::from_secs(30);
 /// The mount whose use the one-minute tier keeps.
 const ROOT: &str = "/";
+/// Rows in one read of the disks' history, the most that the store returns.
+const DISK_ROWS: i64 = 10_000;
+/// Longest program name that is sent.
+const NAME_CHARS: usize = 64;
 
 type Latest = watch::Receiver<Option<Arc<SystemSnapshot>>>;
 
@@ -45,6 +49,26 @@ pub(crate) fn link_path(database: &Path) -> PathBuf {
 
 pub(crate) fn status_path(database: &Path) -> PathBuf {
     database.with_file_name(STATUS_FILE)
+}
+
+/// Reads the link file, but not one that somebody else put beside the database: it
+/// decides where this machine's data goes.
+pub(crate) fn load_link(path: &Path, database: &Path) -> std::io::Result<Option<LinkState>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(link), Ok(database)) = (std::fs::symlink_metadata(path), database.metadata())
+            && link.uid() != database.uid()
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "the hub link file belongs to a different user than the database",
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = database;
+    LinkState::load(path)
 }
 
 /// What the daemon last knew, for `tinytop hub status`.
@@ -59,6 +83,12 @@ pub(crate) struct SavedStatus {
     pub(crate) last_success_ms: Option<i64>,
     pub(crate) last_error: Option<String>,
     pub(crate) minutes_behind: i64,
+    /// Why no history is sent although live reports work.
+    #[serde(default)]
+    pub(crate) history_error: Option<String>,
+    /// Minutes that the hub refused since the daemon started.
+    #[serde(default)]
+    pub(crate) minutes_left_out: u64,
     pub(crate) fast_seconds: u32,
     pub(crate) slow_seconds: u32,
 }
@@ -213,7 +243,7 @@ fn reading(snapshot: &SystemSnapshot) -> Option<Reading> {
             .processes
             .iter()
             .map(|process| ProcessLine {
-                name: program_name(&process.command),
+                name: program_name(process.name.as_deref()),
                 cpu_percent: process.cpu_percent,
                 memory_percent: process.memory_percent,
                 rss_bytes: process.rss_bytes,
@@ -222,28 +252,16 @@ fn reading(snapshot: &SystemSnapshot) -> Option<Reading> {
     })
 }
 
-/// `/usr/bin/python3 -m http.server --token abc` becomes `python3`. Arguments
-/// often hold paths and secrets, so nothing after the program is ever used.
-fn program_name(command: &str) -> String {
-    let command = command.trim_start();
-    let program = match command.strip_prefix('"') {
-        Some(quoted) => quoted.split('"').next(),
-        None => command.split_whitespace().next(),
-    };
-    let program = program.unwrap_or_default();
-    // `kworker/0:1` is a name and not a path.
-    let is_path = program.starts_with(['/', '.', '~']) || program.contains('\\');
-    let name = if is_path {
-        program.rsplit(['/', '\\']).next().unwrap_or_default()
-    } else {
-        program
-    }
-    .trim_end_matches(':');
-    if name.is_empty() {
-        "unknown".to_string()
-    } else {
-        name.chars().take(64).collect()
-    }
+/// The executable's name as the system gives it. The command line is not a
+/// substitute: it can hold paths, names and secrets, and nothing marks where the
+/// program ends in it.
+fn program_name(name: Option<&str>) -> String {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("unknown")
+        .chars()
+        .take(NAME_CHARS)
+        .collect()
 }
 
 fn facts(snapshot: &SystemSnapshot) -> Facts {
@@ -289,6 +307,8 @@ fn facts(snapshot: &SystemSnapshot) -> Facts {
 pub(crate) struct DaemonSource {
     store: SqliteHistoryStore,
     latest: Latest,
+    /// See [`DISK_ROWS`].
+    disk_rows: i64,
 }
 
 fn disk_series(mount: &str) -> SeriesDef {
@@ -300,8 +320,19 @@ fn count(samples: i64) -> u32 {
 }
 
 impl DaemonSource {
-    async fn block(&self, from_ms: i64, to_ms: i64) -> Result<MinuteBlock, StoreError> {
-        let most = i64::try_from(MAX_MINUTES_PER_BATCH).unwrap_or(i64::MAX / MINUTE_MS);
+    async fn block(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        most: usize,
+    ) -> Result<MinuteBlock, StoreError> {
+        let most = i64::try_from(most.min(MAX_MINUTES_PER_BATCH)).unwrap_or(i64::MAX / MINUTE_MS);
+        // On a busy computer a sample can be stored seconds after its minute ended.
+        // A minute is complete once a sample from a later one is there.
+        let newest_ms = self.store.newest_sample_ms().await?.unwrap_or(from_ms);
+        let to_ms = to_ms
+            .min(newest_ms - newest_ms.rem_euclid(MINUTE_MS))
+            .max(from_ms);
         // Long stretches without data, like a holiday, are skipped in one step.
         let first_ms = self
             .store
@@ -369,22 +400,52 @@ impl DaemonSource {
                 );
             }
         }
-        // Other disks are stored when they change, and at least now and then.
-        let query = HistoryQuery {
-            since_ms: Some(first_ms),
-            until_ms: Some(end_ms - 1),
-            limit: Some(10_000),
-        };
-        for disk in self.store.read_history_filesystems(query, None).await? {
-            if disk.mount != ROOT {
-                builder.add(
-                    disk.captured_at_ms,
-                    &disk_series(&disk.mount),
-                    disk.used_percent,
-                );
-            }
-        }
+        self.add_disks(&mut builder, first_ms, end_ms).await?;
         Ok(builder.build(from_ms, end_ms))
+    }
+}
+
+impl DaemonSource {
+    /// Disks other than the root one. They are stored when they change, and at
+    /// least now and then.
+    async fn add_disks(
+        &self,
+        builder: &mut MinuteBuilder,
+        first_ms: i64,
+        end_ms: i64,
+    ) -> Result<(), StoreError> {
+        let mut until_ms = end_ms - 1;
+        while until_ms >= first_ms {
+            let query = HistoryQuery {
+                since_ms: Some(first_ms),
+                until_ms: Some(until_ms),
+                limit: Some(self.disk_rows),
+            };
+            // The newest rows, oldest first.
+            let rows = self.store.read_history_filesystems(query, None).await?;
+            let is_all = i64::try_from(rows.len()).unwrap_or(i64::MAX) < self.disk_rows;
+            let oldest_ms = rows.first().map_or(first_ms, |row| row.captured_at_ms);
+            // The limit can cut through the disks of one moment. Those are read
+            // again, unless there is nothing else in this read.
+            let is_one_moment = rows
+                .last()
+                .is_none_or(|row| row.captured_at_ms == oldest_ms);
+            let is_cut = !is_all && !is_one_moment;
+            for disk in &rows {
+                if disk.mount != ROOT && !(is_cut && disk.captured_at_ms == oldest_ms) {
+                    builder.add(
+                        disk.captured_at_ms,
+                        &disk_series(&disk.mount),
+                        disk.used_percent,
+                    );
+                }
+            }
+            if is_all {
+                break;
+            }
+            until_ms = if is_cut { oldest_ms } else { oldest_ms - 1 };
+        }
+        Ok(())
     }
 }
 
@@ -403,7 +464,17 @@ impl Source for DaemonSource {
     }
 
     async fn minutes(&mut self, from_ms: i64, to_ms: i64) -> Result<MinuteBlock, String> {
-        self.block(from_ms, to_ms)
+        self.minutes_at_most(from_ms, to_ms, MAX_MINUTES_PER_BATCH)
+            .await
+    }
+
+    async fn minutes_at_most(
+        &mut self,
+        from_ms: i64,
+        to_ms: i64,
+        most: usize,
+    ) -> Result<MinuteBlock, String> {
+        self.block(from_ms, to_ms, most)
             .await
             .map_err(|error| error.to_string())
     }
@@ -422,6 +493,7 @@ impl Running {
         let source = DaemonSource {
             store: store.clone(),
             latest: latest.clone(),
+            disk_rows: DISK_ROWS,
         };
         let sender = Sender::new(
             source,
@@ -469,6 +541,7 @@ impl StatusWriter {
             last.connected != status.connected
                 || last.revoked != status.revoked
                 || last.last_error != status.last_error
+                || last.history_error != status.history_error
                 || at.elapsed() >= WRITE_STATUS_EVERY
         });
         if !is_news {
@@ -482,12 +555,14 @@ impl StatusWriter {
             last_success_ms: status.last_success_ms,
             last_error: status.last_error.clone(),
             minutes_behind: status.minutes_behind,
+            history_error: status.history_error.clone(),
+            minutes_left_out: status.minutes_left_out,
             fast_seconds: status.pace.fast_seconds,
             slow_seconds: status.pace.slow_seconds,
         };
         let written = serde_json::to_vec_pretty(&saved)
             .map_err(std::io::Error::other)
-            .and_then(|text| std::fs::write(&self.path, text));
+            .and_then(|text| replace_file(&self.path, &text));
         if let Err(error) = written {
             eprintln!("hub link warning: its status can't be written: {error}");
         }
@@ -496,6 +571,15 @@ impl StatusWriter {
         });
         if changed && let Some(error) = &status.last_error {
             eprintln!("hub link: {error}");
+        }
+        let last_history_error = self
+            .last
+            .as_ref()
+            .and_then(|(last, _)| last.history_error.as_ref());
+        if let Some(error) = &status.history_error
+            && last_history_error != Some(error)
+        {
+            eprintln!("hub link: history waits: {error}");
         }
         self.last = Some((status, Instant::now()));
     }
@@ -508,15 +592,21 @@ pub(crate) fn spawn(
     mut shutdown: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let link_path = link_path(store.database_path());
+        let database = store.database_path().to_path_buf();
+        // A database in memory has no folder that a link could be in. Its path is
+        // only a name, and the file beside it would be one in the current folder.
+        if !database.is_file() {
+            return;
+        }
+        let link_path = link_path(&database);
         let mut writer = StatusWriter {
-            path: status_path(store.database_path()),
+            path: status_path(&database),
             last: None,
         };
         let mut running: Option<Running> = None;
         let mut warned = false;
         loop {
-            match LinkState::load(&link_path) {
+            match load_link(&link_path, &database) {
                 Ok(link) => {
                     warned = false;
                     let is_same = match (&running, &link) {
@@ -556,6 +646,8 @@ pub(crate) fn spawn(
 
 #[cfg(test)]
 mod tests {
+    use tinytop_types::FilesystemSnapshot;
+
     use super::*;
 
     fn snapshot(timestamp: &str) -> SystemSnapshot {
@@ -584,7 +676,8 @@ mod tests {
                   "inodeUsedPercent": null, "inodeUsed": null, "inodeTotal": null }
             ],
             "processes": [
-                { "pid": 1, "command": "/opt/app/server --password hunter2 /home/me/secret.txt",
+                { "pid": 1, "name": "server",
+                  "command": "/opt/app/server --password hunter2 /home/me/secret.txt",
                   "cpuPercent": 3.0, "memoryPercent": 1.0, "rssBytes": 10 }
             ],
             "gpus": [
@@ -627,40 +720,181 @@ mod tests {
     }
 
     #[test]
-    fn only_the_program_is_named() {
-        for (command, name) in [
-            ("/usr/bin/python3 -m http.server", "python3"),
-            ("\"C:\\Program Files\\App\\app.exe\" --token abc", "app.exe"),
-            ("C:\\Windows\\explorer.exe", "explorer.exe"),
-            ("sshd: me@pts/0", "sshd"),
-            ("kworker/0:1", "kworker/0:1"),
-            ("", "unknown"),
+    fn a_command_line_never_becomes_a_program_name() {
+        // What the collectors make of `"C:\Users\Jane Doe\…\Code.exe" --type=renderer`:
+        // Windows has already taken the quotes away.
+        for (name, command, expected) in [
+            (
+                Some("Code.exe"),
+                r"C:\Users\Jane Doe\AppData\Local\Programs\Microsoft VS Code\Code.exe --type=renderer",
+                "Code.exe",
+            ),
+            (
+                Some("app.exe"),
+                r"C:\Program Files\App\app.exe --token abc",
+                "app.exe",
+            ),
+            (
+                Some("Google Chrome"),
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --flag",
+                "Google Chrome",
+            ),
+            (Some("kworker/0:1"), "kworker/0:1", "kworker/0:1"),
+            (None, r"C:\Users\Jane Doe\secret.exe", "unknown"),
+            (Some(" "), "secret", "unknown"),
         ] {
-            assert_eq!(program_name(command), name, "{command}");
+            let mut sample = snapshot("2026-12-24T10:00:00Z");
+            sample.processes[0].name = name.map(str::to_string);
+            sample.processes[0].command = command.to_string();
+            let reading = reading(&sample).expect("a reading");
+            assert_eq!(reading.processes[0].name, expected, "{command}");
         }
+        assert_eq!(program_name(Some(&"n".repeat(200))).len(), NAME_CHARS);
+    }
+
+    async fn store_in(folder: &tempfile::TempDir) -> SqliteHistoryStore {
+        let database = folder.path().join("history.sqlite");
+        SqliteHistoryStore::connect(&format!("sqlite://{}", database.display()))
+            .await
+            .expect("connect")
+    }
+
+    async fn insert(store: &SqliteHistoryStore, at_ms: i64, change: impl Fn(&mut SystemSnapshot)) {
+        let time = OffsetDateTime::from_unix_timestamp(at_ms / 1_000).expect("time");
+        let mut sample = snapshot(&time.format(&Rfc3339).expect("text"));
+        change(&mut sample);
+        store.insert_snapshot(at_ms, &sample).await.expect("insert");
+    }
+
+    fn source(store: &SqliteHistoryStore) -> DaemonSource {
+        DaemonSource {
+            store: store.clone(),
+            latest: watch::channel(None).1,
+            disk_rows: DISK_ROWS,
+        }
+    }
+
+    const START_MS: i64 = 1_798_106_400_000;
+
+    #[tokio::test]
+    async fn a_minute_is_sent_only_when_a_later_sample_shows_that_it_is_complete() {
+        let folder = tempfile::tempdir().expect("folder");
+        let store = store_in(&folder).await;
+        let mut source = source(&store);
+        // The clock says that the minute ended long ago, but its last sample is
+        // still on its way to the database.
+        let to_ms = START_MS + 5 * MINUTE_MS;
+        let nothing = source.minutes(START_MS, to_ms).await.expect("minutes");
+        assert_eq!((nothing.to_ms, nothing.minutes.len()), (START_MS, 0));
+        insert(&store, START_MS + 1_000, |_| {}).await;
+        let waits = source.minutes(START_MS, to_ms).await.expect("minutes");
+        assert_eq!((waits.to_ms, waits.minutes.len()), (START_MS, 0));
+
+        insert(&store, START_MS + 59_000, |sample| {
+            sample.cpu.usage_percent = 99.0;
+        })
+        .await;
+        insert(&store, START_MS + 61_000, |_| {}).await;
+        let block = source.minutes(START_MS, to_ms).await.expect("minutes");
+        assert_eq!(block.to_ms, START_MS + MINUTE_MS);
+        assert_eq!(block.minutes.len(), 1);
+        let cpu = block.series.iter().position(|s| s.key == "cpu.percent");
+        let row = block.minutes[0]
+            .rows
+            .iter()
+            .find(|row| Some(row.series()) == cpu)
+            .expect("CPU");
+        assert_eq!((row.3, row.4), (99.0, 2));
+        store.close().await.expect("close");
+    }
+
+    #[tokio::test]
+    async fn no_disk_is_missing_when_the_history_has_more_rows_than_one_read() {
+        let folder = tempfile::tempdir().expect("folder");
+        let store = store_in(&folder).await;
+        for minute in 0..6_i32 {
+            insert(&store, START_MS + i64::from(minute) * MINUTE_MS, |sample| {
+                let disk = sample.filesystems[1].clone();
+                sample
+                    .filesystems
+                    .extend((0..3_u32).map(|number| FilesystemSnapshot {
+                        filesystem: format!("/dev/sd{number}"),
+                        mount: format!("/mnt/{number}"),
+                        ..disk.clone()
+                    }));
+                for (number, disk) in sample.filesystems.iter_mut().enumerate() {
+                    // Enough of a change to be stored every time.
+                    disk.size_bytes = 1 << 50;
+                    disk.used_bytes = (1 << 40) * (1 + minute as u64 * 3 + number as u64);
+                    disk.used_percent = f64::from(minute);
+                }
+            })
+            .await;
+        }
+        let to_ms = START_MS + 5 * MINUTE_MS;
+        let mut all = source(&store);
+        let expected = all.minutes(START_MS, to_ms).await.expect("minutes");
+        let disks = |block: &MinuteBlock| {
+            let mut found = Vec::new();
+            for minute in &block.minutes {
+                for row in &minute.rows {
+                    let key = &block.series[row.series()].key;
+                    if key.starts_with("disk.percent:/") && key != "disk.percent:/" {
+                        found.push((minute.start_ms, key.clone(), row.2, row.4));
+                    }
+                }
+            }
+            found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+            found
+        };
+        assert_eq!(disks(&expected).len(), 5 * 4);
+        // Reads that end in the middle of a moment, on its edge, and inside every one.
+        for rows in [1, 2, 3, 5, 6, 7, 10] {
+            let mut few = source(&store);
+            few.disk_rows = rows;
+            let block = few.minutes(START_MS, to_ms).await.expect("minutes");
+            if rows > 5 {
+                assert_eq!(disks(&block), disks(&expected), "{rows} rows at a time");
+            } else {
+                // Fewer than one moment has: some are lost, but it ends.
+                assert!(disks(&block).len() >= 5, "{rows} rows at a time");
+            }
+        }
+        let first = all
+            .minutes_at_most(START_MS, to_ms, 2)
+            .await
+            .expect("minutes");
+        assert_eq!(
+            (first.minutes.len(), first.to_ms),
+            (2, START_MS + 2 * MINUTE_MS)
+        );
+        store.close().await.expect("close");
+    }
+
+    #[tokio::test]
+    async fn a_database_in_memory_never_reads_a_link_from_the_current_folder() {
+        let store = SqliteHistoryStore::connect("sqlite::memory:")
+            .await
+            .expect("connect");
+        let (_keep, latest) = watch::channel(None);
+        let (_stop, shutdown) = watch::channel(false);
+        // It ends by itself instead of following a file until the daemon stops.
+        tokio::time::timeout(Duration::from_secs(5), spawn(store, latest, shutdown))
+            .await
+            .expect("nothing to follow")
+            .expect("no panic");
     }
 
     #[tokio::test]
     async fn history_and_live_readings_use_the_same_series() {
         let folder = tempfile::tempdir().expect("folder");
-        let url = format!(
-            "sqlite://{}",
-            folder.path().join("history.sqlite").display()
-        );
-        let store = SqliteHistoryStore::connect(&url).await.expect("connect");
-        let start_ms = 1_798_106_400_000;
-        let (_keep, latest) = watch::channel(None);
-        // Two minutes, then nothing for a while, then one more.
-        for offset_ms in [0, 30_000, 60_000, 3_600_000] {
-            let at_ms = start_ms + offset_ms;
-            let time = OffsetDateTime::from_unix_timestamp(at_ms / 1_000).expect("time");
-            let sample = snapshot(&time.format(&Rfc3339).expect("text"));
-            store.insert_snapshot(at_ms, &sample).await.expect("insert");
+        let store = store_in(&folder).await;
+        let start_ms = START_MS;
+        // Two minutes, then nothing for a while, then one more and the present.
+        for offset_ms in [0, 30_000, 60_000, 3_600_000, 3_660_000] {
+            insert(&store, start_ms + offset_ms, |_| {}).await;
         }
-        let mut source = DaemonSource {
-            store: store.clone(),
-            latest,
-        };
+        let mut source = source(&store);
         let to_ms = start_ms + 3_660_000;
         let block = source
             .minutes(start_ms - 86_400_000, to_ms)
@@ -681,12 +915,12 @@ mod tests {
         assert!(find("disk.percent:/").is_some());
         assert!(find("disk.percent:/srv").is_some());
 
-        // Nothing left: one empty block says so.
-        let empty = source
-            .minutes(to_ms, to_ms + 600_000)
+        // A stretch without data is skipped in one step: one empty block says so.
+        let gap = source
+            .minutes(start_ms + 120_000, start_ms + 1_200_000)
             .await
             .expect("minutes");
-        assert_eq!((empty.to_ms, empty.minutes.len()), (to_ms + 600_000, 0));
+        assert_eq!((gap.to_ms, gap.minutes.len()), (start_ms + 1_200_000, 0));
         store.close().await.expect("close");
     }
 }

@@ -380,8 +380,8 @@ const SECTIONS: &[Section] = &[
         title: "HUB",
         rows: &[
             Row {
-                usage: "tinytop hub join <JOIN LINE> [--processes on|off] [--mounts show|hide] [--replace] [--sqlite PATH] [--json]",
-                description: "Send this machine's telemetry to a hub. The line comes from the hub and works once. A running daemon follows within seconds.",
+                usage: "tinytop hub join <JOIN LINE>|- [--processes on|off] [--mounts show|hide] [--replace] [--sqlite PATH] [--json]",
+                description: "Send this machine's telemetry to a hub. The line comes from the hub and works once; - reads it from standard input. A running daemon follows within seconds.",
             },
             Row {
                 usage: "tinytop hub status [--sqlite PATH] [--json]",
