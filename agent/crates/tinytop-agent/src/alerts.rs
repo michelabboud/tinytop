@@ -292,12 +292,14 @@ pub(crate) fn alert_payload(event: &AlertEvent, hostname: &str) -> JsonValue {
         "metric": metric,
         "value": value,
         "threshold": threshold,
-        "unit": unit,
         "host": hostname,
         "timestampMs": event.at_ms,
         "message": message,
         "text": message,
     });
+    if !unit.is_empty() {
+        payload["unit"] = json!(unit);
+    }
     for (key, part) in [("resource", &event.resource), ("sensor", &event.sensor)] {
         if let Some(part) = part {
             payload[key] = json!(part);
@@ -309,7 +311,11 @@ pub(crate) fn alert_payload(event: &AlertEvent, hostname: &str) -> JsonValue {
 pub(crate) fn test_event(now_ms: i64) -> AlertEvent {
     AlertEvent::new(
         AlertKind::Test,
-        &Reading::percent("test", None, 0),
+        // A test measures nothing, so its message has no unit.
+        &Reading {
+            unit: "",
+            ..Reading::percent("test", None, 0)
+        },
         0.0,
         now_ms,
     )
@@ -610,6 +616,13 @@ mod tests {
             "TinyTop wiz: cpu recovered to 20.0% (threshold 90%)"
         );
         assert!(payload.get("resource").is_none());
+    }
+
+    #[test]
+    fn a_test_message_carries_no_unit() {
+        let payload = alert_payload(&test_event(7), "wiz");
+        assert_eq!(payload["message"], "TinyTop wiz: test alert");
+        assert!(payload.get("unit").is_none(), "{payload}");
     }
 
     #[test]
