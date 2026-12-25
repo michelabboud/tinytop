@@ -26,7 +26,9 @@ Never put the token in a command's arguments: every account on the machine can r
 tinytop token --header | curl -fsS -X POST http://127.0.0.1:4274/api/export/test -H @-
 ```
 
-The token is stored in `<database>.token`, for example `~/.local/share/tinytop/history.sqlite.token`, readable only by its owner, and stays the same across restarts. Delete the file and restart the daemon to get a new one. With `--sqlite sqlite::memory:` the daemon prints a token for that run instead (ADR 0046).
+The token is stored in `<database>.token`, for example `~/.local/share/tinytop/history.sqlite.token`, readable only by its owner, and stays the same across restarts. Delete the file and restart the daemon to get a new one.
+
+When the daemon has no usable token, the four routes return HTTP `503` with `"code": "settings_token_unavailable"` and the reason in `error`, for example that the file could not be created. A database in memory (`--sqlite sqlite::memory:`) has no file to keep a token beside, so its settings can't be changed over HTTP; start the daemon with a database file to get a token (ADR 0046).
 
 ## Dashboard-Only Mode & Interface Controls
 

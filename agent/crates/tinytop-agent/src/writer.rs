@@ -48,7 +48,7 @@ use crate::otel::{
     parse_otlp_headers, record_failure, record_success,
 };
 use crate::redact::{redact_command, redact_samples, redact_snapshot};
-use crate::settings_token::{SettingsToken, constant_time_eq, is_memory_url};
+use crate::settings_token::{SettingsToken, constant_time_eq};
 
 const DEFAULT_WINDOW_SECONDS: i64 = 300;
 const DEFAULT_HISTORY_LIMIT: i64 = 120;
@@ -386,7 +386,8 @@ pub(crate) struct AppState {
     pub(crate) allow_remote: bool,
     host_guard: Arc<HostGuard>,
     pub(crate) interfaces: Arc<InterfaceRuntime>,
-    settings_token: Arc<SettingsToken>,
+    /// The token, or why settings cannot be changed over HTTP.
+    settings_token: Arc<Result<SettingsToken, String>>,
     pub(crate) otel: Arc<Mutex<OtelStatus>>,
     pub(crate) alerts: Arc<AlertRuntime>,
     pub(crate) latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
@@ -701,18 +702,12 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
 
     // Without a listener nobody can send a settings request.
     let settings_token = if effective_headless {
-        SettingsToken::in_memory()
+        Err("TinyTop runs without a listener".to_string())
     } else {
         let sqlite_url = options.sqlite_url.clone();
         tokio::task::spawn_blocking(move || SettingsToken::load_or_create(&sqlite_url))
             .await
             .unwrap_or_else(|error| Err(format!("reading the settings token failed: {error}")))
-            .unwrap_or_else(|error| {
-                eprintln!(
-                    "tinytop: settings cannot be changed over HTTP because the settings token is unavailable: {error}"
-                );
-                SettingsToken::in_memory()
-            })
     };
     let settings_token = Arc::new(settings_token);
 
@@ -802,13 +797,14 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             println!("External JSON API: disabled (dashboard-only mode)");
         }
         println!("History database: {}", options.sqlite_url);
-        if is_memory_url(&options.sqlite_url) {
-            println!("Settings token for this run: {}", settings_token.value());
-        } else if let Some(path) = &settings_token.path {
-            println!(
+        match settings_token.as_ref() {
+            Ok(token) => println!(
                 "Settings token: {} (print it with `tinytop token`)",
-                path.display()
-            );
+                token.path.display()
+            ),
+            Err(reason) => {
+                eprintln!("tinytop: settings cannot be changed over HTTP: {reason}");
+            }
         }
 
         axum::serve(listener, app)
@@ -940,7 +936,20 @@ async fn require_settings_token(
     request: Request,
     next: Next,
 ) -> Response {
-    if state.settings_token.permits(request.headers()) {
+    let token = match state.settings_token.as_ref() {
+        Ok(token) => token,
+        // Asking for a token would be useless: there is none that works.
+        Err(reason) => {
+            return no_store((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": format!("Settings cannot be changed over HTTP: {reason}. Restart TinyTop after fixing this."),
+                    "code": "settings_token_unavailable",
+                })),
+            ));
+        }
+    };
+    if token.permits(request.headers()) {
         return next.run(request).await;
     }
     no_store((
@@ -3046,7 +3055,7 @@ pub(crate) mod tests {
             embed_frame_ancestors: "'self'".to_string(),
             allow_remote: false,
             host_guard: Arc::new(HostGuard::default()),
-            settings_token: Arc::new(SettingsToken::from_value(TEST_SETTINGS_TOKEN)),
+            settings_token: Arc::new(Ok(SettingsToken::from_value(TEST_SETTINGS_TOKEN))),
             interfaces: Arc::new(InterfaceRuntime::new(&settings, false, false)),
             otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
             alerts: Arc::new(AlertRuntime::new()),
@@ -5212,6 +5221,28 @@ pub(crate) mod tests {
             let (status, body) = send(method, uri, None).await;
             assert_eq!(status, expected, "{method} {uri}: {body}");
         }
+    }
+
+    #[tokio::test]
+    async fn without_a_usable_token_every_settings_route_says_why() {
+        let (_fixture, mut state) = test_state("no-settings-token").await;
+        state.settings_token = Arc::new(Err("cannot create /data/x.token: denied".to_string()));
+        for uri in [
+            "/api/settings/import",
+            "/api/settings/import?dryRun=true",
+            "/api/alerts/test",
+            "/api/export/test",
+        ] {
+            let (status, body) = post_json(router(state.clone()), uri, json!({})).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+            assert_eq!(body["code"], "settings_token_unavailable");
+            let error = body["error"].as_str().expect("message");
+            assert!(error.contains("cannot create /data/x.token: denied"), "{error}");
+        }
+        let (status, _) = put_json(router(state.clone()), "/api/settings", json!({})).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let (status, _) = request_json(router(state), "/api/settings").await;
+        assert_eq!(status, StatusCode::OK, "reading stays open");
     }
 
     #[tokio::test]

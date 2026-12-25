@@ -1229,7 +1229,7 @@ fn run_token_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             serde_json::to_string_pretty(&serde_json::json!({
                 "status": "ok",
                 "token": token.value(),
-                "path": token.path.as_deref().map(|path| path.display().to_string()),
+                "path": token.path.display().to_string(),
             }))?
         );
     } else if header_output {

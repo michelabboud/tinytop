@@ -18,7 +18,7 @@ function setup({ saved = "", answers = [] as string[] } = {}) {
   const settingsFetch = createSettingsFetch({
     send: async (url: string, init: any) => {
       sent.push({ url, init });
-      return init.headers[SETTINGS_TOKEN_HEADER] === VALID ? new Response("{}", { status: 200 }) : refusal();
+      return new Headers(init.headers).get(SETTINGS_TOKEN_HEADER) === VALID ? new Response("{}", { status: 200 }) : refusal();
     },
     readToken: () => store.token,
     saveToken: (token: string) => {
@@ -43,11 +43,44 @@ describe("settings token in the dashboard", () => {
     expect(response.status).toBe(200);
     expect(asked).toEqual([]);
     expect(sent.length).toBe(1);
-    expect(sent[0].init).toEqual({
-      method: "PUT",
-      headers: { "content-type": "application/json", [SETTINGS_TOKEN_HEADER]: VALID },
-      body: "{}",
+    expect(sent[0].init.method).toBe("PUT");
+    expect(sent[0].init.body).toBe("{}");
+    expect(Object.fromEntries(new Headers(sent[0].init.headers))).toEqual({
+      "content-type": "application/json",
+      [SETTINGS_TOKEN_HEADER.toLowerCase()]: VALID,
     });
+  });
+
+  test("a caller may pass a Headers instance, which is not changed", async () => {
+    const { settingsFetch, sent } = setup({ saved: VALID });
+    const headers = new Headers({ "content-type": "application/json" });
+    await settingsFetch("/api/settings", { method: "PUT", headers });
+    expect(new Headers(sent[0].init.headers).get("content-type")).toBe("application/json");
+    expect(headers.has(SETTINGS_TOKEN_HEADER)).toBe(false);
+  });
+
+  test("a daemon without a usable token says why instead of asking for one", async () => {
+    let asked = 0;
+    let saved = 0;
+    const settingsFetch = createSettingsFetch({
+      send: async () =>
+        new Response(JSON.stringify({ error: "no token: cannot create the file", code: "settings_token_unavailable" }), {
+          status: 503,
+        }),
+      readToken: () => "",
+      saveToken: () => {
+        saved += 1;
+      },
+      askToken: async () => {
+        asked += 1;
+        return "x";
+      },
+    });
+    const response = await settingsFetch("/api/settings", { method: "PUT" });
+    expect(asked).toBe(0);
+    expect(saved).toBe(0);
+    // What save, import and both test buttons put on screen.
+    expect((await response.json()).error).toBe("no token: cannot create the file");
   });
 
   test("a refused request asks until a token works, then saves only that one", async () => {

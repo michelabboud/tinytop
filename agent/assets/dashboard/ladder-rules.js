@@ -2097,14 +2097,15 @@ async function isSettingsTokenRefusal(response) {
 // Sends a settings request with the saved token (ADR 0046). When the daemon
 // refuses it, asks for a token and sends the request again until one is
 // accepted, and saves that one. Cancelling returns the refusal, so the caller
-// shows the daemon's own message.
+// shows the daemon's own message. A 503 (no usable token on the daemon's side)
+// is returned as it is, because no answer to the question could help.
 export function createSettingsFetch({ send, readToken, saveToken, askToken }) {
   return async (url, init = {}) => {
     let token = readToken();
     let entered = false;
     for (;;) {
-      const headers = { ...(init.headers ?? {}) };
-      if (token) headers[SETTINGS_TOKEN_HEADER] = token;
+      const headers = new Headers(init.headers);
+      if (token) headers.set(SETTINGS_TOKEN_HEADER, token);
       const response = await send(url, { ...init, headers });
       if (!(await isSettingsTokenRefusal(response))) {
         if (entered) saveToken(token);

@@ -17,9 +17,9 @@ The page token that dashboard-only mode uses isn't a secret from them: it is par
 3. **Four routes need it:** `PUT /api/settings`, `POST /api/settings/import` (also with `dryRun`), `POST /api/alerts/test` and `POST /api/export/test`, in the `X-TinyTop-Token` header. Without it they answer `401` with `code: "settings_token_required"`. Reading stays open, `/mcp` stays read-only and needs nothing, and dashboard-only mode works as before for reads.
 4. **`tinytop token` prints it.** `tinytop token --header` prints the whole header line for `curl -H @-`, so that scripts don't put the token in a command's arguments, which other accounts can read in the process list. The dashboard asks for it the first time a browser saves, imports or sends a test, and then keeps it in that browser's `localStorage`.
 5. **The command line needs no token.** `tinytop config set`, `config import` and `mode` write the database directly, so file permissions already decide.
-6. **A database in memory** has no file, so the daemon prints a token for that run at startup.
+6. **A database in memory** has no file to keep a token beside, so its settings can't be changed over HTTP. The daemon says so when it starts; a daemon with a database file has a token. It never prints a token, because a service manager keeps what a daemon prints in its logs.
 
-If the file can't be created or read, the daemon still starts and collects, says so in its log, and refuses settings changes over HTTP.
+If the file can't be created or read, the daemon still starts and collects, says so in its log, and answers settings changes over HTTP with `503`, `code: "settings_token_unavailable"` and the reason. The dashboard shows that reason instead of asking for a token that can't work.
 
 ## Alternatives rejected
 

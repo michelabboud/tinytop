@@ -337,6 +337,66 @@ fn serve_persists_dashboard_settings_api() {
     result.expect("server should persist dashboard settings through the API");
 }
 
+/// Starts the daemon, sends one settings write, and returns the answer and
+/// everything the daemon printed.
+fn write_settings_without_a_usable_token(db_url: &str) -> (String, String) {
+    let port = reserve_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .args([
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+            "--sqlite",
+            db_url,
+            "--poll-ms",
+            "100000",
+            "--no-dashboard",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("tinytop serve should start");
+    let response = wait_for_server(port).and_then(|_| put_settings(port, "0123456789abcdef", "{}"));
+    child.kill().ok();
+    let output = child.wait_with_output().expect("daemon output");
+    (
+        response.expect("the daemon should answer"),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn serve_says_why_settings_cannot_be_changed_without_a_usable_token() {
+    // Break caught: the refusal asks for a token that does not exist.
+    let dir = temp_empty_dir("tinytop-agent-no-token");
+    fs::create_dir(dir.join("history.sqlite.token")).expect("something in the way");
+    let db_url = format!("sqlite://{}", dir.join("history.sqlite").display());
+    let (response, _) = write_settings_without_a_usable_token(&db_url);
+    fs::remove_dir_all(dir).ok();
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    assert!(
+        response.contains(r#""code":"settings_token_unavailable""#),
+        "{response}"
+    );
+    assert!(response.contains("is not a regular file"), "{response}");
+}
+
+#[test]
+fn serve_with_a_database_in_memory_prints_no_token() {
+    let (response, stdout) = write_settings_without_a_usable_token("sqlite::memory:");
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    assert!(response.contains("database in memory"), "{response}");
+    assert!(stdout.contains("History database"), "{stdout}");
+    assert!(
+        !stdout
+            .split(|character: char| !character.is_ascii_hexdigit())
+            .any(|word| word.len() >= 32),
+        "the daemon printed something that looks like a token"
+    );
+}
+
 #[test]
 fn serve_rejects_invalid_dashboard_settings_api() {
     let port = reserve_port();
