@@ -703,12 +703,16 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
     let settings_token = if effective_headless {
         SettingsToken::in_memory()
     } else {
-        SettingsToken::load_or_create(&options.sqlite_url).unwrap_or_else(|error| {
-            eprintln!(
-                "tinytop: settings cannot be changed over HTTP because the settings token is unavailable: {error}"
-            );
-            SettingsToken::in_memory()
-        })
+        let sqlite_url = options.sqlite_url.clone();
+        tokio::task::spawn_blocking(move || SettingsToken::load_or_create(&sqlite_url))
+            .await
+            .unwrap_or_else(|error| Err(format!("reading the settings token failed: {error}")))
+            .unwrap_or_else(|error| {
+                eprintln!(
+                    "tinytop: settings cannot be changed over HTTP because the settings token is unavailable: {error}"
+                );
+                SettingsToken::in_memory()
+            })
     };
     let settings_token = Arc::new(settings_token);
 
