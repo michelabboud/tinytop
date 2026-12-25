@@ -17,7 +17,7 @@ use tinytop_store::{AlertSettings, DashboardSettings, HistoryAlertCoverage, Syst
 use tokio::sync::Semaphore;
 
 use crate::{
-    alert_readings::{Reading, readings_from},
+    alert_readings::{Reading, is_watched, readings_from},
     otel::parse_otlp_headers,
 };
 
@@ -138,8 +138,11 @@ impl AlertEvaluator {
             }
         }
         let keep_ms = cooldown_ms.max(ABSENT_STATE_MS);
-        self.metrics
-            .retain(|_, state| now_ms.saturating_sub(state.last_seen_ms) <= keep_ms);
+        // A metric that was switched off starts afresh when it is switched on
+        // again, instead of reporting a recovery from long ago.
+        self.metrics.retain(|(metric, _), state| {
+            is_watched(settings, metric) && now_ms.saturating_sub(state.last_seen_ms) <= keep_ms
+        });
         events
     }
 }
@@ -215,7 +218,7 @@ impl AlertRuntime {
                 .evaluator
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let readings = readings_from(snapshot, &settings.thresholds);
+            let readings = readings_from(snapshot, &settings.thresholds, &settings.alerts);
             evaluator.evaluate(&settings.alerts, &readings, now_ms)
         };
         if events.is_empty() {
@@ -551,6 +554,23 @@ mod tests {
         assert_eq!(evaluator.metrics.len(), 1);
         assert!(evaluator.evaluate(&s, &[], ABSENT_STATE_MS + 1).is_empty());
         assert!(evaluator.metrics.is_empty());
+    }
+
+    #[test]
+    fn a_metric_that_is_switched_off_forgets_its_state() {
+        let mut evaluator = AlertEvaluator::default();
+        let on = settings(1, 60, true);
+        assert_eq!(evaluator.evaluate(&on, &[disk("/", 95.0)], 0).len(), 1);
+        let off = AlertSettings {
+            disks: false,
+            ..on.clone()
+        };
+        assert!(evaluator.evaluate(&off, &[], 1_000).is_empty());
+        assert!(
+            evaluator
+                .evaluate(&on, &[disk("/", 10.0)], 2_000)
+                .is_empty()
+        );
     }
 
     #[test]

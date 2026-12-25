@@ -26,6 +26,10 @@ fn default_notify_recovery() -> bool {
     true
 }
 
+fn default_disks() -> bool {
+    true
+}
+
 /// Optional local threshold webhook alert settings (ADR 0041).
 ///
 /// Disabled by default (`enabled = false`). Auth/custom headers are read only
@@ -46,6 +50,13 @@ pub struct AlertSettings {
     pub cooldown_sec: i64,
     #[serde(default = "default_notify_recovery")]
     pub notify_recovery: bool,
+    /// Watch every disk.
+    #[serde(default = "default_disks")]
+    pub disks: bool,
+    /// Watch chip and GPU temperatures. Off by default: some machines run at
+    /// their limit by design, and the limits cannot be changed (ADR 0047).
+    #[serde(default)]
+    pub temperature: bool,
 }
 
 impl Default for AlertSettings {
@@ -57,6 +68,8 @@ impl Default for AlertSettings {
             consecutive_ticks: DEFAULT_ALERT_CONSECUTIVE_TICKS,
             cooldown_sec: DEFAULT_ALERT_COOLDOWN_SEC,
             notify_recovery: true,
+            disks: default_disks(),
+            temperature: false,
         }
     }
 }
@@ -170,6 +183,8 @@ mod tests {
         );
         assert_eq!(settings.alerts.cooldown_sec, DEFAULT_ALERT_COOLDOWN_SEC);
         assert!(settings.alerts.notify_recovery);
+        assert!(settings.alerts.disks);
+        assert!(!settings.alerts.temperature);
         assert!(settings.validate().is_ok());
     }
 
@@ -249,6 +264,25 @@ mod tests {
         document.as_object_mut().unwrap().remove("alerts");
         let decoded = DashboardSettings::from_document(document, Some(&persisted)).unwrap();
         assert_eq!(decoded.alerts, persisted.alerts);
+    }
+
+    #[test]
+    fn alerts_saved_by_an_earlier_version_watch_disks_but_not_temperature() {
+        // Break caught: an upgrade starts sending temperature alerts unasked.
+        let mut document = serde_json::to_value(DashboardSettings::default()).unwrap();
+        document["alerts"] = json!({
+            "enabled": true,
+            "webhookUrl": "http://127.0.0.1:9000/hook",
+            "headersEnvVar": "TINYTOP_ALERT_WEBHOOK_HEADERS",
+            "consecutiveTicks": 3,
+            "cooldownSec": 300,
+            "notifyRecovery": true
+        });
+        let decoded = DashboardSettings::from_document(document, None).unwrap();
+        let alerts = serde_json::to_value(&decoded.alerts).unwrap();
+        assert_eq!(alerts["enabled"], json!(true));
+        assert_eq!(alerts["disks"], json!(true));
+        assert_eq!(alerts["temperature"], json!(false));
     }
 
     #[test]

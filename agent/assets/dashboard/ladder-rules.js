@@ -1052,6 +1052,12 @@ export function validateAlertSettings(alerts) {
     ALERT_COOLDOWN_RANGE[1],
   );
   if (cooldownError) return [cooldownError];
+  // Absent in documents saved by 0.32.2 and earlier; the daemon fills them in.
+  for (const key of ["disks", "temperature"]) {
+    if (settings[key] !== undefined && typeof settings[key] !== "boolean") {
+      return [`alerts.${key} must be true or false`];
+    }
+  }
   return [];
 }
 

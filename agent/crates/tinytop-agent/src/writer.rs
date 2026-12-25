@@ -3956,6 +3956,27 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn alert_switches_are_saved_and_must_be_booleans() {
+        let (_fixture, state) = test_state("alert-switches").await;
+        let mut payload =
+            serde_json::to_value(state.store.get_settings().await.expect("settings"))
+                .expect("settings should serialize");
+        assert_eq!(payload["alerts"]["disks"], true);
+        assert_eq!(payload["alerts"]["temperature"], false);
+        payload["alerts"]["disks"] = json!(false);
+        payload["alerts"]["temperature"] = json!(true);
+        let (status, body) =
+            put_json(router(state.clone()), "/api/settings", payload.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["alerts"]["disks"], false);
+        assert_eq!(body["alerts"]["temperature"], true);
+
+        payload["alerts"]["temperature"] = json!("yes");
+        let (status, body) = put_json(router(state), "/api/settings", payload).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[tokio::test]
     async fn coverage_reports_a_quiet_alerts_block_by_default() {
         // Break caught: alert health is missing from coverage, or alerts default to on.
         let (_fixture, state) = test_state("coverage-alerts-default").await;
