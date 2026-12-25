@@ -816,7 +816,7 @@
               <div class="settings-subtab-panel" id="settings-subpanel-general-display" role="tabpanel" aria-labelledby="settings-subtab-general-display" data-settings-subpanel="display" data-subtab-parent="general" hidden>
                 <fieldset class="settings-group daemon-settings-group">
                   <legend class="settings-legend">Sections &amp; privacy<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-general-display" aria-label="About sections and privacy">?</button></legend>
-                  <p class="settings-help-text" id="help-general-display" hidden>Which sections the dashboard offers, and whether passwords, tokens and keys in process command lines are redacted before they leave the daemon (API, MCP and exports; the local database keeps the original). Hiding a section does not stop it being collected — it only stops it being shown.</p>
+                  <p class="settings-help-text" id="help-general-display" hidden>Which sections the dashboard offers, and whether process command lines are redacted before they leave the daemon (API, MCP and exports; the local database keeps the original). Redaction is pattern-based: it hides what looks like a password, token or key, and can miss one. Hiding a section does not stop it being collected — it only stops it being shown.</p>
                   <label class="toggle-row">
                     <input id="daemon-redaction-default" type="checkbox" role="switch" />
                     <span>Redact by default</span>
