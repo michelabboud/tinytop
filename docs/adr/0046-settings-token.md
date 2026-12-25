@@ -12,7 +12,7 @@ The page token that dashboard-only mode uses isn't a secret from them: it is par
 
 ## Decision
 
-1. **One token per database.** `history.sqlite.token`, beside the database, holds 256 random bits as text. The daemon creates it on its first start with a listener and keeps it across restarts. On Unix the file has mode `0600`, looser permissions are closed at startup, and a link or a file that belongs to another user is refused. On Windows it inherits the access rules of the per-user data directory.
+1. **One token per database.** `history.sqlite.token`, beside the database, holds 256 random bits as text, from the operating system's random source on every platform. The daemon creates it on its first start with a listener and keeps it across restarts. On Unix the file has mode `0600`, looser permissions are closed at startup, and a link or a file that belongs to another user is refused. On Windows it inherits the access rules of the per-user data directory.
 2. **Being able to read that file is the permission.** Whoever can read it could also edit the database, so the token gives nothing new to its owner and keeps everyone else out.
 3. **Four routes need it:** `PUT /api/settings`, `POST /api/settings/import` (also with `dryRun`), `POST /api/alerts/test` and `POST /api/export/test`, in the `X-TinyTop-Token` header. Without it they answer `401` with `code: "settings_token_required"`. Reading stays open, `/mcp` stays read-only and needs nothing, and dashboard-only mode works as before for reads.
 4. **`tinytop token` prints it.** `tinytop token --header` prints the whole header line for `curl -H @-`, so that scripts don't put the token in a command's arguments, which other accounts can read in the process list. The dashboard asks for it the first time a browser saves, imports or sends a test, and then keeps it in that browser's `localStorage`.
@@ -34,4 +34,4 @@ If the file can't be created or read, the daemon still starts and collects, says
 - Scripts that change settings over HTTP have to send the header.
 - Each browser asks once. Clearing its site data makes it ask again.
 - To replace the token, delete the file and restart the daemon.
-- No new dependency.
+- `getrandom`, which was already in the dependency tree, becomes a direct dependency ([vetting](../reports/2026-12-25-dependency-vetting-getrandom.md)). If the operating system's source ever fails, the token comes from the standard library's hash seeds and the daemon logs it.

@@ -200,22 +200,26 @@ fn check_and_tighten(path: &Path) -> Result<(), String> {
 }
 
 fn random_token() -> String {
+    random_token_from(getrandom::fill)
+}
+
+/// `fill` is the operating system's random source. If it fails, the token comes
+/// from thread seeds instead, and the daemon says so.
+fn random_token_from<E: std::fmt::Display>(fill: impl FnOnce(&mut [u8]) -> Result<(), E>) -> String {
     let mut bytes = [0_u8; TOKEN_BYTES];
-    #[cfg(unix)]
-    let filled = File::open("/dev/urandom")
-        .and_then(|mut source| source.read_exact(&mut bytes))
-        .is_ok();
-    #[cfg(not(unix))]
-    let filled = false;
-    if !filled {
+    if let Err(error) = fill(&mut bytes) {
+        eprintln!(
+            "tinytop: the operating system's random source failed ({error}); the settings token comes from the standard library's hash seeds, which are not made for secrets. Delete the token file and restart TinyTop once the random source works."
+        );
         fill_from_thread_seeds(&mut bytes);
     }
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The standard library seeds each thread's first `RandomState` from the
-/// operating system's random source. One new thread per eight bytes gives every
-/// part of the token a seed of its own, without another dependency.
+/// Last resort. Today the standard library seeds each thread's first
+/// `RandomState` from the operating system, so one new thread per eight bytes
+/// gives every part of the token a seed of its own. That is not a documented
+/// promise, which is why nothing relies on it while the real source works.
 fn fill_from_thread_seeds(bytes: &mut [u8]) {
     for chunk in bytes.chunks_mut(8) {
         let word = std::thread::spawn(|| RandomState::new().build_hasher().finish())
@@ -326,6 +330,30 @@ mod tests {
         assert!(!token.permits(&headers(&token.value()[1..])));
         assert!(!token.permits(&headers(SettingsToken::in_memory().value())));
         assert!(token.path.is_none());
+    }
+
+    #[test]
+    fn the_token_is_what_the_operating_system_returned() {
+        let mut next = 0_u8;
+        let token = random_token_from(|bytes| {
+            for byte in bytes.iter_mut() {
+                *byte = next;
+                next += 1;
+            }
+            Ok::<(), io::Error>(())
+        });
+        let expected: String = (0..TOKEN_BYTES).map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(token, expected);
+        assert_ne!(random_token(), random_token());
+    }
+
+    #[test]
+    fn a_failing_random_source_still_gives_a_full_token() {
+        let failing = || random_token_from(|_| Err(io::Error::other("no random source")));
+        let token = failing();
+        assert_eq!(token.len(), TOKEN_BYTES * 2);
+        assert_ne!(token, "00".repeat(TOKEN_BYTES));
+        assert_ne!(token, failing());
     }
 
     #[test]
