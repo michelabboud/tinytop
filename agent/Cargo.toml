@@ -75,6 +75,7 @@ hub-discovery = ["tinytop-link/discover"]
 [dependencies]
 axum.workspace = true
 flate2.workspace = true
+getrandom.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 opentelemetry-otlp.workspace = true
@@ -100,6 +101,7 @@ tower = { version = "=0.5.3", features = ["util"] }
 [workspace.dependencies]
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "original-uri", "query", "tokio"] }
 flate2 = "=1.1.10"
+getrandom = "=0.4.4"
 opentelemetry = { version = "=0.32.0", default-features = false, features = ["metrics"] }
 opentelemetry_sdk = { version = "=0.32.1", default-features = false, features = ["metrics", "experimental_metrics_custom_reader"] }
 opentelemetry-otlp = { version = "=0.32.0", default-features = false, features = ["metrics", "http-proto", "reqwest-client", "reqwest-rustls"] }

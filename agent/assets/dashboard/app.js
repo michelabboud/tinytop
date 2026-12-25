@@ -294,6 +294,8 @@ const DEFAULT_DAEMON_SETTINGS = {
     consecutiveTicks: 3,
     cooldownSec: 300,
     notifyRecovery: true,
+    disks: true,
+    temperature: false,
   },
   interfaces: {
     mcpEnabled: true,
@@ -707,6 +709,8 @@ const elements = {
   daemonAlertsConsecutiveTicks: document.querySelector("#daemon-alerts-consecutive-ticks"),
   daemonAlertsCooldownSec: document.querySelector("#daemon-alerts-cooldown-sec"),
   daemonAlertsNotifyRecovery: document.querySelector("#daemon-alerts-notify-recovery"),
+  daemonAlertsDisks: document.querySelector("#daemon-alerts-disks"),
+  daemonAlertsTemperature: document.querySelector("#daemon-alerts-temperature"),
   webhookTestButton: document.querySelector("#alerts-test-button"),
   webhookTestStatus: document.querySelector("#alerts-test-status"),
   webhookStatusLine: document.querySelector("#alerts-status-line"),
@@ -1051,6 +1055,8 @@ function settingsFormControls() {
     elements.daemonAlertsConsecutiveTicks,
     elements.daemonAlertsCooldownSec,
     elements.daemonAlertsNotifyRecovery,
+    elements.daemonAlertsDisks,
+    elements.daemonAlertsTemperature,
     elements.daemonMode,
     elements.daemonInterfacesMcpEnabled,
     elements.daemonInterfacesExternalApiEnabled,
@@ -4268,6 +4274,8 @@ function populateDaemonSettings(settings, { resetBaseline = true } = {}) {
     setControlValue(elements.daemonAlertsConsecutiveTicks, nextSettings.alerts.consecutiveTicks);
     setControlValue(elements.daemonAlertsCooldownSec, nextSettings.alerts.cooldownSec);
     setCheckboxValue(elements.daemonAlertsNotifyRecovery, nextSettings.alerts.notifyRecovery);
+    setCheckboxValue(elements.daemonAlertsDisks, nextSettings.alerts.disks);
+    setCheckboxValue(elements.daemonAlertsTemperature, nextSettings.alerts.temperature);
   }
   if (state.interfacesAvailable) {
     setCheckboxValue(elements.daemonInterfacesMcpEnabled, nextSettings.interfaces.mcpEnabled);
@@ -4457,6 +4465,8 @@ function daemonSettingsControlManifest() {
       ["Alert consecutive samples", elements.daemonAlertsConsecutiveTicks],
       ["Alert cooldown seconds", elements.daemonAlertsCooldownSec],
       ["Notify on recovery", elements.daemonAlertsNotifyRecovery],
+      ["Alert on disks", elements.daemonAlertsDisks],
+      ["Alert on temperatures", elements.daemonAlertsTemperature],
     );
   }
   if (state.interfacesAvailable) {
@@ -4758,6 +4768,8 @@ function collectDaemonSettingsFromForm() {
       consecutiveTicks: numberControlValue(elements.daemonAlertsConsecutiveTicks, 3),
       cooldownSec: numberControlValue(elements.daemonAlertsCooldownSec, 300),
       notifyRecovery: Boolean(elements.daemonAlertsNotifyRecovery?.checked),
+      disks: Boolean(elements.daemonAlertsDisks?.checked),
+      temperature: Boolean(elements.daemonAlertsTemperature?.checked),
     };
   }
   let interfaces = cloneSettings(state.daemonSettings).interfaces;

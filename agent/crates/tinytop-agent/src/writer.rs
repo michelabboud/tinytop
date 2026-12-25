@@ -24,11 +24,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use tinytop_collectors::{Collector, CollectorConfig, NativeCollector};
 use tinytop_store::{
-    DashboardSettings, DiskTransition, FreeBytesProvider, HistoryFilesystemSample,
-    HistoryGpuSample, HistoryMarker, HistoryMarkerType, HistoryOtelCoverage, HistoryPoint,
-    HistoryPointMode, HistoryPointsQuery, HistoryProcessCapture, HistoryQuery, HistorySample,
-    HistorySensorSample, ProcessHistorySource, SqliteHistoryStore, SysinfoFreeBytes,
-    SystemSnapshot, apply_disk_measurement,
+    DashboardSettings, DiskTransition, FreeBytesProvider, HistoryAlertCoverage, HistoryCoverage,
+    HistoryFilesystemSample, HistoryGpuSample, HistoryMarker, HistoryMarkerType,
+    HistoryOtelCoverage, HistoryPoint, HistoryPointMode, HistoryPointsQuery, HistoryProcessCapture,
+    HistoryQuery, HistorySample, HistorySensorSample, ProcessHistorySource, ReplacedEnvVarName,
+    SqliteHistoryStore, SysinfoFreeBytes, SystemSnapshot, apply_disk_measurement,
     otel_settings::{OTEL_INTERVAL_SEC_RANGE, OtelSettings},
     resolve_history_point_source_with_poll,
     settings_transfer::{
@@ -48,7 +48,7 @@ use crate::otel::{
     parse_otlp_headers, record_failure, record_success,
 };
 use crate::redact::{redact_command, redact_samples, redact_snapshot};
-use crate::settings_token::{SettingsToken, constant_time_eq, is_memory_url};
+use crate::settings_token::{SettingsToken, constant_time_eq};
 
 const DEFAULT_WINDOW_SECONDS: i64 = 300;
 const DEFAULT_HISTORY_LIMIT: i64 = 120;
@@ -386,7 +386,8 @@ pub(crate) struct AppState {
     pub(crate) allow_remote: bool,
     host_guard: Arc<HostGuard>,
     pub(crate) interfaces: Arc<InterfaceRuntime>,
-    settings_token: Arc<SettingsToken>,
+    /// The token, or why settings cannot be changed over HTTP.
+    settings_token: Arc<Result<SettingsToken, String>>,
     pub(crate) otel: Arc<Mutex<OtelStatus>>,
     pub(crate) alerts: Arc<AlertRuntime>,
     pub(crate) latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
@@ -701,14 +702,12 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
 
     // Without a listener nobody can send a settings request.
     let settings_token = if effective_headless {
-        SettingsToken::in_memory()
+        Err("TinyTop runs without a listener".to_string())
     } else {
-        SettingsToken::load_or_create(&options.sqlite_url).unwrap_or_else(|error| {
-            eprintln!(
-                "tinytop: settings cannot be changed over HTTP because the settings token is unavailable: {error}"
-            );
-            SettingsToken::in_memory()
-        })
+        let sqlite_url = options.sqlite_url.clone();
+        tokio::task::spawn_blocking(move || SettingsToken::load_or_create(&sqlite_url))
+            .await
+            .unwrap_or_else(|error| Err(format!("reading the settings token failed: {error}")))
     };
     let settings_token = Arc::new(settings_token);
 
@@ -804,13 +803,14 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             println!("External JSON API: disabled (dashboard-only mode)");
         }
         println!("History database: {}", options.sqlite_url);
-        if is_memory_url(&options.sqlite_url) {
-            println!("Settings token for this run: {}", settings_token.value());
-        } else if let Some(path) = &settings_token.path {
-            println!(
+        match settings_token.as_ref() {
+            Ok(token) => println!(
                 "Settings token: {} (print it with `tinytop token`)",
-                path.display()
-            );
+                token.path.display()
+            ),
+            Err(reason) => {
+                eprintln!("tinytop: settings cannot be changed over HTTP: {reason}");
+            }
         }
 
         axum::serve(listener, app)
@@ -923,18 +923,15 @@ async fn enforce_host_guard(
     request: Request,
     next: Next,
 ) -> Response {
-    if state
-        .host_guard
-        .permits(request.method(), request.headers())
-    {
-        return next.run(request).await;
+    match state.host_guard.check(request.method(), request.headers()) {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => no_store((
+            StatusCode::FORBIDDEN,
+            Json(ErrorResponse {
+                error: refusal.to_string(),
+            }),
+        )),
     }
-    no_store((
-        StatusCode::FORBIDDEN,
-        Json(ErrorResponse {
-            error: "This host name is not allowed. Open TinyTop on localhost or 127.0.0.1, or list the name with --allowed-host or TINYTOP_ALLOWED_HOSTS.".to_string(),
-        }),
-    ))
 }
 
 /// Guards the routes that change settings or make the daemon send data to a
@@ -945,7 +942,20 @@ async fn require_settings_token(
     request: Request,
     next: Next,
 ) -> Response {
-    if state.settings_token.permits(request.headers()) {
+    let token = match state.settings_token.as_ref() {
+        Ok(token) => token,
+        // Asking for a token would be useless: there is none that works.
+        Err(reason) => {
+            return no_store((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": format!("Settings cannot be changed over HTTP: {reason}. Restart TinyTop after fixing this."),
+                    "code": "settings_token_unavailable",
+                })),
+            ));
+        }
+    };
+    if token.permits(request.headers()) {
         return next.run(request).await;
     }
     no_store((
@@ -1199,6 +1209,19 @@ async fn history(
 async fn history_coverage(State(state): State<AppState>) -> Result<Response, ServeError> {
     let settings = state.store.get_settings().await?;
     let mut coverage = state.store.history_coverage(&settings).await?;
+    add_delivery_coverage(&state, &settings, &mut coverage).await?;
+    Ok(no_store(Json(coverage)).into_response())
+}
+
+/// What the daemon knows about its own deliveries, which the store does not.
+pub(crate) async fn add_delivery_coverage(
+    state: &AppState,
+    settings: &DashboardSettings,
+    coverage: &mut HistoryCoverage,
+) -> Result<(), tinytop_store::StoreError> {
+    let replaced = state.store.replaced_env_var_names().await?;
+    let headers_note =
+        |field| replaced_headers_note(&replaced, field, |name| std::env::var_os(name).is_some());
     let status = state.otel.lock().await.clone();
     coverage.otel = Some(HistoryOtelCoverage {
         enabled: status.enabled,
@@ -1208,9 +1231,30 @@ async fn history_coverage(State(state): State<AppState>) -> Result<Response, Ser
         last_failure_ms: status.last_failure_ms,
         failures: status.failures,
         last_error: status.last_error,
+        headers_note: headers_note("otel.headersEnvVar"),
     });
-    coverage.alerts = Some(state.alerts.coverage(&settings.alerts));
-    Ok(no_store(Json(coverage)).into_response())
+    coverage.alerts = Some(HistoryAlertCoverage {
+        headers_note: headers_note("alerts.headersEnvVar"),
+        ..state.alerts.coverage(&settings.alerts)
+    });
+    Ok(())
+}
+
+/// Alerts and metrics are sent without headers when their variable is not set.
+/// That is normal for a receiver that needs none, but not when an upgrade
+/// replaced the variable's name (ADR 0044).
+fn replaced_headers_note(
+    replaced: &[ReplacedEnvVarName],
+    field: &str,
+    is_set: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let entry = replaced.iter().find(|entry| entry.field == field)?;
+    (!is_set(&entry.used)).then(|| {
+        format!(
+            "sent without headers: the variable {} is no longer accepted and {} is not set",
+            entry.stored, entry.used
+        )
+    })
 }
 
 /// Sends one test alert to the SAVED webhook configuration, even while alerts
@@ -3061,7 +3105,7 @@ pub(crate) mod tests {
             embed_frame_ancestors: "'self'".to_string(),
             allow_remote: false,
             host_guard: Arc::new(HostGuard::default()),
-            settings_token: Arc::new(SettingsToken::from_value(TEST_SETTINGS_TOKEN)),
+            settings_token: Arc::new(Ok(SettingsToken::from_value(TEST_SETTINGS_TOKEN))),
             interfaces: Arc::new(InterfaceRuntime::new(&settings, false, false)),
             otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
             alerts: Arc::new(AlertRuntime::new()),
@@ -3905,6 +3949,47 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn a_proxy_that_rewrites_host_still_needs_its_public_name_listed_to_save() {
+        // Break caught: behind nginx's default configuration `Host` is loopback
+        // and `Origin` is the public name, and the refusal blamed the host name.
+        let (_fixture, mut state) = test_state("proxy-origin").await;
+        let settings = serde_json::to_string(&state.store.get_settings().await.expect("settings"))
+            .expect("settings JSON");
+        let save = |state: &AppState, origin: &str| {
+            let request = Request::builder()
+                .method("PUT")
+                .uri("/api/settings")
+                .header(header::HOST, "127.0.0.1:4274")
+                .header(header::ORIGIN, origin)
+                .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(settings.clone()))
+                .expect("request should build");
+            let app = router(state.clone());
+            async move {
+                let response = app.oneshot(request).await.expect("response");
+                let status = response.status();
+                let bytes = response.into_body().collect().await.expect("body");
+                let body: JsonValue = serde_json::from_slice(&bytes.to_bytes()).expect("JSON");
+                (status, body)
+            }
+        };
+
+        let (status, body) = save(&state, "https://mon.example").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let error = body["error"].as_str().expect("message");
+        assert!(error.contains("https://mon.example"), "{error}");
+        assert!(error.contains("--allowed-host"), "{error}");
+        assert!(!error.contains("This host name"), "{error}");
+
+        state.host_guard = Arc::new(HostGuard::new(false, vec!["mon.example".to_string()]));
+        let (status, body) = save(&state, "https://mon.example").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _) = save(&state, "https://other.example").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
     async fn put_settings_refuses_a_credential_variable_of_another_program() {
         // Break caught: a settings write picks which daemon variable is sent out.
         let (_fixture, state) = test_state("put-foreign-env-name").await;
@@ -3918,6 +4003,94 @@ pub(crate) mod tests {
             body["error"],
             "export.azureSasEnv must match ^TINYTOP_[A-Z0-9_]+$"
         );
+    }
+
+    #[tokio::test]
+    async fn alert_switches_are_saved_and_must_be_booleans() {
+        let (_fixture, state) = test_state("alert-switches").await;
+        let mut payload = serde_json::to_value(state.store.get_settings().await.expect("settings"))
+            .expect("settings should serialize");
+        assert_eq!(payload["alerts"]["disks"], true);
+        assert_eq!(payload["alerts"]["temperature"], false);
+        payload["alerts"]["disks"] = json!(false);
+        payload["alerts"]["temperature"] = json!(true);
+        let (status, body) =
+            put_json(router(state.clone()), "/api/settings", payload.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["alerts"]["disks"], false);
+        assert_eq!(body["alerts"]["temperature"], true);
+
+        payload["alerts"]["temperature"] = json!("yes");
+        let (status, body) = put_json(router(state), "/api/settings", payload).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[tokio::test]
+    async fn import_refuses_a_credential_variable_of_another_program() {
+        // ADR 0044, decision 5: a stored name is replaced, an imported one is refused.
+        let (_fixture, state) = test_state("import-foreign-env-name").await;
+        let previous = state.store.get_settings().await.expect("settings");
+        for uri in ["/api/settings/import?dryRun=true", "/api/settings/import"] {
+            let mut candidate = serde_json::to_value(&previous).expect("settings JSON");
+            candidate["alerts"]["headersEnvVar"] = json!("OTHER_APP_TOKEN");
+            let document = json!({ "tinytopConfigVersion": 1, "settings": candidate });
+            let (status, body) = post_json(router(state.clone()), uri, document).await;
+            assert!(
+                body.to_string()
+                    .contains("alerts.headersEnvVar must match ^TINYTOP_[A-Z0-9_]+$"),
+                "{uri}: {status} {body}"
+            );
+            if !uri.contains("dryRun") {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            }
+        }
+        assert_eq!(
+            state.store.get_settings().await.expect("settings"),
+            previous
+        );
+    }
+
+    #[tokio::test]
+    async fn coverage_says_when_a_replaced_headers_variable_is_not_set() {
+        // Break caught: after an upgrade, alerts and metrics go out without
+        // their headers and nothing but the startup log says so.
+        let (fixture, state) = test_state("replaced-headers").await;
+        save_alert_settings(&state, "http://127.0.0.1:1/hook", true).await;
+        let (_, body) = request_json(router(state.clone()), "/api/history/coverage").await;
+        assert!(body["alerts"].get("headersNote").is_none(), "{body}");
+        assert!(body["otel"].get("headersNote").is_none(), "{body}");
+
+        let pool = sqlx::SqlitePool::connect(&fixture.url).await.expect("pool");
+        sqlx::query(
+            "UPDATE app_settings SET value_json = json_set(value_json, '$.alerts.headersEnvVar', 'MY_HOOK_HEADERS', '$.otel.headersEnvVar', 'MY_OTEL_HEADERS') WHERE setting_key = 'dashboard'",
+        )
+        .execute(&pool)
+        .await
+        .expect("older document should be written");
+        pool.close().await;
+
+        let (status, body) = request_json(router(state.clone()), "/api/history/coverage").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for (block, stored, used) in [
+            ("alerts", "MY_HOOK_HEADERS", "TINYTOP_ALERT_WEBHOOK_HEADERS"),
+            ("otel", "MY_OTEL_HEADERS", "TINYTOP_OTEL_HEADERS"),
+        ] {
+            let note = body[block]["headersNote"].as_str().expect("a note");
+            assert!(note.contains(stored) && note.contains(used), "{note}");
+        }
+    }
+
+    #[test]
+    fn a_replaced_variable_that_is_set_needs_no_note() {
+        let replaced = [ReplacedEnvVarName {
+            field: "alerts.headersEnvVar",
+            stored: "MY_HOOK_HEADERS".to_string(),
+            used: "TINYTOP_ALERT_WEBHOOK_HEADERS".to_string(),
+        }];
+        let note = |field, set| replaced_headers_note(&replaced, field, |_| set);
+        assert!(note("alerts.headersEnvVar", false).is_some());
+        assert_eq!(note("alerts.headersEnvVar", true), None);
+        assert_eq!(note("otel.headersEnvVar", false), None);
     }
 
     #[tokio::test]
@@ -5116,6 +5289,102 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn the_scheduled_export_is_redacted() {
+        const SECRET: &str = "hunter2";
+        let (fixture, state) = test_state("scheduled-redaction").await;
+        let now = now_ms().expect("test time");
+        let mut sample = insert_fixture_snapshot(&state.store, now - 60_000).await;
+        sample.snapshot.processes[0].command = format!("worker --password {SECRET} --port 80");
+        state
+            .store
+            .insert_snapshot(now - 30_000, &sample.snapshot)
+            .await
+            .expect("snapshot should insert");
+        let exports = fixture.directory.join("exports");
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.redaction_default = true;
+        settings.export.enabled = true;
+        settings.export.destination = "local".to_string();
+        settings.export.local_dir = exports.display().to_string();
+        settings.export.format = "json".to_string();
+        settings.export.compression = "none".to_string();
+        state.store.put_settings(&settings).await.expect("save");
+
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let export_loop = spawn_auto_export_loop_with_shutdown(state, shutdown_rx);
+        let exported = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                // The file sits in folders named after the host and the date.
+                let mut path = exports.clone();
+                while let Some(entry) = std::fs::read_dir(&path)
+                    .ok()
+                    .and_then(|mut entries| entries.next()?.ok())
+                {
+                    path = entry.path();
+                }
+                let written = std::fs::read_to_string(&path).ok();
+                // The file is complete once it parses.
+                if let Some(text) = written
+                    && serde_json::from_str::<JsonValue>(&text).is_ok()
+                {
+                    return text;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the scheduled export should write a file");
+        shutdown.send(true).expect("shutdown");
+        export_loop.await.expect("export loop");
+
+        assert!(!exported.contains(SECRET));
+        assert!(exported.contains("worker --password [redacted] --port 80"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_requested_collection_is_redacted() {
+        struct Busy(std::process::Child);
+        impl Drop for Busy {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let secret = format!("hunter2-{}", std::process::id());
+        let flag = format!("--probe-{}-password", std::process::id());
+        // It has to use the processor to be among the listed processes.
+        let _busy = Busy(
+            std::process::Command::new("sh")
+                .args(["-c", "while :; do :; done", "probe", &flag, &secret])
+                .spawn()
+                .expect("probe process"),
+        );
+        let (_fixture, state) = test_state("collect-redaction").await;
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.top_process_count = tinytop_store::MAX_TOP_PROCESS_COUNT;
+        let mut collect_until = async |redact: bool, wanted: String| {
+            settings.redaction_default = redact;
+            let document = serde_json::to_value(&settings).expect("settings JSON");
+            let (status, body) = put_json(router(state.clone()), "/api/settings", document).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            for _ in 0..60 {
+                let (status, body) = request_json(router(state.clone()), "/snapshot/collect").await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let body = body.to_string();
+                assert!(!redact || !body.contains(&secret), "the secret got out");
+                if body.contains(&wanted) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            panic!("the probe process was never listed as {wanted:?}");
+        };
+        collect_until(false, format!("{flag} {secret}")).await;
+        collect_until(true, format!("{flag} [redacted]")).await;
+    }
+
+    #[tokio::test]
     async fn settings_change_only_with_the_token() {
         let (_fixture, state) = test_state("settings-token").await;
         let before = state.store.get_settings().await.expect("settings");
@@ -5186,6 +5455,31 @@ pub(crate) mod tests {
             let (status, body) = send(method, uri, None).await;
             assert_eq!(status, expected, "{method} {uri}: {body}");
         }
+    }
+
+    #[tokio::test]
+    async fn without_a_usable_token_every_settings_route_says_why() {
+        let (_fixture, mut state) = test_state("no-settings-token").await;
+        state.settings_token = Arc::new(Err("cannot create /data/x.token: denied".to_string()));
+        for uri in [
+            "/api/settings/import",
+            "/api/settings/import?dryRun=true",
+            "/api/alerts/test",
+            "/api/export/test",
+        ] {
+            let (status, body) = post_json(router(state.clone()), uri, json!({})).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+            assert_eq!(body["code"], "settings_token_unavailable");
+            let error = body["error"].as_str().expect("message");
+            assert!(
+                error.contains("cannot create /data/x.token: denied"),
+                "{error}"
+            );
+        }
+        let (status, _) = put_json(router(state.clone()), "/api/settings", json!({})).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let (status, _) = request_json(router(state), "/api/settings").await;
+        assert_eq!(status, StatusCode::OK, "reading stays open");
     }
 
     #[tokio::test]

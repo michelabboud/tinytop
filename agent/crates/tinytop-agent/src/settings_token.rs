@@ -9,37 +9,37 @@ use std::{
     hash::{BuildHasher, Hasher, RandomState},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use axum::http::HeaderMap;
 use tinytop_store::{database_path_from_url, inspect_database_path};
 
-pub(crate) const SETTINGS_TOKEN_HEADER: &str = "x-tinytop-token";
+pub(crate) const SETTINGS_TOKEN_HEADER: &str = "X-TinyTop-Token";
 const FILE_SUFFIX: &str = ".token";
 const TOKEN_BYTES: usize = 32;
 const MIN_TOKEN_CHARS: usize = 32;
 const MAX_FILE_BYTES: u64 = 4 * 1024;
 
+const NO_FILE_IN_MEMORY: &str = "a database in memory has no file to keep a settings token beside; start TinyTop with a database file (--sqlite PATH), then run `tinytop token`";
+
 pub(crate) struct SettingsToken {
     value: String,
-    /// Where the token is stored, or `None` when it lives only in this process.
-    pub(crate) path: Option<PathBuf>,
+    pub(crate) path: PathBuf,
 }
 
 impl SettingsToken {
-    /// The token stored for a database, created on first use. A database in
-    /// memory has no file to sit beside, so its token lasts as long as the
-    /// process.
+    /// The token stored for a database, created on first use. The error says
+    /// why there is none, for whoever tries to change a setting.
     pub(crate) fn load_or_create(sqlite_url: &str) -> Result<Self, String> {
-        let Some(path) = token_path(sqlite_url)? else {
-            return Ok(Self::in_memory());
-        };
-        match create_token_file(&path) {
-            Ok(value) => Ok(Self {
-                value,
-                path: Some(path),
-            }),
+        let path = token_path(sqlite_url)?;
+        if fs::symlink_metadata(&path).is_ok() {
+            return Self::read(path);
+        }
+        let value = random_token();
+        match create_token_file(&path, &value) {
+            Ok(()) => Ok(Self { value, path }),
+            // Another daemon that started at the same moment was first.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Self::read(path),
             Err(error) => Err(format!("cannot create {}: {error}", path.display())),
         }
@@ -47,9 +47,7 @@ impl SettingsToken {
 
     /// The token stored for a database, without creating one.
     pub(crate) fn load(sqlite_url: &str) -> Result<Self, String> {
-        let path = token_path(sqlite_url)?.ok_or(
-            "a database in memory has no token file; the daemon prints its token when it starts",
-        )?;
+        let path = token_path(sqlite_url)?;
         if !path.exists() {
             return Err(format!(
                 "{} does not exist; start the daemon once to create it",
@@ -59,39 +57,23 @@ impl SettingsToken {
         Self::read(path)
     }
 
-    pub(crate) fn in_memory() -> Self {
-        Self {
-            value: random_token(),
-            path: None,
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn from_value(value: &str) -> Self {
         Self {
             value: value.to_string(),
-            path: None,
+            path: PathBuf::new(),
         }
     }
 
     fn read(path: PathBuf) -> Result<Self, String> {
         let describe = |error: io::Error| format!("cannot read {}: {error}", path.display());
+        check_and_tighten(&path)?;
         let mut value = String::new();
-        // A daemon that starts at the same moment may have created the file and
-        // not have written it yet.
-        for _ in 0..20 {
-            check_and_tighten(&path)?;
-            value.clear();
-            File::open(&path)
-                .map_err(describe)?
-                .take(MAX_FILE_BYTES)
-                .read_to_string(&mut value)
-                .map_err(describe)?;
-            if !value.is_empty() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        File::open(&path)
+            .map_err(describe)?
+            .take(MAX_FILE_BYTES)
+            .read_to_string(&mut value)
+            .map_err(describe)?;
         let value = value.trim();
         if value.len() < MIN_TOKEN_CHARS || !value.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(format!(
@@ -101,7 +83,7 @@ impl SettingsToken {
         }
         Ok(Self {
             value: value.to_string(),
-            path: Some(path),
+            path,
         })
     }
 
@@ -127,11 +109,11 @@ pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// `history.sqlite.token` for `history.sqlite`, or `None` for a database in
-/// memory. The path is resolved, so a link to the database finds the same file.
-fn token_path(sqlite_url: &str) -> Result<Option<PathBuf>, String> {
+/// `history.sqlite.token` for `history.sqlite`. The path is resolved, so a link
+/// to the database finds the same file.
+fn token_path(sqlite_url: &str) -> Result<PathBuf, String> {
     if is_memory_url(sqlite_url) {
-        return Ok(None);
+        return Err(NO_FILE_IN_MEMORY.to_string());
     }
     let database = match inspect_database_path(sqlite_url).map_err(|error| error.to_string())? {
         Some(path) => path,
@@ -139,14 +121,43 @@ fn token_path(sqlite_url: &str) -> Result<Option<PathBuf>, String> {
     };
     let mut path = database.into_os_string();
     path.push(FILE_SUFFIX);
-    Ok(Some(PathBuf::from(path)))
+    Ok(PathBuf::from(path))
 }
 
 pub(crate) fn is_memory_url(sqlite_url: &str) -> bool {
     sqlite_url.contains(":memory:") || sqlite_url.contains("mode=memory")
 }
 
-fn create_token_file(path: &Path) -> io::Result<String> {
+/// Puts a complete token file at `path`, or fails with `AlreadyExists` and
+/// leaves the one that is there alone. The token is written to a file of its own
+/// first, so a crash at any point never leaves an empty or partial token.
+fn create_token_file(path: &Path, value: &str) -> io::Result<()> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        next_file_number()
+    ));
+    let temporary = PathBuf::from(temporary);
+    let result = write_private_file(&temporary, value).and_then(|()| publish(&temporary, path));
+    // After a rename the temporary file is already gone.
+    if let Err(error) = fs::remove_file(&temporary)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!(
+            "tinytop: cannot remove {}: {error}; it can be deleted",
+            temporary.display()
+        );
+    }
+    result
+}
+
+fn next_file_number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn write_private_file(path: &Path, value: &str) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -155,15 +166,24 @@ fn create_token_file(path: &Path) -> io::Result<String> {
         options.mode(0o600);
     }
     let mut file = options.open(path)?;
-    let value = random_token();
-    let written = file
-        .write_all(format!("{value}\n").as_bytes())
-        .and_then(|()| file.sync_all());
-    if let Err(error) = written {
-        let _ = fs::remove_file(path);
-        return Err(error);
+    file.write_all(format!("{value}\n").as_bytes())?;
+    file.sync_all()
+}
+
+/// A hard link fails when the name is taken, which decides between two daemons
+/// that start together.
+fn publish(temporary: &Path, path: &Path) -> io::Result<()> {
+    match fs::hard_link(temporary, path) {
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
+            // Some filesystems, such as exFAT, have no hard links. A rename is
+            // as complete, but would replace a file created in between.
+            if fs::symlink_metadata(path).is_ok() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            fs::rename(temporary, path)
+        }
+        result => result,
     }
-    Ok(value)
 }
 
 /// Refuses a token that somebody else could have put there, and closes one that
@@ -200,22 +220,28 @@ fn check_and_tighten(path: &Path) -> Result<(), String> {
 }
 
 fn random_token() -> String {
+    random_token_from(getrandom::fill)
+}
+
+/// `fill` is the operating system's random source. If it fails, the token comes
+/// from thread seeds instead, and the daemon says so.
+fn random_token_from<E: std::fmt::Display>(
+    fill: impl FnOnce(&mut [u8]) -> Result<(), E>,
+) -> String {
     let mut bytes = [0_u8; TOKEN_BYTES];
-    #[cfg(unix)]
-    let filled = File::open("/dev/urandom")
-        .and_then(|mut source| source.read_exact(&mut bytes))
-        .is_ok();
-    #[cfg(not(unix))]
-    let filled = false;
-    if !filled {
+    if let Err(error) = fill(&mut bytes) {
+        eprintln!(
+            "tinytop: the operating system's random source failed ({error}); the settings token comes from the standard library's hash seeds, which are not made for secrets. Delete the token file and restart TinyTop once the random source works."
+        );
         fill_from_thread_seeds(&mut bytes);
     }
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The standard library seeds each thread's first `RandomState` from the
-/// operating system's random source. One new thread per eight bytes gives every
-/// part of the token a seed of its own, without another dependency.
+/// Last resort. Today the standard library seeds each thread's first
+/// `RandomState` from the operating system, so one new thread per eight bytes
+/// gives every part of the token a seed of its own. That is not a documented
+/// promise, which is why nothing relies on it while the real source works.
 fn fill_from_thread_seeds(bytes: &mut [u8]) {
     for chunk in bytes.chunks_mut(8) {
         let word = std::thread::spawn(|| RandomState::new().build_hasher().finish())
@@ -268,7 +294,7 @@ mod tests {
         let created = SettingsToken::load_or_create(&url).expect("create");
         assert_eq!(created.value().len(), TOKEN_BYTES * 2);
         assert_eq!(
-            created.path.as_deref().and_then(Path::file_name),
+            created.path.file_name(),
             Some("history.sqlite.token".as_ref())
         );
         for again in [
@@ -279,6 +305,61 @@ mod tests {
         }
     }
 
+    fn file_names(dir: &TempDir) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(&dir.0)
+            .expect("directory")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_token_file_that_was_first_is_kept_whole() {
+        let dir = TempDir::new("first");
+        let path = dir.0.join("history.sqlite.token");
+        create_token_file(&path, "winner").expect("create");
+        let error = create_token_file(&path, "late").expect_err("the name is taken");
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&path).expect("read"), "winner\n");
+        assert_eq!(file_names(&dir), ["history.sqlite.token"]);
+    }
+
+    #[test]
+    fn a_crash_before_the_token_is_in_place_does_not_block_the_next_start() {
+        // Break caught: the token was written in place, so a crash left an
+        // empty or partial file that every later start refused.
+        let dir = TempDir::new("crash");
+        let url = dir.url();
+        write_private_file(&dir.0.join("history.sqlite.token.1-0.tmp"), "par").expect("write");
+        let token = SettingsToken::load_or_create(&url).expect("a new token");
+        assert_eq!(token.value().len(), TOKEN_BYTES * 2);
+    }
+
+    #[test]
+    fn daemons_that_start_together_agree_on_one_token() {
+        let dir = TempDir::new("race");
+        let url = dir.url();
+        let start = std::sync::Barrier::new(8);
+        let tokens: Vec<String> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        start.wait();
+                        let token = SettingsToken::load_or_create(&url).expect("token");
+                        token.value().to_string()
+                    })
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("thread"))
+                .collect()
+        });
+        assert!(tokens.iter().all(|token| *token == tokens[0]));
+        assert_eq!(file_names(&dir), ["history.sqlite", "history.sqlite.token"]);
+    }
+
     #[test]
     fn a_damaged_token_file_is_refused() {
         let dir = TempDir::new("damaged");
@@ -286,6 +367,16 @@ mod tests {
         fs::write(dir.0.join("history.sqlite.token"), "short\n").expect("write");
         let error = SettingsToken::load_or_create(&url).err().expect("refusal");
         assert!(error.contains("delete it"), "{error}");
+    }
+
+    #[test]
+    fn a_database_in_memory_has_no_token_and_says_how_to_get_one() {
+        for url in ["sqlite::memory:", "sqlite://x?mode=memory"] {
+            for result in [SettingsToken::load_or_create(url), SettingsToken::load(url)] {
+                let error = result.err().expect("no token");
+                assert!(error.contains("tinytop token"), "{error}");
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -311,7 +402,7 @@ mod tests {
 
     #[test]
     fn only_the_exact_token_is_permitted() {
-        let token = SettingsToken::in_memory();
+        let token = SettingsToken::from_value(&random_token());
         let headers = |value: &str| {
             let mut headers = HeaderMap::new();
             headers.insert(
@@ -324,8 +415,33 @@ mod tests {
         assert!(!token.permits(&HeaderMap::new()));
         assert!(!token.permits(&headers("")));
         assert!(!token.permits(&headers(&token.value()[1..])));
-        assert!(!token.permits(&headers(SettingsToken::in_memory().value())));
-        assert!(token.path.is_none());
+        assert!(!token.permits(&headers(&random_token())));
+    }
+
+    #[test]
+    fn the_token_is_what_the_operating_system_returned() {
+        let mut next = 0_u8;
+        let token = random_token_from(|bytes| {
+            for byte in bytes.iter_mut() {
+                *byte = next;
+                next += 1;
+            }
+            Ok::<(), io::Error>(())
+        });
+        let expected: String = (0..TOKEN_BYTES).map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(token, expected);
+        // On this platform the source works, so the last resort is not used.
+        getrandom::fill(&mut [0_u8; TOKEN_BYTES]).expect("system random source");
+        assert_ne!(random_token(), random_token());
+    }
+
+    #[test]
+    fn a_failing_random_source_still_gives_a_full_token() {
+        let failing = || random_token_from(|_| Err(io::Error::other("no random source")));
+        let token = failing();
+        assert_eq!(token.len(), TOKEN_BYTES * 2);
+        assert_ne!(token, "00".repeat(TOKEN_BYTES));
+        assert_ne!(token, failing());
     }
 
     #[test]

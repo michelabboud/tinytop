@@ -1189,9 +1189,12 @@ fn parse_window_seconds(raw: &str) -> Result<i64, Box<dyn std::error::Error>> {
 }
 
 /// Prints the token that a request needs to change settings (ADR 0046).
+/// `--header` prints the whole header line for `curl -H @-`, because a token in
+/// an argument can be read by every account on the machine.
 fn run_token_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let mut sqlite_url = None;
     let mut json_output = false;
+    let mut header_output = false;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
@@ -1205,8 +1208,15 @@ fn run_token_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 json_output = true;
                 index += 1;
             }
+            "--header" => {
+                header_output = true;
+                index += 1;
+            }
             other => return Err(format!("unknown token option: {other}").into()),
         }
+    }
+    if json_output && header_output {
+        return Err("use either --header or --json, not both".into());
     }
     let sqlite_url = match sqlite_url {
         Some(url) => url,
@@ -1222,8 +1232,14 @@ fn run_token_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             serde_json::to_string_pretty(&serde_json::json!({
                 "status": "ok",
                 "token": token.value(),
-                "path": token.path.as_deref().map(|path| path.display().to_string()),
+                "path": token.path.display().to_string(),
             }))?
+        );
+    } else if header_output {
+        println!(
+            "{}: {}",
+            settings_token::SETTINGS_TOKEN_HEADER,
+            token.value()
         );
     } else {
         println!("{}", token.value());

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   alertsCapabilityFrom,
   describeAlertStatus,
+  describeOtelCoverage,
   settingsPutPayload,
   validateAlertSettings,
 } from "../agent/assets/dashboard/ladder-rules.js";
@@ -49,6 +50,20 @@ describe("webhook alert settings (Track 3C, ADR 0041)", () => {
     expect(validateAlertSettings({ ...valid, cooldownSec: 86_401 })[0]).toContain("between 30 and 86400");
   });
 
+  test("the disk and temperature switches must be on or off", () => {
+    expect(validateAlertSettings({ ...valid, disks: false, temperature: true })).toEqual([]);
+    // A document saved by an earlier version has neither; the daemon fills them in.
+    expect(validateAlertSettings(valid)).toEqual([]);
+    expect(validateAlertSettings({ ...valid, disks: "yes" })).toEqual(["alerts.disks must be true or false"]);
+    expect(validateAlertSettings({ ...valid, temperature: 1 })).toEqual(["alerts.temperature must be true or false"]);
+  });
+
+  test("the dialog starts from the daemon's defaults for both switches", () => {
+    const defaults = /\n  alerts: \{([^}]*)\}/u.exec(app)?.[1] ?? "";
+    expect(defaults).toContain("disks: true");
+    expect(defaults).toContain("temperature: false");
+  });
+
   test("capability follows the presence of an alerts object", () => {
     expect(alertsCapabilityFrom({ alerts: valid })).toBe(true);
     expect(alertsCapabilityFrom({})).toBe(false);
@@ -81,6 +96,12 @@ describe("webhook alert settings (Track 3C, ADR 0041)", () => {
     expect(text).toContain("failures 1");
     expect(text).toContain("last error: webhook returned HTTP 500");
     expect(text).not.toContain("/tinytop");
+    expect(
+      describeAlertStatus({ enabled: true, headersNote: "TINYTOP_ALERT_WEBHOOK_HEADERS is not set" }),
+    ).toContain("TINYTOP_ALERT_WEBHOOK_HEADERS is not set");
+    expect(
+      describeOtelCoverage({ enabled: true, headersNote: "TINYTOP_OTEL_HEADERS is not set" }),
+    ).toContain("TINYTOP_OTEL_HEADERS is not set");
   });
 
   test("the Thresholds panel carries every alert control, help text and a test button", () => {
@@ -92,6 +113,8 @@ describe("webhook alert settings (Track 3C, ADR 0041)", () => {
       "daemon-alerts-consecutive-ticks",
       "daemon-alerts-cooldown-sec",
       "daemon-alerts-notify-recovery",
+      "daemon-alerts-disks",
+      "daemon-alerts-temperature",
       "alerts-test-button",
       "alerts-test-status",
       "help-general-alerts",

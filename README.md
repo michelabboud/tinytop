@@ -262,7 +262,7 @@ Most settings can be changed live in the dashboard under **Settings** (*General 
 | `HOST` | `127.0.0.1` | Bind address (`localhost`, IPv4, `::1`, or `[::1]`) |
 | `PORT` | `4274` (Linux/WSL/macOS), `4275` (Windows) | Dashboard HTTP port |
 | `TINYTOP_ALLOW_REMOTE` | unset | Set to `1` (or pass `--allow-remote`) to allow non-loopback binds |
-| `TINYTOP_ALLOWED_HOSTS` | unset | Extra host names the loopback listener answers to, comma-separated (or repeat `--allowed-host NAME`); needed behind a reverse proxy that forwards its own `Host` |
+| `TINYTOP_ALLOWED_HOSTS` | unset | Extra host names the loopback listener answers to, comma-separated (or repeat `--allowed-host NAME`); needed behind a reverse proxy to change settings, and for everything if it forwards its own `Host` |
 | `TINYTOP_AUTO_PORT` | unset | Set to `1` (or pass `--auto-port`) to automatically pick a free port if `PORT` is in use |
 | `TINYTOP_DISABLE_MCP` | unset | Set to `1` (or pass `--no-mcp`) to hard-disable `/mcp` for the current run |
 | `TINYTOP_DISABLE_API` | unset | Set to `1` (or pass `--no-api`) to hard-disable External JSON API (dashboard-only mode) |
@@ -291,7 +291,7 @@ Configured in **Settings → History** (or `retentionLadder` in `/api/settings`)
 Disabled by default (`thermal.enabled = false`). Enable under **Settings → Thermals** to collect CPU/hardware temperatures (Linux `coretemp`/`k10temp` + `extraChips` via `/sys/class/hwmon`, Windows WMI, macOS SMC/HID) without root or external `sensors` tools.
 
 ### Optional Local Threshold Webhook Alerts
-Disabled by default (`alerts.enabled = false`). Configure under **Settings → General → Alerts** with consecutive-tick gating, cooldown, recovery notifications, an environment-variable-only secret header (`headersEnvVar`), and a live **Send test alert** button (`POST /api/alerts/test`). Alerts watch CPU, RAM, load and pressure, every disk, GPU temperature, and with thermals on the hottest sensor of each chip.
+Disabled by default (`alerts.enabled = false`). Configure under **Settings → General → Alerts** with consecutive-tick gating, cooldown, recovery notifications, an environment-variable-only secret header (`headersEnvVar`), and a live **Send test alert** button (`POST /api/alerts/test`). Alerts watch CPU, RAM, load and pressure, every disk (`alerts.disks`, on by default), and if you turn on `alerts.temperature`, GPU temperature and with thermals on the hottest sensor of each chip.
 
 ### Optional OpenTelemetry (OTLP/HTTP) Export
 Disabled by default (`otel.enabled = false`). Pushes `METRIC_REGISTRY` gauges (including CPU, memory, swap, load, filesystems, pressure, Disk I/O, and Network I/O) over OTLP HTTP/protobuf. Supply auth headers via a service environment variable such as `TINYTOP_OTEL_HEADERS="authorization=Bearer <token>"` (never stored in SQLite or config exports).

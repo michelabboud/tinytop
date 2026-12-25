@@ -1052,6 +1052,12 @@ export function validateAlertSettings(alerts) {
     ALERT_COOLDOWN_RANGE[1],
   );
   if (cooldownError) return [cooldownError];
+  // Absent in documents saved by 0.32.2 and earlier; the daemon fills them in.
+  for (const key of ["disks", "temperature"]) {
+    if (settings[key] !== undefined && typeof settings[key] !== "boolean") {
+      return [`alerts.${key} must be true or false`];
+    }
+  }
   return [];
 }
 
@@ -1066,6 +1072,7 @@ export function describeAlertStatus(alerts) {
   if (Number.isFinite(lastFailure) && (!Number.isFinite(lastSent) || lastFailure > lastSent) && alerts.lastError) {
     text += ` · last error: ${alerts.lastError}`;
   }
+  if (typeof alerts.headersNote === "string") text += ` · ${alerts.headersNote}`;
   return text;
 }
 
@@ -1316,6 +1323,7 @@ export function describeOtelCoverage(otel) {
   if (Number.isFinite(lastFailure) && (!Number.isFinite(lastSuccess) || lastFailure > lastSuccess) && otel.lastError) {
     description += ` · last error: ${otel.lastError}`;
   }
+  if (typeof otel.headersNote === "string") description += ` · ${otel.headersNote}`;
   return description;
 }
 
@@ -2097,14 +2105,15 @@ async function isSettingsTokenRefusal(response) {
 // Sends a settings request with the saved token (ADR 0046). When the daemon
 // refuses it, asks for a token and sends the request again until one is
 // accepted, and saves that one. Cancelling returns the refusal, so the caller
-// shows the daemon's own message.
+// shows the daemon's own message. A 503 (no usable token on the daemon's side)
+// is returned as it is, because no answer to the question could help.
 export function createSettingsFetch({ send, readToken, saveToken, askToken }) {
   return async (url, init = {}) => {
     let token = readToken();
     let entered = false;
     for (;;) {
-      const headers = { ...(init.headers ?? {}) };
-      if (token) headers[SETTINGS_TOKEN_HEADER] = token;
+      const headers = new Headers(init.headers);
+      if (token) headers.set(SETTINGS_TOKEN_HEADER, token);
       const response = await send(url, { ...init, headers });
       if (!(await isSettingsTokenRefusal(response))) {
         if (entered) saveToken(token);

@@ -8,10 +8,12 @@
 use std::collections::BTreeMap;
 
 use tinytop_store::{
-    DashboardThresholds, FilesystemSnapshot, SensorKind, SensorReading, SystemSnapshot,
-    load_percent,
+    AlertSettings, DashboardThresholds, FilesystemSnapshot, SensorKind, SensorReading,
+    SystemSnapshot, load_percent,
 };
 
+const DISK: &str = "disk";
+const TEMPERATURE: &str = "temperature";
 const PERCENT: &str = "%";
 const CELSIUS: &str = "°C";
 
@@ -99,10 +101,20 @@ impl Reading {
     }
 }
 
+/// Whether the settings ask for alerts about this metric.
+pub(crate) fn is_watched(settings: &AlertSettings, metric: &str) -> bool {
+    match metric {
+        DISK => settings.disks,
+        TEMPERATURE => settings.temperature,
+        _ => true,
+    }
+}
+
 /// Critical-level readings for everything the alert evaluator watches.
 pub(crate) fn readings_from(
     snapshot: &SystemSnapshot,
     thresholds: &DashboardThresholds,
+    settings: &AlertSettings,
 ) -> Vec<Reading> {
     let pressure = [
         &snapshot.pressure.cpu,
@@ -137,13 +149,13 @@ pub(crate) fn readings_from(
             .into_iter()
             .map(|volume| Reading {
                 resource: Some(volume.mount.clone()),
-                ..Reading::percent("disk", Some(volume.used_percent), thresholds.disk_critical)
+                ..Reading::percent(DISK, Some(volume.used_percent), thresholds.disk_critical)
             }),
     );
     readings.extend(sensor_readings(&snapshot.sensors));
     readings.extend(snapshot.gpus.iter().filter_map(|gpu| {
         Some(Reading {
-            metric: "temperature",
+            metric: TEMPERATURE,
             resource: Some(format!("{} ({})", gpu.name, gpu.id)),
             sensor: None,
             unit: CELSIUS,
@@ -151,6 +163,7 @@ pub(crate) fn readings_from(
             critical: GPU_CRITICAL_C,
         })
     }));
+    readings.retain(|reading| is_watched(settings, reading.metric));
     readings
 }
 
@@ -214,7 +227,7 @@ fn sensor_readings(sensors: &[SensorReading]) -> Vec<Reading> {
         }
         let part = part_of(sensor);
         let reading = Reading {
-            metric: "temperature",
+            metric: TEMPERATURE,
             critical: critical_c(sensor, &part),
             resource: Some(part.clone()),
             sensor: Some(sensor.label.clone()).filter(|label| !label.is_empty()),
@@ -429,22 +442,66 @@ mod tests {
         );
     }
 
+    /// The same table runs against `classifySensorSubsystem` in
+    /// `tests/dashboard-thermal.test.ts`, so the two cannot drift apart.
     #[test]
-    fn a_generic_chip_is_judged_by_what_its_label_names() {
-        for (label, part, critical) in [
-            ("GPU MTR Temp Sensor1", "GPU", 88.0),
-            ("PMU tdie1", "CPU / PMU", 95.0),
-            ("pACC P-Core 3", "CPU / PMU", 95.0),
-            ("SOC MTR Temp Sensor0", "SoC / Die", 100.0),
-            ("NAND CH0 temp", "Storage / NAND", 80.0),
-            ("gas gauge battery", "Battery", 55.0),
-            ("VRM", "Power / VRM", 110.0),
-            ("Ambient", "System / Board", 75.0),
-        ] {
-            let sensor = sensor("macOS", label, 40.0);
-            assert_eq!(part_of(&sensor), part, "{label}");
-            assert_eq!(critical_c(&sensor, part), critical, "{label}");
+    fn labels_are_classified_as_the_dashboard_does() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            chip: String,
+            label: String,
+            part: String,
+            critical: f64,
         }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../tests/fixtures/sensor-labels.json"))
+                .expect("label table");
+        for case in cases {
+            let sensor = sensor(&case.chip, &case.label, 40.0);
+            let part = part_of(&sensor);
+            assert_eq!(part, case.part, "{:?} {:?}", case.chip, case.label);
+            assert_eq!(
+                critical_c(&sensor, &part),
+                case.critical,
+                "{:?}",
+                case.label
+            );
+        }
+    }
+
+    #[test]
+    fn disks_and_temperature_have_their_own_switches() {
+        let mut snapshot = tinytop_collectors::Collector::collect(
+            &mut tinytop_collectors::NativeCollector::default(),
+        )
+        .expect("snapshot");
+        snapshot.filesystems = vec![filesystem("/dev/sda2", "ext4", "/", 97.0)];
+        snapshot.sensors = vec![sensor("coretemp", "Core 0", 99.0)];
+        snapshot.gpus = vec![tinytop_types::GpuSnapshot {
+            id: "gpu0".to_string(),
+            name: "Test GPU".to_string(),
+            vendor: "test".to_string(),
+            driver: "test".to_string(),
+            busy_percent: None,
+            memory_used_bytes: None,
+            memory_total_bytes: None,
+            temperature_c: Some(95.0),
+        }];
+        let watched = |disks: bool, temperature: bool| {
+            let settings = AlertSettings {
+                disks,
+                temperature,
+                ..AlertSettings::default()
+            };
+            readings_from(&snapshot, &DashboardThresholds::default(), &settings)
+                .into_iter()
+                .filter_map(|reading| reading.resource)
+                .collect::<Vec<_>>()
+        };
+        assert!(watched(false, false).is_empty());
+        assert_eq!(watched(true, false), ["/"]);
+        assert_eq!(watched(false, true), ["coretemp", "Test GPU (gpu0)"]);
+        assert_eq!(watched(true, true), ["/", "coretemp", "Test GPU (gpu0)"]);
     }
 
     /// The quoted strings between `start` and the next `]`.

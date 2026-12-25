@@ -12,7 +12,7 @@ This guide documents the local HTTP APIs used by TinyTop.
 
 Most TinyTop APIs are `GET` requests. `PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`, and `POST /mcp` are the supported write/RPC endpoints. Unsupported methods return JSON errors with HTTP `405`.
 
-Every route checks `Host`: it must be `localhost`, a `127.x` address, `[::1]`, or a name listed with `--allowed-host` / `TINYTOP_ALLOWED_HOSTS`. A write that carries an `Origin` must come from one of those too. Anything else returns HTTP `403`. `--allow-remote` skips both checks (ADR 0044).
+Every route checks `Host`: it must be `localhost`, a `127.x` address, `[::1]`, or a name listed with `--allowed-host` / `TINYTOP_ALLOWED_HOSTS`. A write that carries an `Origin` must come from one of those too. Anything else returns HTTP `403`, and the message says which of the two was refused. A browser behind a reverse proxy sends the public name as `Origin`, so changing settings there needs that name listed whatever `Host` the proxy sends. `--allow-remote` skips both checks (ADR 0044).
 
 The four routes that change settings or make the daemon send something (`PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`) need the settings token in an `X-TinyTop-Token` header. `tinytop token` prints it on the machine that runs the daemon. Without it they return HTTP `401`:
 
@@ -20,7 +20,15 @@ The four routes that change settings or make the daemon send something (`PUT /ap
 { "error": "This request needs the settings token. …", "code": "settings_token_required" }
 ```
 
-The token is stored in `<database>.token`, for example `~/.local/share/tinytop/history.sqlite.token`, readable only by its owner, and stays the same across restarts. Delete the file and restart the daemon to get a new one. With `--sqlite sqlite::memory:` the daemon prints a token for that run instead (ADR 0046).
+Never put the token in a command's arguments: every account on the machine can read them in the process list while the command runs. `tinytop token --header` prints the whole header line, and `curl -H @-` (curl 7.55 or newer) reads it from standard input:
+
+```bash
+tinytop token --header | curl -fsS -X POST http://127.0.0.1:4274/api/export/test -H @-
+```
+
+The token is stored in `<database>.token`, for example `~/.local/share/tinytop/history.sqlite.token`, readable only by its owner, and stays the same across restarts. Delete the file and restart the daemon to get a new one.
+
+When the daemon has no usable token, the four routes return HTTP `503` with `"code": "settings_token_unavailable"` and the reason in `error`, for example that the file could not be created. A database in memory (`--sqlite sqlite::memory:`) has no file to keep a token beside, so its settings can't be changed over HTTP; start the daemon with a database file to get a token (ADR 0046).
 
 ## Dashboard-Only Mode & Interface Controls
 
@@ -261,7 +269,7 @@ Every route that returns processes returns the same object: `/api/snapshot`, `/s
 | --- | --- | --- | --- |
 | `pid` | integer | always | Process id |
 | `name` | string | live snapshots, when known | The executable's file name, such as `python3` or `Code.exe`, from the operating system. Stored history does not keep it |
-| `command` | string | always | Command line. With `redactionDefault` on, values that look like secrets read `[redacted]`: password, token and key flags or assignments, `Authorization` headers, and logins in URLs. This is pattern matching, so an unusual form can get through (ADR 0045) |
+| `command` | string | always | Command line. With `redactionDefault` on, values that look like secrets read `[redacted]`: password, token and key flags or assignments, `Authorization` headers, logins in URLs, `user:password` after `-u` or `--user`, and the password options of `mysql`, `redis-cli` and `sshpass`. This is pattern matching, so an unusual form can get through (ADR 0045) |
 | `cpuPercent` | number | always | CPU used since the previous collection, as a percentage of **one core**: 100 is one core fully used, and a process running on several cores reads above 100, up to 100 × the core count (the scale `top` and `ps` use). It is not a share of the whole machine. The first sample after the daemon starts, and a one-shot `collect`, measure over 200 ms instead. A process first seen in a sample reads 0 there. The legacy Bun collector reports the `pcpu` figure of `ps` instead: the same unit, averaged over the process's whole lifetime **History recorded before 0.15.1 is not usable for this field:** it is almost always `0` and occasionally several times too high (the collector divided by CPU time since boot), and nothing on the wire marks such a capture. |
 | `memoryPercent` | number | always | Resident memory as a share of total RAM |
 | `rssBytes` | integer | always | Resident memory (RSS) in bytes |
@@ -501,8 +509,8 @@ Persists daemon dashboard defaults. The payload must use the same shape returned
 Example:
 
 ```bash
-curl -fsS -X PUT http://127.0.0.1:4274/api/settings \
-  -H "X-TinyTop-Token: $(tinytop token)" \
+tinytop token --header | curl -fsS -X PUT http://127.0.0.1:4274/api/settings \
+  -H @- \
   -H 'content-type: application/json' \
   --data '{"defaultTheme":"aurora","defaultGraphMode":"line","pollIntervalMs":3000,"defaultHistoryWindow":"7d","retentionHours":96,"rollupRetentionDays":45,"targetDatabaseBytes":268435456,"topProcessCount":12,"redactionDefault":false,"thresholds":{"cpuWarn":80,"cpuCritical":95,"memoryWarn":85,"memoryCritical":95,"diskWarn":85,"diskCritical":95,"loadWarn":80,"loadCritical":100,"pressureWarn":10,"pressureCritical":25},"enabledSections":{"overview":true,"history":true,"filesystem":true,"pressure":true,"processes":true}}'
 ```
@@ -802,17 +810,16 @@ Response:
 }
 ```
 
-`detailIntervalSec` is the filesystem check interval in seconds (`15`–`3,600`); cached filesystem rows are served between checks. `thermal` is absent until thermals have been enabled or sensor rows exist; it reports only enablement, counts, and time bounds, never sensor values.
+`detailIntervalSec` is the filesystem check interval in seconds (`15`–`3,600`); cached filesystem rows are served between checks. `thermal` is absent until thermals have been enabled or sensor rows exist; it reports only enablement, counts, and time bounds, never sensor values. `unknownKindSensors` appears when the database holds sensors of a kind that this version does not know, for example after a downgrade; history leaves their readings out.
 
-`alerts` (Rust daemon, since 0.22.0) reports webhook-alert health: `enabled`, `webhookTarget` (only `scheme://host[:port]` — the path and query of the saved URL may carry a secret and are never returned here), `consecutiveTicks`, `cooldownSec`, `sentCount`, `failureCount`, `lastSentMs`, `lastFailureMs` and a sanitized `lastError`.
+`alerts` (Rust daemon, since 0.22.0) reports webhook-alert health: `enabled`, `webhookTarget` (only `scheme://host[:port]` — the path and query of the saved URL may carry a secret and are never returned here), `consecutiveTicks`, `cooldownSec`, `sentCount`, `failureCount`, `lastSentMs`, `lastFailureMs` and a sanitized `lastError`. `alerts` and `otel` also carry `headersNote` when the saved headers variable was replaced on upgrade (ADR 0044) and its replacement is not set, which means that messages go out without headers.
 
 ### POST /api/alerts/test
 
 Rust daemon endpoint (since 0.22.0, ADR 0041). Sends one test message (`"kind": "test"`) to the **saved** `alerts.webhookUrl`, even while `alerts.enabled` is `false`, so a receiver can be verified before alerts are switched on. The request has no body and never accepts a URL. Headers named by `alerts.headersEnvVar` (read from the daemon's environment, format `key=value,key2=value2`, values percent-decoded) are attached; their values are never logged or returned.
 
 ```bash
-curl -fsS -X POST http://127.0.0.1:4274/api/alerts/test \
-  -H "X-TinyTop-Token: $(tinytop token)"
+tinytop token --header | curl -fsS -X POST http://127.0.0.1:4274/api/alerts/test -H @-
 ```
 
 | Status | Body |
@@ -821,7 +828,7 @@ curl -fsS -X POST http://127.0.0.1:4274/api/alerts/test \
 | `400` | `{ "error": "alerts.webhookUrl must be an http:// or https:// URL ... save a valid URL first" }` |
 | `502` | `{ "ok": false, "error": "webhook returned HTTP 500" }` — the error never contains the URL or a header value |
 
-Delivery has a 3 s connect and 5 s total timeout and does not follow redirects. A critical/recovery message has the same JSON shape: `source`, `kind` (`critical`, `recovery`, `test`), `metric` (`cpu`, `memory`, `disk`, `load`, `pressure`, `temperature`), `value`, `threshold`, `unit` (`%` or `°C`), `host`, `timestampMs`, `message` and `text` (a copy of `message` for chat-style receivers). `disk` and `temperature` messages also carry `resource` (the mount, chip or GPU), and `temperature` messages from a chip carry `sensor` (the label of its hottest sensor). Every disk and chip has its own streak, cooldown and recovery (ADR 0047).
+Delivery has a 3 s connect and 5 s total timeout and does not follow redirects. A critical/recovery message has the same JSON shape: `source`, `kind` (`critical`, `recovery`, `test`), `metric` (`cpu`, `memory`, `disk`, `load`, `pressure`, `temperature`), `value`, `threshold`, `unit` (`%` or `°C`, absent in a test message), `host`, `timestampMs`, `message` and `text` (a copy of `message` for chat-style receivers). `disk` and `temperature` messages also carry `resource` (the mount, chip or GPU), and `temperature` messages from a chip carry `sensor` (the label of its hottest sensor). Every disk and chip has its own streak, cooldown and recovery. `alerts.disks` (default `true`) and `alerts.temperature` (default `false`) switch these two on and off (ADR 0047).
 
 ### CLI: `db stats --json`
 

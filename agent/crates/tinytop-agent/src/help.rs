@@ -346,8 +346,8 @@ const SECTIONS: &[Section] = &[
                 description: "Show or switch the persisted TinyTop runtime mode in SQLite and restart the installed background service.",
             },
             Row {
-                usage: "tinytop token [--sqlite PATH] [--json]",
-                description: "Print the token that the dashboard and API need to change settings (created when the daemon first starts).",
+                usage: "tinytop token [--header] [--sqlite PATH] [--json]",
+                description: "Print the token that the dashboard and API need to change settings (created when the daemon first starts); --header prints the header line for `curl -H @-`.",
             },
             Row {
                 usage: "tinytop serve-writer [--host HOST] [--port PORT] [--sqlite PATH] [--poll-ms MS]",
@@ -512,7 +512,7 @@ const NOTES: &[Note] = &[
         lines: &[
             "DEFAULTS: Loopback only (127.0.0.1:4274 on Linux/macOS, 127.0.0.1:4275 on Windows).",
             "Non-loopback binds require --allow-remote (or TINYTOP_ALLOW_REMOTE=1).",
-            "Behind a reverse proxy that forwards its own Host, list that name with --allowed-host",
+            "Behind a reverse proxy, list the name people open with --allowed-host",
             "(or TINYTOP_ALLOWED_HOSTS=name1,name2).",
         ],
         hang: 12,

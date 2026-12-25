@@ -7,7 +7,32 @@
 
 use std::net::IpAddr;
 
-use axum::http::{HeaderMap, HeaderName, Method, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
+
+/// Longest part of a refused `Origin` that is repeated in the answer.
+const MAX_ORIGIN_CHARS: usize = 200;
+
+/// Why a request was refused, with a message for whoever has to fix it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    Host,
+    /// The `Origin` that is not allowed to change anything.
+    Origin(String),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Host => formatter.write_str(
+                "This host name is not allowed. Open TinyTop on localhost or 127.0.0.1, or list the name with --allowed-host or TINYTOP_ALLOWED_HOSTS.",
+            ),
+            Self::Origin(origin) => write!(
+                formatter,
+                "A page from {origin} is not allowed to change anything here. If you open TinyTop at that address through a proxy, list its host name with --allowed-host or TINYTOP_ALLOWED_HOSTS and restart TinyTop, whatever Host the proxy sends."
+            ),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HostGuard {
@@ -23,17 +48,25 @@ impl HostGuard {
         }
     }
 
-    pub(crate) fn permits(&self, method: &Method, headers: &HeaderMap) -> bool {
+    pub(crate) fn check(&self, method: &Method, headers: &HeaderMap) -> Result<(), Refusal> {
         if self.allow_any {
-            return true;
+            return Ok(());
         }
-        if !all_values(headers, header::HOST, |value| self.is_allowed_host(value)) {
-            return false;
+        if refused_value(headers, header::HOST, |value| self.is_allowed_host(value)).is_some() {
+            return Err(Refusal::Host);
         }
-        matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
-            || all_values(headers, header::ORIGIN, |value| {
-                self.is_allowed_origin(value)
-            })
+        if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+            return Ok(());
+        }
+        refused_value(headers, header::ORIGIN, |value| {
+            self.is_allowed_origin(value)
+        })
+        .map_or(Ok(()), |origin| {
+            let origin = String::from_utf8_lossy(origin.as_bytes());
+            Err(Refusal::Origin(
+                origin.chars().take(MAX_ORIGIN_CHARS).collect(),
+            ))
+        })
     }
 
     fn is_allowed_host(&self, authority: &str) -> bool {
@@ -58,13 +91,18 @@ impl HostGuard {
     }
 }
 
-/// True when every value of `name` passes. A header that is absent passes:
-/// browsers always send `Host`, and send `Origin` with any cross-site write.
-fn all_values(headers: &HeaderMap, name: HeaderName, check: impl Fn(&str) -> bool) -> bool {
+/// The first value of `name` that does not pass. A header that is absent
+/// passes: browsers always send `Host`, and send `Origin` with any cross-site
+/// write.
+fn refused_value(
+    headers: &HeaderMap,
+    name: HeaderName,
+    check: impl Fn(&str) -> bool,
+) -> Option<&HeaderValue> {
     headers
         .get_all(name)
         .iter()
-        .all(|value| value.to_str().is_ok_and(&check))
+        .find(|value| !value.to_str().is_ok_and(&check))
 }
 
 /// The name part of `name`, `name:port`, `[v6]` or `[v6]:port`.
@@ -113,9 +151,13 @@ pub(crate) fn parse_allowed_hosts(source: &str, raw: &str) -> Result<Vec<String>
 
 #[cfg(test)]
 mod tests {
-    use axum::http::HeaderValue;
-
     use super::*;
+
+    impl HostGuard {
+        fn permits(&self, method: &Method, headers: &HeaderMap) -> bool {
+            self.check(method, headers).is_ok()
+        }
+    }
 
     fn headers(host: Option<&str>, origin: Option<&str>) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -190,6 +232,25 @@ mod tests {
             }
             assert!(!guard.permits(&method, &headers(Some("localhost:4274"), Some("null"))));
         }
+    }
+
+    #[test]
+    fn a_refusal_names_the_header_that_caused_it() {
+        let guard = HostGuard::default();
+        let foreign = "https://dashboard.example";
+        assert_eq!(
+            guard.check(&Method::PUT, &headers(Some("other.example"), Some(foreign))),
+            Err(Refusal::Host)
+        );
+        assert_eq!(
+            guard.check(&Method::PUT, &headers(Some("localhost"), Some(foreign))),
+            Err(Refusal::Origin(foreign.to_string()))
+        );
+        let long = format!("https://{}", "a".repeat(5_000));
+        let refusal = guard
+            .check(&Method::PUT, &headers(Some("localhost"), Some(&long)))
+            .expect_err("foreign origin");
+        assert!(refusal.to_string().len() < 600);
     }
 
     #[test]

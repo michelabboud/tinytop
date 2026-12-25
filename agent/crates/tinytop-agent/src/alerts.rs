@@ -17,7 +17,7 @@ use tinytop_store::{AlertSettings, DashboardSettings, HistoryAlertCoverage, Syst
 use tokio::sync::Semaphore;
 
 use crate::{
-    alert_readings::{Reading, readings_from},
+    alert_readings::{Reading, is_watched, readings_from},
     otel::parse_otlp_headers,
 };
 
@@ -138,8 +138,11 @@ impl AlertEvaluator {
             }
         }
         let keep_ms = cooldown_ms.max(ABSENT_STATE_MS);
-        self.metrics
-            .retain(|_, state| now_ms.saturating_sub(state.last_seen_ms) <= keep_ms);
+        // A metric that was switched off starts afresh when it is switched on
+        // again, instead of reporting a recovery from long ago.
+        self.metrics.retain(|(metric, _), state| {
+            is_watched(settings, metric) && now_ms.saturating_sub(state.last_seen_ms) <= keep_ms
+        });
         events
     }
 }
@@ -199,6 +202,7 @@ impl AlertRuntime {
             sent_count: status.sent_count,
             failure_count: status.failure_count,
             last_error: status.last_error,
+            headers_note: None,
         }
     }
 
@@ -215,7 +219,7 @@ impl AlertRuntime {
                 .evaluator
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let readings = readings_from(snapshot, &settings.thresholds);
+            let readings = readings_from(snapshot, &settings.thresholds, &settings.alerts);
             evaluator.evaluate(&settings.alerts, &readings, now_ms)
         };
         if events.is_empty() {
@@ -288,12 +292,14 @@ pub(crate) fn alert_payload(event: &AlertEvent, hostname: &str) -> JsonValue {
         "metric": metric,
         "value": value,
         "threshold": threshold,
-        "unit": unit,
         "host": hostname,
         "timestampMs": event.at_ms,
         "message": message,
         "text": message,
     });
+    if !unit.is_empty() {
+        payload["unit"] = json!(unit);
+    }
     for (key, part) in [("resource", &event.resource), ("sensor", &event.sensor)] {
         if let Some(part) = part {
             payload[key] = json!(part);
@@ -305,7 +311,11 @@ pub(crate) fn alert_payload(event: &AlertEvent, hostname: &str) -> JsonValue {
 pub(crate) fn test_event(now_ms: i64) -> AlertEvent {
     AlertEvent::new(
         AlertKind::Test,
-        &Reading::percent("test", None, 0),
+        // A test measures nothing, so its message has no unit.
+        &Reading {
+            unit: "",
+            ..Reading::percent("test", None, 0)
+        },
         0.0,
         now_ms,
     )
@@ -554,6 +564,23 @@ mod tests {
     }
 
     #[test]
+    fn a_metric_that_is_switched_off_forgets_its_state() {
+        let mut evaluator = AlertEvaluator::default();
+        let on = settings(1, 60, true);
+        assert_eq!(evaluator.evaluate(&on, &[disk("/", 95.0)], 0).len(), 1);
+        let off = AlertSettings {
+            disks: false,
+            ..on.clone()
+        };
+        assert!(evaluator.evaluate(&off, &[], 1_000).is_empty());
+        assert!(
+            evaluator
+                .evaluate(&on, &[disk("/", 10.0)], 2_000)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn messages_name_the_resource_and_use_its_unit() {
         let event = AlertEvent::new(AlertKind::Critical, &disk("/data", 95.0), 95.0, 7);
         let payload = alert_payload(&event, "wiz");
@@ -589,6 +616,13 @@ mod tests {
             "TinyTop wiz: cpu recovered to 20.0% (threshold 90%)"
         );
         assert!(payload.get("resource").is_none());
+    }
+
+    #[test]
+    fn a_test_message_carries_no_unit() {
+        let payload = alert_payload(&test_event(7), "wiz");
+        assert_eq!(payload["message"], "TinyTop wiz: test alert");
+        assert!(payload.get("unit").is_none(), "{payload}");
     }
 
     #[test]

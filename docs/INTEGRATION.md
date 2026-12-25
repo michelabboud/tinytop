@@ -57,12 +57,20 @@ document's origin is the integrator's own origin, so TinyTop's default
 `frame-ancestors 'self'` already permits the embed and no
 `TINYTOP_EMBED_FRAME_ANCESTORS` change is needed.
 
-TinyTop answers only requests whose `Host` is `localhost`, a `127.x` address or
-`[::1]`. A proxy that forwards its own name (nginx `proxy_set_header Host
-$host;`) needs that name listed with `--allowed-host mon.example.com` or
-`TINYTOP_ALLOWED_HOSTS=mon.example.com`; a proxy that sends the upstream
-address, which is nginx's default, needs nothing. The same list decides which
-`Origin` may change settings ([ADR 0044](adr/0044-loopback-host-check-and-tinytop-variable-names.md)).
+Behind a reverse proxy, list the public name that people open, with
+`--allowed-host mon.example.com` or `TINYTOP_ALLOWED_HOSTS=mon.example.com`.
+TinyTop checks two headers against `localhost`, `127.x`, `[::1]` and that list
+([ADR 0044](adr/0044-loopback-host-check-and-tinytop-variable-names.md)):
+
+- `Host`, on every request. nginx sends the upstream address by default, which
+  passes; with `proxy_set_header Host $host;` it sends the public name.
+- `Origin`, on every request that changes something. The browser sets it to the
+  public address, and proxies pass it on unchanged.
+
+So a proxied dashboard that only shows data can work without the list, but
+saving or importing settings and the two test buttons need the name listed,
+whatever `Host` the proxy sends. Without it they answer HTTP `403` with a
+message that names the refused origin.
 
 Theme query parameters:
 
