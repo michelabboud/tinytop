@@ -338,12 +338,16 @@ const SECTIONS: &[Section] = &[
         title: "DAEMON & DASHBOARD",
         rows: &[
             Row {
-                usage: "tinytop serve [--host HOST] [--port PORT] [--auto-port] [--headless] [--sqlite PATH] [--poll-ms MS] [--public-dir DIR] [--no-dashboard] [--no-mcp] [--no-api] [--allow-remote]",
+                usage: "tinytop serve [--host HOST] [--port PORT] [--auto-port] [--headless] [--sqlite PATH] [--poll-ms MS] [--public-dir DIR] [--no-dashboard] [--no-mcp] [--no-api] [--allowed-host NAME] [--allow-remote]",
                 description: "Run the telemetry daemon, embedded web dashboard, REST API, and Streamable HTTP /mcp endpoint (alias: start; --headless binds zero TCP ports).",
             },
             Row {
                 usage: "tinytop mode [full|dashboard-only|api-only|headless] [--no-restart] [--sqlite PATH] [--json]",
                 description: "Show or switch the persisted TinyTop runtime mode in SQLite and restart the installed background service.",
+            },
+            Row {
+                usage: "tinytop token [--header] [--sqlite PATH] [--json]",
+                description: "Print the token that the dashboard and API need to change settings (created when the daemon first starts); --header prints the header line for `curl -H @-`.",
             },
             Row {
                 usage: "tinytop serve-writer [--host HOST] [--port PORT] [--sqlite PATH] [--poll-ms MS]",
@@ -487,6 +491,8 @@ const NOTES: &[Note] = &[
         lines: &[
             "DEFAULTS: Loopback only (127.0.0.1:4274 on Linux/macOS, 127.0.0.1:4275 on Windows).",
             "Non-loopback binds require --allow-remote (or TINYTOP_ALLOW_REMOTE=1).",
+            "Behind a reverse proxy, list the name people open with --allowed-host",
+            "(or TINYTOP_ALLOWED_HOSTS=name1,name2).",
         ],
         hang: 12,
     },
@@ -643,7 +649,7 @@ pub(crate) fn render_json() -> Value {
 
 pub(crate) fn subcommand_section(command: &str) -> Option<&'static Section> {
     match command {
-        "serve" | "start" | "serve-writer" | "mode" => Some(&SECTIONS[1]),
+        "serve" | "start" | "serve-writer" | "mode" | "token" => Some(&SECTIONS[1]),
         "status" | "doctor" | "collect" | "export" | "port" => Some(&SECTIONS[2]),
         "mcp" | "skill" | "integration" => Some(&SECTIONS[3]),
         "service" | "systemd" | "launchd" | "task" => Some(&SECTIONS[4]),

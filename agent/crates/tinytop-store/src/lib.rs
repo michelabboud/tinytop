@@ -1,6 +1,7 @@
 pub mod alert_settings;
 pub mod archive;
 pub mod disk;
+mod env_names;
 pub mod export_settings;
 pub mod filesystem_settings;
 pub mod interface_settings;
@@ -18,7 +19,10 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     str::FromStr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll, Waker},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -30,12 +34,12 @@ use sqlx::{
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
-pub use tinytop_types::SystemSnapshot;
 use tinytop_types::{
-    CpuSnapshot, DiskIoSnapshot, FilesystemSnapshot, GpuSnapshot, IdentitySnapshot, LoadSnapshot,
-    MemorySnapshot, NetworkIoSnapshot, PressureGroup, PressureSnapshot, ProcessSnapshot,
-    RuntimeConfidence, RuntimeDetection, RuntimeKind, SensorKind, SwapSnapshot,
+    CpuSnapshot, DiskIoSnapshot, GpuSnapshot, IdentitySnapshot, LoadSnapshot, MemorySnapshot,
+    NetworkIoSnapshot, PressureGroup, PressureSnapshot, ProcessSnapshot, RuntimeConfidence,
+    RuntimeDetection, RuntimeKind, SwapSnapshot,
 };
+pub use tinytop_types::{FilesystemSnapshot, SensorKind, SensorReading, SystemSnapshot};
 
 pub use crate::alert_settings::{
     AlertSettings, DEFAULT_ALERT_CONSECUTIVE_TICKS, DEFAULT_ALERT_COOLDOWN_SEC,
@@ -46,6 +50,7 @@ pub use crate::disk::{
     DiskCheckReport, DiskTransition, FreeBytesProvider, SysinfoFreeBytes, apply_disk_measurement,
     check_disk,
 };
+pub use crate::env_names::{ENV_VAR_PREFIX, ReplacedEnvVarName};
 pub use crate::export_settings::{ExportSettings, RUNTIME_MODES};
 pub use crate::filesystem_settings::{
     DEFAULT_FS_SAMPLE_CHANGE_THRESHOLD_BYTES, DEFAULT_FS_SAMPLE_HEARTBEAT_MINUTES,
@@ -645,6 +650,10 @@ pub struct HistoryOtelCoverage {
     pub last_failure_ms: Option<i64>,
     pub failures: u64,
     pub last_error: Option<String>,
+    /// Set while the saved headers variable was replaced and its replacement
+    /// is not set, so nothing carries the headers that used to be sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -660,6 +669,9 @@ pub struct HistoryAlertCoverage {
     pub sent_count: u64,
     pub failure_count: u64,
     pub last_error: Option<String>,
+    /// As [`HistoryOtelCoverage::headers_note`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -667,8 +679,16 @@ pub struct HistoryAlertCoverage {
 pub struct HistoryThermalCoverage {
     pub enabled: bool,
     pub sensor_count: i64,
+    /// Sensors that history leaves out because this version does not know
+    /// their kind.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unknown_kind_sensors: i64,
     pub oldest_captured_at_ms: Option<i64>,
     pub newest_captured_at_ms: Option<i64>,
+}
+
+fn is_zero(count: &i64) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -753,6 +773,16 @@ pub struct HistoryGpuSample {
     pub memory_total_bytes: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature_c: Option<f64>,
+}
+
+/// One stored sensor reading. The limits are the sensor's current ones: they are
+/// kept once per sensor, not once per reading (ADR 0026).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistorySensorSample {
+    pub captured_at_ms: i64,
+    #[serde(flatten)]
+    pub reading: SensorReading,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -967,6 +997,7 @@ pub struct SqliteHistoryStore {
     filesystem_warning_last_ms: Arc<Mutex<Option<i64>>>,
     process_warning_last_ms: Arc<Mutex<Option<i64>>>,
     started_at_warning_last_ms: Arc<Mutex<Option<i64>>>,
+    sensor_kinds_checked: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1117,19 +1148,20 @@ impl Drop for WriterGateGuard<'_> {
 #[cfg(test)]
 mod writer_gate_tests {
     use super::*;
+    use std::pin::pin;
 
     #[test]
     fn writer_gate_hands_off_to_three_queued_writers_in_fifo_order() {
         let gate = WriterGate::default();
         let mut context = Context::from_waker(Waker::noop());
 
-        let mut first = Box::pin(gate.lock());
+        let mut first = pin!(gate.lock());
         let Poll::Ready(first_guard) = first.as_mut().poll(&mut context) else {
             panic!("an uncontended writer should acquire immediately");
         };
-        let mut queued_one = Box::pin(gate.lock());
-        let mut queued_two = Box::pin(gate.lock());
-        let mut queued_three = Box::pin(gate.lock());
+        let mut queued_one = pin!(gate.lock());
+        let mut queued_two = pin!(gate.lock());
+        let mut queued_three = pin!(gate.lock());
         assert!(queued_one.as_mut().poll(&mut context).is_pending());
         assert!(queued_two.as_mut().poll(&mut context).is_pending());
         assert!(queued_three.as_mut().poll(&mut context).is_pending());
@@ -1157,12 +1189,12 @@ mod writer_gate_tests {
         let gate = WriterGate::default();
         let mut context = Context::from_waker(Waker::noop());
 
-        let mut first = Box::pin(gate.lock());
+        let mut first = pin!(gate.lock());
         let Poll::Ready(first_guard) = first.as_mut().poll(&mut context) else {
             panic!("an uncontended writer should acquire immediately");
         };
         let mut cancelled_front = Box::pin(gate.lock());
-        let mut queued_next = Box::pin(gate.lock());
+        let mut queued_next = pin!(gate.lock());
         assert!(cancelled_front.as_mut().poll(&mut context).is_pending());
         assert!(queued_next.as_mut().poll(&mut context).is_pending());
 
@@ -1298,6 +1330,14 @@ pub(crate) async fn history_state_get_on<T: DeserializeOwned>(
 async fn get_settings_on(
     connection: &mut SqliteConnection,
 ) -> Result<DashboardSettings, StoreError> {
+    Ok(read_settings_on(connection).await?.0)
+}
+
+/// The stored settings, plus every credential variable name that had to be
+/// replaced while reading them.
+async fn read_settings_on(
+    connection: &mut SqliteConnection,
+) -> Result<(DashboardSettings, Vec<ReplacedEnvVarName>), StoreError> {
     let row = sqlx::query(
         r#"
         SELECT value_json
@@ -1309,14 +1349,15 @@ async fn get_settings_on(
     .await?;
 
     let Some(row) = row else {
-        return Ok(DashboardSettings::default());
+        return Ok((DashboardSettings::default(), Vec::new()));
     };
 
     let value_json = row.try_get::<String, _>("value_json")?;
     let document: JsonValue = serde_json::from_str(&value_json)?;
-    let settings = DashboardSettings::from_document(document, None)?;
+    let mut settings = DashboardSettings::from_document(document, None)?;
+    let replaced = settings.replace_foreign_env_var_names();
     settings.validate()?;
-    Ok(settings)
+    Ok((settings, replaced))
 }
 
 async fn rollback_settings_transaction<T>(
@@ -1471,6 +1512,45 @@ fn sensor_kind_storage(kind: SensorKind) -> &'static str {
         SensorKind::Pwm => "pwm",
         SensorKind::Power => "power",
     }
+}
+
+const SENSOR_KINDS: [SensorKind; 4] = [
+    SensorKind::Temp,
+    SensorKind::Fan,
+    SensorKind::Pwm,
+    SensorKind::Power,
+];
+
+/// The kinds this version knows, as an SQL list. A newer version may have
+/// stored others; history leaves those out instead of failing.
+fn known_sensor_kinds_sql() -> String {
+    SENSOR_KINDS
+        .map(|kind| format!("'{}'", sensor_kind_storage(kind)))
+        .join(", ")
+}
+
+fn sensor_kind_from_storage(value: &str) -> Result<SensorKind, StoreError> {
+    SENSOR_KINDS
+        .into_iter()
+        .find(|kind| sensor_kind_storage(*kind) == value)
+        .ok_or_else(|| StoreError::Validation(format!("unknown stored sensor kind {value:?}")))
+}
+
+fn history_sensor_from_row(
+    row: &sqlx::sqlite::SqliteRow,
+) -> Result<HistorySensorSample, StoreError> {
+    Ok(HistorySensorSample {
+        captured_at_ms: row.try_get("captured_at_ms")?,
+        reading: SensorReading {
+            stable_id: row.try_get("stable_id")?,
+            chip: row.try_get("chip")?,
+            kind: sensor_kind_from_storage(&row.try_get::<String, _>("kind")?)?,
+            label: row.try_get("label")?,
+            value: row.try_get("value")?,
+            max: row.try_get("max_c")?,
+            crit: row.try_get("crit_c")?,
+        },
+    })
 }
 
 async fn intern_volume(
@@ -1638,6 +1718,7 @@ impl SqliteHistoryStore {
             filesystem_warning_last_ms: Arc::new(Mutex::new(None)),
             process_warning_last_ms: Arc::new(Mutex::new(None)),
             started_at_warning_last_ms: Arc::new(Mutex::new(None)),
+            sensor_kinds_checked: Arc::new(AtomicBool::new(false)),
         };
         store.apply_pragmas().await?;
         let _migration_report = migration::ensure_schema(&store.pool, &db_path, now_ms()).await?;
@@ -1703,6 +1784,7 @@ impl SqliteHistoryStore {
             filesystem_warning_last_ms: Arc::new(Mutex::new(None)),
             process_warning_last_ms: Arc::new(Mutex::new(None)),
             started_at_warning_last_ms: Arc::new(Mutex::new(None)),
+            sensor_kinds_checked: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -1896,6 +1978,14 @@ impl SqliteHistoryStore {
     pub async fn get_settings(&self) -> Result<DashboardSettings, StoreError> {
         let mut connection = self.read_pool.acquire().await?;
         get_settings_on(&mut connection).await
+    }
+
+    /// Credential variable names in the stored settings that are no longer
+    /// accepted. [`Self::get_settings`] already returns the defaults in their
+    /// place; this lets the daemon say so once at startup.
+    pub async fn replaced_env_var_names(&self) -> Result<Vec<ReplacedEnvVarName>, StoreError> {
+        let mut connection = self.read_pool.acquire().await?;
+        Ok(read_settings_on(&mut connection).await?.1)
     }
 
     pub async fn history_state_get<T: DeserializeOwned>(
@@ -3188,6 +3278,34 @@ impl SqliteHistoryStore {
             }
         }
 
+        let mut sensors_by_capture = HashMap::<i64, Vec<SensorReading>>::new();
+        if optional_tables.sensor_dim && optional_tables.sensor_samples {
+            self.warn_about_unknown_sensor_kinds().await?;
+            for row in sqlx::query(AssertSqlSafe(format!(
+                r#"
+                SELECT s.captured_at_ms, d.stable_id, d.chip, d.kind, d.label,
+                       s.value, d.max_c, d.crit_c
+                FROM sensor_samples s
+                JOIN sensor_dim d ON d.sensor_id = s.sensor_id
+                WHERE s.captured_at_ms >= ? AND s.captured_at_ms <= ?
+                  AND d.kind IN ({})
+                ORDER BY s.captured_at_ms, d.sensor_id
+                "#,
+                known_sensor_kinds_sql()
+            )))
+            .bind(first_ms)
+            .bind(last_ms)
+            .fetch_all(&self.read_pool)
+            .await?
+            {
+                let sample = history_sensor_from_row(&row)?;
+                sensors_by_capture
+                    .entry(sample.captured_at_ms)
+                    .or_default()
+                    .push(sample.reading);
+            }
+        }
+
         let mut filesystems_by_key = HashMap::<i64, Vec<FilesystemSnapshot>>::new();
         let mut keys = rows
             .iter()
@@ -3421,7 +3539,10 @@ impl SqliteHistoryStore {
                             .get(&captured_at_ms)
                             .cloned()
                             .unwrap_or_default(),
-                        sensors: Vec::new(),
+                        sensors: sensors_by_capture
+                            .get(&captured_at_ms)
+                            .cloned()
+                            .unwrap_or_default(),
                         disk_io: io_by_capture.get(&captured_at_ms).cloned(),
                         network_io: net_by_capture.get(&captured_at_ms).cloned(),
                     },
@@ -3596,6 +3717,73 @@ impl SqliteHistoryStore {
                     temperature_c: row.try_get("temperature_c")?,
                 })
             })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+        samples.reverse();
+        Ok(samples)
+    }
+
+    /// How many stored sensors are of a kind that this version does not know.
+    /// Needs the `sensor_dim` table.
+    async fn unknown_kind_sensor_count(&self) -> Result<i64, StoreError> {
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM sensor_dim WHERE kind NOT IN ({})",
+            known_sensor_kinds_sql()
+        )))
+        .fetch_one(&self.read_pool)
+        .await?)
+    }
+
+    /// Looks once per process: only another version can have written such a row.
+    async fn warn_about_unknown_sensor_kinds(&self) -> Result<(), StoreError> {
+        if self.sensor_kinds_checked.swap(true, Ordering::Relaxed) {
+            return Ok(());
+        }
+        let count = self.unknown_kind_sensor_count().await?;
+        if count > 0 {
+            eprintln!(
+                "history info: leaving out {count} stored sensor(s) of a kind that this version does not know; a newer TinyTop probably wrote them"
+            );
+        }
+        Ok(())
+    }
+
+    /// Stored sensor readings, oldest first, optionally for one `stable_id`.
+    /// `limit` counts readings, and the newest ones are kept.
+    pub async fn read_history_sensors(
+        &self,
+        query: HistoryQuery,
+        sensor: Option<&str>,
+    ) -> Result<Vec<HistorySensorSample>, StoreError> {
+        let tables = self.optional_history_tables().await?;
+        if !(tables.sensor_dim && tables.sensor_samples) {
+            return Ok(Vec::new());
+        }
+        self.warn_about_unknown_sensor_kinds().await?;
+        let limit = query.limit.unwrap_or(120).clamp(1, 10_000);
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            r#"
+            SELECT s.captured_at_ms, d.stable_id, d.chip, d.kind, d.label,
+                   s.value, d.max_c, d.crit_c
+            FROM sensor_samples s
+            JOIN sensor_dim d ON d.sensor_id = s.sensor_id
+            WHERE (?1 IS NULL OR s.captured_at_ms >= ?1)
+              AND (?2 IS NULL OR s.captured_at_ms <= ?2)
+              AND (?3 IS NULL OR d.stable_id = ?3)
+              AND d.kind IN ({})
+            ORDER BY s.captured_at_ms DESC, d.stable_id DESC
+            LIMIT ?4
+            "#,
+            known_sensor_kinds_sql()
+        )))
+        .bind(query.since_ms)
+        .bind(query.until_ms)
+        .bind(sensor)
+        .bind(limit)
+        .fetch_all(&self.read_pool)
+        .await?;
+        let mut samples = rows
+            .iter()
+            .map(history_sensor_from_row)
             .collect::<Result<Vec<_>, StoreError>>()?;
         samples.reverse();
         Ok(samples)
@@ -3859,6 +4047,11 @@ impl SqliteHistoryStore {
             Some(HistoryThermalCoverage {
                 enabled: settings.thermal.enabled,
                 sensor_count: stats.sensor_count,
+                unknown_kind_sensors: if stats.sensor_count > 0 {
+                    self.unknown_kind_sensor_count().await?
+                } else {
+                    0
+                },
                 oldest_captured_at_ms: row.try_get("oldest_captured_at_ms")?,
                 newest_captured_at_ms: row.try_get("newest_captured_at_ms")?,
             })
@@ -5971,6 +6164,140 @@ mod thermal_store_tests {
         assert_eq!(count(&store.pool, "metric_samples").await, 0);
         assert_eq!(count(&store.pool, "sensor_dim").await, 0);
         assert_eq!(count(&store.pool, "sensor_samples").await, 0);
+    }
+
+    #[tokio::test]
+    async fn stored_sensor_readings_come_back_in_history() {
+        // Break caught: readings are written every tick but history returns none.
+        let store = SqliteHistoryStore::connect("sqlite::memory:")
+            .await
+            .expect("store");
+        let package = sensor("hwmon-coretemp-0-temp1", "Package id 0", 55.5);
+        let mut fan = sensor("hwmon-coretemp-0-fan1", "CPU fan", 1_200.0);
+        fan.kind = SensorKind::Fan;
+        fan.max = None;
+        fan.crit = None;
+        store
+            .insert_snapshot(1_000, &snapshot(vec![package.clone(), fan.clone()]))
+            .await
+            .expect("thermal tick");
+        store
+            .insert_snapshot(2_000, &snapshot(Vec::new()))
+            .await
+            .expect("sensorless tick");
+
+        let samples = store
+            .read_history(HistoryQuery {
+                since_ms: None,
+                until_ms: None,
+                limit: Some(10),
+            })
+            .await
+            .expect("history");
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0].snapshot.sensors, [package, fan]);
+        assert!(samples[1].snapshot.sensors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_sensor_kind_from_a_newer_version_is_left_out_of_history() {
+        // Break caught: one unknown kind makes every history read fail.
+        let store = SqliteHistoryStore::connect("sqlite::memory:")
+            .await
+            .expect("store");
+        let known = sensor("a-temp", "Package id 0", 55.5);
+        let newer = sensor("b-humidity", "Case", 40.0);
+        store
+            .insert_snapshot(1_000, &snapshot(vec![known.clone(), newer]))
+            .await
+            .expect("thermal tick");
+        sqlx::query("UPDATE sensor_dim SET kind = 'humidity' WHERE stable_id = 'b-humidity'")
+            .execute(&store.pool)
+            .await
+            .expect("a row from a newer version");
+
+        let query = HistoryQuery {
+            since_ms: None,
+            until_ms: None,
+            limit: Some(1),
+        };
+        let samples = store.read_history(query).await.expect("history");
+        assert_eq!(samples[0].snapshot.sensors, std::slice::from_ref(&known));
+        // The limit counts readings that can be returned.
+        let sensors = store
+            .read_history_sensors(query, None)
+            .await
+            .expect("sensor history");
+        assert_eq!(sensors.len(), 1);
+        assert_eq!(sensors[0].reading, known);
+
+        let coverage = store
+            .history_coverage(&DashboardSettings::default())
+            .await
+            .expect("coverage");
+        let thermal = serde_json::to_value(coverage.thermal.expect("thermal")).expect("JSON");
+        assert_eq!(thermal["unknownKindSensors"], 1);
+    }
+
+    #[tokio::test]
+    async fn sensor_history_filters_by_sensor_and_time_and_keeps_the_newest() {
+        // Break caught: the sensor route ignores a bound, or drops the newest rows.
+        let store = SqliteHistoryStore::connect("sqlite::memory:")
+            .await
+            .expect("store");
+        for (at, value) in [(1_000, 50.0), (2_000, 60.0), (3_000, 70.0)] {
+            store
+                .insert_snapshot(
+                    at,
+                    &snapshot(vec![
+                        sensor("hwmon-coretemp-0-temp1", "Package id 0", value),
+                        sensor("hwmon-coretemp-0-temp2", "Core 0", value - 5.0),
+                    ]),
+                )
+                .await
+                .expect("thermal tick");
+        }
+        let read = async |since_ms, until_ms, limit, id| {
+            store
+                .read_history_sensors(
+                    HistoryQuery {
+                        since_ms,
+                        until_ms,
+                        limit,
+                    },
+                    id,
+                )
+                .await
+                .expect("sensor history")
+                .into_iter()
+                .map(|sample| (sample.captured_at_ms, sample.reading.value))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(read(None, None, None, None).await.len(), 6);
+        assert_eq!(
+            read(None, None, None, Some("hwmon-coretemp-0-temp1")).await,
+            [(1_000, 50.0), (2_000, 60.0), (3_000, 70.0)]
+        );
+        assert_eq!(
+            read(
+                Some(2_000),
+                Some(2_000),
+                None,
+                Some("hwmon-coretemp-0-temp2")
+            )
+            .await,
+            [(2_000, 55.0)]
+        );
+        assert_eq!(
+            read(None, None, Some(1), Some("hwmon-coretemp-0-temp1")).await,
+            [(3_000, 70.0)]
+        );
+        assert!(
+            read(None, None, None, Some("no-such-sensor"))
+                .await
+                .is_empty()
+        );
     }
 
     #[tokio::test]

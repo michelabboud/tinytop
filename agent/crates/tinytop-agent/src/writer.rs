@@ -18,17 +18,17 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use tinytop_collectors::{Collector, CollectorConfig, NativeCollector};
 use tinytop_store::{
-    DashboardSettings, DiskTransition, FreeBytesProvider, HistoryFilesystemSample,
-    HistoryGpuSample, HistoryMarker, HistoryMarkerType, HistoryOtelCoverage, HistoryPoint,
-    HistoryPointMode, HistoryPointsQuery, HistoryProcessCapture, HistoryQuery, HistorySample,
-    ProcessHistorySource, SqliteHistoryStore, SysinfoFreeBytes, SystemSnapshot,
-    apply_disk_measurement,
+    DashboardSettings, DiskTransition, FreeBytesProvider, HistoryAlertCoverage, HistoryCoverage,
+    HistoryFilesystemSample, HistoryGpuSample, HistoryMarker, HistoryMarkerType,
+    HistoryOtelCoverage, HistoryPoint, HistoryPointMode, HistoryPointsQuery, HistoryProcessCapture,
+    HistoryQuery, HistorySample, HistorySensorSample, ProcessHistorySource, ReplacedEnvVarName,
+    SqliteHistoryStore, SysinfoFreeBytes, SystemSnapshot, apply_disk_measurement,
     otel_settings::{OTEL_INTERVAL_SEC_RANGE, OtelSettings},
     resolve_history_point_source_with_poll,
     settings_transfer::{
@@ -42,10 +42,13 @@ use tokio::{
 };
 
 use crate::alerts::{self, AlertRuntime};
+use crate::host_guard::HostGuard;
 use crate::otel::{
     METRIC_REGISTRY, MetricDescriptor, OtelPipeline, OtelStatus, build_pipeline, disable_pipeline,
     parse_otlp_headers, record_failure, record_success,
 };
+use crate::redact::{redact_command, redact_samples, redact_snapshot};
+use crate::settings_token::{SettingsToken, constant_time_eq};
 
 const DEFAULT_WINDOW_SECONDS: i64 = 300;
 const DEFAULT_HISTORY_LIMIT: i64 = 120;
@@ -108,6 +111,7 @@ pub struct ServeOptions {
     pub dashboard_assets: DashboardAssets,
     pub embed_frame_ancestors: String,
     pub allow_remote: bool,
+    pub allowed_hosts: Vec<String>,
     pub auto_port: bool,
     pub disable_mcp: bool,
     pub disable_api: bool,
@@ -119,6 +123,9 @@ pub(crate) const UI_TOKEN_HEADER: &str = "x-tinytop-ui";
 pub(crate) struct InterfaceRuntime {
     mcp_setting: AtomicBool,
     external_api_setting: AtomicBool,
+    /// `redactionDefault`, held here so that a response from memory honours it
+    /// without a database read.
+    redaction_setting: AtomicBool,
     cli_disable_mcp: bool,
     cli_disable_api: bool,
     ui_token: String,
@@ -133,6 +140,7 @@ impl InterfaceRuntime {
         Self {
             mcp_setting: AtomicBool::new(settings.interfaces.mcp_enabled),
             external_api_setting: AtomicBool::new(settings.interfaces.external_api_enabled),
+            redaction_setting: AtomicBool::new(settings.redaction_default),
             cli_disable_mcp,
             cli_disable_api,
             ui_token: generate_ui_session_token(),
@@ -144,6 +152,12 @@ impl InterfaceRuntime {
             .store(settings.interfaces.mcp_enabled, Ordering::Relaxed);
         self.external_api_setting
             .store(settings.interfaces.external_api_enabled, Ordering::Relaxed);
+        self.redaction_setting
+            .store(settings.redaction_default, Ordering::Relaxed);
+    }
+
+    pub(crate) fn redacts_commands(&self) -> bool {
+        self.redaction_setting.load(Ordering::Relaxed)
     }
 
     pub(crate) fn is_mcp_enabled(&self) -> bool {
@@ -168,17 +182,6 @@ impl InterfaceRuntime {
         };
         constant_time_eq(provided.as_bytes(), self.ui_token.as_bytes())
     }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn generate_ui_session_token() -> String {
@@ -381,7 +384,10 @@ pub(crate) struct AppState {
     pub(crate) daemon: DaemonMetadata,
     embed_frame_ancestors: String,
     pub(crate) allow_remote: bool,
+    host_guard: Arc<HostGuard>,
     pub(crate) interfaces: Arc<InterfaceRuntime>,
+    /// The token, or why settings cannot be changed over HTTP.
+    settings_token: Arc<Result<SettingsToken, String>>,
     pub(crate) otel: Arc<Mutex<OtelStatus>>,
     pub(crate) alerts: Arc<AlertRuntime>,
     pub(crate) latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
@@ -494,6 +500,14 @@ struct HistoryGpusParams {
     limit: Option<i64>,
 }
 
+#[derive(Debug, Clone)]
+struct HistorySensorsParams {
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+    sensor: Option<String>,
+    limit: Option<i64>,
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HistoryProcessesParams {
@@ -526,6 +540,11 @@ struct HistoryFilesystemsResponse {
 #[derive(Debug, Serialize)]
 struct HistoryGpusResponse {
     gpus: Vec<HistoryGpuSample>,
+}
+
+#[derive(Debug, Serialize)]
+struct HistorySensorsResponse {
+    sensors: Vec<HistorySensorSample>,
 }
 
 #[derive(Debug, Serialize)]
@@ -643,6 +662,13 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         }
     };
 
+    for replaced in store.replaced_env_var_names().await.unwrap_or_default() {
+        eprintln!(
+            "tinytop: {} was set to {}, which is no longer accepted; using {} instead. Move the value to a TINYTOP_ variable and save its name in Settings.",
+            replaced.field, replaced.stored, replaced.used
+        );
+    }
+
     let effective_headless = options.headless || settings.mode == "headless";
     if !effective_headless && settings.mode == "api-only" {
         options.dashboard_assets = DashboardAssets::Disabled;
@@ -674,6 +700,17 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         }
     };
 
+    // Without a listener nobody can send a settings request.
+    let settings_token = if effective_headless {
+        Err("TinyTop runs without a listener".to_string())
+    } else {
+        let sqlite_url = options.sqlite_url.clone();
+        tokio::task::spawn_blocking(move || SettingsToken::load_or_create(&sqlite_url))
+            .await
+            .unwrap_or_else(|error| Err(format!("reading the settings token failed: {error}")))
+    };
+    let settings_token = Arc::new(settings_token);
+
     let (latest_snapshot, _) = watch::channel(None);
     let state = AppState {
         collector: Arc::new(Mutex::new(NativeCollector::default())),
@@ -683,11 +720,16 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         daemon: daemon_metadata(&options),
         embed_frame_ancestors: options.embed_frame_ancestors.clone(),
         allow_remote: options.allow_remote,
+        host_guard: Arc::new(HostGuard::new(
+            options.allow_remote,
+            options.allowed_hosts.clone(),
+        )),
         interfaces: Arc::new(InterfaceRuntime::new(
             &settings,
             options.disable_mcp,
             options.disable_api,
         )),
+        settings_token: Arc::clone(&settings_token),
         otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
         alerts: Arc::new(AlertRuntime::new()),
         latest_snapshot: Arc::new(latest_snapshot),
@@ -755,6 +797,15 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             println!("External JSON API: disabled (dashboard-only mode)");
         }
         println!("History database: {}", options.sqlite_url);
+        match settings_token.as_ref() {
+            Ok(token) => println!(
+                "Settings token: {} (print it with `tinytop token`)",
+                token.path.display()
+            ),
+            Err(reason) => {
+                eprintln!("tinytop: settings cannot be changed over HTTP: {reason}");
+            }
+        }
 
         axum::serve(listener, app)
             .with_graceful_shutdown(shutdown_signal())
@@ -790,6 +841,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
 }
 
 fn router(state: AppState) -> Router {
+    let needs_token = middleware::from_fn_with_state(state.clone(), require_settings_token);
     Router::new()
         .route("/health", get(health))
         .route("/snapshot/latest", get(latest_snapshot))
@@ -797,18 +849,33 @@ fn router(state: AppState) -> Router {
         .route("/history", get(history))
         .route("/version", get(version))
         .route("/api/version", get(version))
-        .route("/api/settings", get(get_settings).put(update_settings))
+        .route(
+            "/api/settings",
+            put(update_settings)
+                .route_layer(needs_token.clone())
+                .get(get_settings),
+        )
         .route("/api/otel/metrics", get(get_otel_metrics))
-        .route("/api/alerts/test", post(post_alert_test))
-        .route("/api/export/test", post(post_export_test))
+        .route(
+            "/api/alerts/test",
+            post(post_alert_test).route_layer(needs_token.clone()),
+        )
+        .route(
+            "/api/export/test",
+            post(post_export_test).route_layer(needs_token.clone()),
+        )
         .route("/api/settings/export", get(export_settings))
-        .route("/api/settings/import", post(import_settings))
+        .route(
+            "/api/settings/import",
+            post(import_settings).route_layer(needs_token),
+        )
         .route("/api/snapshot", get(latest_snapshot))
         .route("/api/history/coverage", get(history_coverage))
         .route("/api/history/points", get(history_points))
         .route("/api/history/markers", get(history_markers))
         .route("/api/history/filesystems", get(history_filesystems))
         .route("/api/history/gpus", get(history_gpus))
+        .route("/api/history/sensors", get(history_sensors))
         .route("/api/history/processes", get(history_processes))
         .route(
             "/mcp",
@@ -831,6 +898,10 @@ fn router(state: AppState) -> Router {
             state.clone(),
             enforce_external_api_gate,
         ))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            enforce_host_guard,
+        ))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
 }
@@ -839,6 +910,55 @@ fn is_external_api_gated_path(path: &str) -> bool {
     (path.starts_with("/api/") && path != "/api/version")
         || path.starts_with("/snapshot/")
         || path == "/history"
+}
+
+async fn enforce_host_guard(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match state.host_guard.check(request.method(), request.headers()) {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => no_store((
+            StatusCode::FORBIDDEN,
+            Json(ErrorResponse {
+                error: refusal.to_string(),
+            }),
+        )),
+    }
+}
+
+/// Guards the routes that change settings or make the daemon send data to a
+/// configured address. `code` lets the dashboard tell this refusal from the 401
+/// of a proxy in front of the daemon.
+async fn require_settings_token(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let token = match state.settings_token.as_ref() {
+        Ok(token) => token,
+        // Asking for a token would be useless: there is none that works.
+        Err(reason) => {
+            return no_store((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": format!("Settings cannot be changed over HTTP: {reason}. Restart TinyTop after fixing this."),
+                    "code": "settings_token_unavailable",
+                })),
+            ));
+        }
+    };
+    if token.permits(request.headers()) {
+        return next.run(request).await;
+    }
+    no_store((
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "error": "This request needs the settings token. Run `tinytop token` on this machine and send the result in the X-TinyTop-Token header.",
+            "code": "settings_token_required",
+        })),
+    ))
 }
 
 async fn enforce_external_api_gate(
@@ -1050,7 +1170,10 @@ async fn latest_snapshot(State(state): State<AppState>) -> Result<Response, Serv
     // `serve` collects once before binding, so this is normally populated for
     // every production request; the 503 covers only a pre-collection state.
     let snapshot = state.latest_snapshot.borrow().clone();
-    let snapshot = snapshot.ok_or(ServeError::NoSnapshotYet)?;
+    let mut snapshot = snapshot.ok_or(ServeError::NoSnapshotYet)?;
+    if state.interfaces.redacts_commands() {
+        redact_snapshot(Arc::make_mut(&mut snapshot));
+    }
     let envelope = SnapshotEnvelope {
         snapshot: snapshot.as_ref(),
         sampler: state.sampler_health_snapshot(),
@@ -1059,7 +1182,10 @@ async fn latest_snapshot(State(state): State<AppState>) -> Result<Response, Serv
 }
 
 async fn collect_snapshot(State(state): State<AppState>) -> Result<Response, ServeError> {
-    let sample = collect_and_store(&state).await?;
+    let mut sample = collect_and_store(&state).await?;
+    if state.interfaces.redacts_commands() {
+        redact_snapshot(&mut sample.snapshot);
+    }
     Ok(no_store(Json(sample.snapshot)).into_response())
 }
 
@@ -1067,13 +1193,29 @@ async fn history(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
 ) -> Result<Response, ServeError> {
-    let samples = read_history_with_backfill(&state, params).await?;
+    let mut samples = read_history_with_backfill(&state, params).await?;
+    if state.interfaces.redacts_commands() {
+        redact_samples(&mut samples);
+    }
     Ok(no_store(Json(HistoryResponse { samples })).into_response())
 }
 
 async fn history_coverage(State(state): State<AppState>) -> Result<Response, ServeError> {
     let settings = state.store.get_settings().await?;
     let mut coverage = state.store.history_coverage(&settings).await?;
+    add_delivery_coverage(&state, &settings, &mut coverage).await?;
+    Ok(no_store(Json(coverage)).into_response())
+}
+
+/// What the daemon knows about its own deliveries, which the store does not.
+pub(crate) async fn add_delivery_coverage(
+    state: &AppState,
+    settings: &DashboardSettings,
+    coverage: &mut HistoryCoverage,
+) -> Result<(), tinytop_store::StoreError> {
+    let replaced = state.store.replaced_env_var_names().await?;
+    let headers_note =
+        |field| replaced_headers_note(&replaced, field, |name| std::env::var_os(name).is_some());
     let status = state.otel.lock().await.clone();
     coverage.otel = Some(HistoryOtelCoverage {
         enabled: status.enabled,
@@ -1083,9 +1225,30 @@ async fn history_coverage(State(state): State<AppState>) -> Result<Response, Ser
         last_failure_ms: status.last_failure_ms,
         failures: status.failures,
         last_error: status.last_error,
+        headers_note: headers_note("otel.headersEnvVar"),
     });
-    coverage.alerts = Some(state.alerts.coverage(&settings.alerts));
-    Ok(no_store(Json(coverage)).into_response())
+    coverage.alerts = Some(HistoryAlertCoverage {
+        headers_note: headers_note("alerts.headersEnvVar"),
+        ..state.alerts.coverage(&settings.alerts)
+    });
+    Ok(())
+}
+
+/// Alerts and metrics are sent without headers when their variable is not set.
+/// That is normal for a receiver that needs none, but not when an upgrade
+/// replaced the variable's name (ADR 0044).
+fn replaced_headers_note(
+    replaced: &[ReplacedEnvVarName],
+    field: &str,
+    is_set: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let entry = replaced.iter().find(|entry| entry.field == field)?;
+    (!is_set(&entry.used)).then(|| {
+        format!(
+            "sent without headers: the variable {} is no longer accepted and {} is not set",
+            entry.stored, entry.used
+        )
+    })
 }
 
 /// Sends one test alert to the SAVED webhook configuration, even while alerts
@@ -1158,6 +1321,9 @@ async fn post_export_test(State(state): State<AppState>) -> Result<Response, Ser
             captured_at_ms: now,
             snapshot: (*latest).clone(),
         });
+    }
+    if settings.redaction_default {
+        redact_samples(&mut samples);
     }
     let hostname = samples
         .last()
@@ -1264,13 +1430,35 @@ async fn history_gpus(
     Ok(no_store(Json(HistoryGpusResponse { gpus })).into_response())
 }
 
+async fn history_sensors(
+    State(state): State<AppState>,
+    RawQuery(raw_query): RawQuery,
+) -> Result<Response, ServeError> {
+    let params = parse_history_sensors_params(raw_query.as_deref())?;
+    let query = detail_history_query(params.since_ms, params.until_ms, params.limit);
+    let sensors = state
+        .store
+        .read_history_sensors(query, params.sensor.as_deref())
+        .await?;
+    Ok(no_store(Json(HistorySensorsResponse { sensors })).into_response())
+}
+
 async fn history_processes(
     State(state): State<AppState>,
     RawQuery(raw_query): RawQuery,
 ) -> Result<Response, ServeError> {
     let params = parse_history_processes_params(raw_query.as_deref())?;
     let query = detail_history_query(params.since_ms, params.until_ms, params.limit);
-    let history = state.store.read_history_processes(query).await?;
+    let mut history = state.store.read_history_processes(query).await?;
+    if state.interfaces.redacts_commands() {
+        for process in history
+            .captures
+            .iter_mut()
+            .flat_map(|capture| &mut capture.processes)
+        {
+            process.command = redact_command(&process.command);
+        }
+    }
     Ok(no_store(Json(HistoryProcessesResponse {
         source: history.source,
         captures: history.captures,
@@ -2081,7 +2269,10 @@ fn spawn_auto_export_loop_with_shutdown(
                                 })
                                 .await
                             {
-                                Ok(samples) if !samples.is_empty() => {
+                                Ok(mut samples) if !samples.is_empty() => {
+                                    if settings.redaction_default {
+                                        redact_samples(&mut samples);
+                                    }
                                     let hostname = samples
                                         .last()
                                         .map(|s| s.snapshot.identity.hostname.clone())
@@ -2273,21 +2464,44 @@ fn parse_history_gpus_params(raw_query: Option<&str>) -> Result<HistoryGpusParam
         adapter: query_string(&pairs, "adapter", &["adapter"])?,
         limit: query_i64(&pairs, "limit", &["limit"])?,
     };
-    if let Some(limit) = params.limit
+    check_detail_bounds(params.since_ms, params.until_ms, params.limit)?;
+    Ok(params)
+}
+
+fn parse_history_sensors_params(
+    raw_query: Option<&str>,
+) -> Result<HistorySensorsParams, ServeError> {
+    let pairs = parse_query_pairs(raw_query)?;
+    let params = HistorySensorsParams {
+        since_ms: query_i64(&pairs, "sinceMs", &["sinceMs", "since_ms"])?,
+        until_ms: query_i64(&pairs, "untilMs", &["untilMs", "until_ms"])?,
+        sensor: query_string(&pairs, "sensor", &["sensor"])?,
+        limit: query_i64(&pairs, "limit", &["limit"])?,
+    };
+    check_detail_bounds(params.since_ms, params.until_ms, params.limit)?;
+    Ok(params)
+}
+
+fn check_detail_bounds(
+    since_ms: Option<i64>,
+    until_ms: Option<i64>,
+    limit: Option<i64>,
+) -> Result<(), ServeError> {
+    if let Some(limit) = limit
         && !(1..=10_000).contains(&limit)
     {
         return Err(invalid_query(format!(
             "limit must be between 1 and 10000; observed {limit}"
         )));
     }
-    if let (Some(since_ms), Some(until_ms)) = (params.since_ms, params.until_ms)
+    if let (Some(since_ms), Some(until_ms)) = (since_ms, until_ms)
         && since_ms > until_ms
     {
         return Err(invalid_query(format!(
             "sinceMs must be less than or equal to untilMs; observed sinceMs={since_ms}, untilMs={until_ms}"
         )));
     }
-    Ok(params)
+    Ok(())
 }
 
 fn parse_history_processes_params(
@@ -2677,6 +2891,7 @@ impl From<std::time::SystemTimeError> for ServeError {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::settings_token::SETTINGS_TOKEN_HEADER;
     use axum::{
         body::Body,
         http::{Request, StatusCode},
@@ -2832,6 +3047,8 @@ pub(crate) mod tests {
             .collect()
     }
 
+    const TEST_SETTINGS_TOKEN: &str = "test-settings-token-0123456789abcdef";
+
     pub(crate) async fn test_state(prefix: &str) -> (TempDatabase, AppState) {
         let fixture = TempDatabase::new(prefix);
         let store = SqliteHistoryStore::connect(&fixture.url)
@@ -2871,6 +3088,8 @@ pub(crate) mod tests {
             },
             embed_frame_ancestors: "'self'".to_string(),
             allow_remote: false,
+            host_guard: Arc::new(HostGuard::default()),
+            settings_token: Arc::new(Ok(SettingsToken::from_value(TEST_SETTINGS_TOKEN))),
             interfaces: Arc::new(InterfaceRuntime::new(&settings, false, false)),
             otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
             alerts: Arc::new(AlertRuntime::new()),
@@ -2931,6 +3150,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("POST")
                     .uri(uri)
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         serde_json::to_vec(&body).expect("request body should serialize"),
@@ -2956,6 +3176,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri(uri)
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         serde_json::to_vec(&body).expect("request body should serialize"),
@@ -3168,6 +3389,63 @@ pub(crate) mod tests {
             body,
             json!({ "error": "sinceMs must be less than or equal to untilMs; observed sinceMs=200, untilMs=100" })
         );
+    }
+
+    #[tokio::test]
+    async fn history_sensors_route_serves_stored_readings_and_checks_its_bounds() {
+        // Break caught: stored temperatures have no route, or a bad bound reads as empty.
+        let (_fixture, state) = test_state("sensors-route").await;
+        let mut snapshot = collect_and_store(&state)
+            .await
+            .expect("collection")
+            .snapshot;
+        snapshot.sensors = vec![tinytop_types::SensorReading {
+            stable_id: "hwmon-coretemp-0-temp1".to_string(),
+            chip: "coretemp".to_string(),
+            kind: tinytop_types::SensorKind::Temp,
+            label: "Package id 0".to_string(),
+            value: 61.5,
+            max: Some(100.0),
+            crit: None,
+        }];
+        state
+            .store
+            .insert_snapshot(5_000, &snapshot)
+            .await
+            .expect("thermal sample");
+
+        let (status, body) = request_json(
+            router(state.clone()),
+            "/api/history/sensors?sensor=hwmon-coretemp-0-temp1&sinceMs=5000&untilMs=5000",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            body,
+            json!({ "sensors": [{
+                "capturedAtMs": 5_000,
+                "stableId": "hwmon-coretemp-0-temp1",
+                "chip": "coretemp",
+                "kind": "temp",
+                "label": "Package id 0",
+                "value": 61.5,
+                "max": 100.0
+            }] })
+        );
+
+        let (status, body) =
+            request_json(router(state.clone()), "/api/history/sensors?limit=0").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body["error"],
+            "limit must be between 1 and 10000; observed 0"
+        );
+        let (status, _) = request_json(
+            router(state),
+            "/api/history/sensors?sinceMs=200&untilMs=100",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
@@ -3601,6 +3879,202 @@ pub(crate) mod tests {
             .put_settings(&settings)
             .await
             .expect("alert settings should save");
+    }
+
+    #[tokio::test]
+    async fn every_route_refuses_a_foreign_host_and_writes_refuse_a_foreign_origin() {
+        // Break caught: a page on another host name reaches the loopback API.
+        let (_fixture, state) = test_state("host-guard").await;
+        let app = router(state);
+        let request = |method: &str, uri: &str, host: &str, origin: Option<&str>| {
+            let mut builder = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::HOST, host)
+                .header(header::CONTENT_TYPE, "application/json");
+            if let Some(origin) = origin {
+                builder = builder.header(header::ORIGIN, origin);
+            }
+            builder
+                .body(Body::from("{}"))
+                .expect("request should build")
+        };
+        for (method, uri) in [
+            ("GET", "/"),
+            ("GET", "/health"),
+            ("GET", "/api/settings"),
+            ("PUT", "/api/settings"),
+            ("POST", "/api/export/test"),
+            ("POST", "/mcp"),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(request(method, uri, "dashboard.example:4274", None))
+                .await
+                .expect("router request should complete");
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {uri}");
+        }
+        let response = app
+            .clone()
+            .oneshot(request(
+                "PUT",
+                "/api/settings",
+                "127.0.0.1:4274",
+                Some("https://dashboard.example"),
+            ))
+            .await
+            .expect("router request should complete");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let response = app
+            .oneshot(request("GET", "/api/settings", "localhost:4274", None))
+            .await
+            .expect("router request should complete");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_rewrites_host_still_needs_its_public_name_listed_to_save() {
+        // Break caught: behind nginx's default configuration `Host` is loopback
+        // and `Origin` is the public name, and the refusal blamed the host name.
+        let (_fixture, mut state) = test_state("proxy-origin").await;
+        let settings = serde_json::to_string(&state.store.get_settings().await.expect("settings"))
+            .expect("settings JSON");
+        let save = |state: &AppState, origin: &str| {
+            let request = Request::builder()
+                .method("PUT")
+                .uri("/api/settings")
+                .header(header::HOST, "127.0.0.1:4274")
+                .header(header::ORIGIN, origin)
+                .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(settings.clone()))
+                .expect("request should build");
+            let app = router(state.clone());
+            async move {
+                let response = app.oneshot(request).await.expect("response");
+                let status = response.status();
+                let bytes = response.into_body().collect().await.expect("body");
+                let body: JsonValue = serde_json::from_slice(&bytes.to_bytes()).expect("JSON");
+                (status, body)
+            }
+        };
+
+        let (status, body) = save(&state, "https://mon.example").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let error = body["error"].as_str().expect("message");
+        assert!(error.contains("https://mon.example"), "{error}");
+        assert!(error.contains("--allowed-host"), "{error}");
+        assert!(!error.contains("This host name"), "{error}");
+
+        state.host_guard = Arc::new(HostGuard::new(false, vec!["mon.example".to_string()]));
+        let (status, body) = save(&state, "https://mon.example").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _) = save(&state, "https://other.example").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn put_settings_refuses_a_credential_variable_of_another_program() {
+        // Break caught: a settings write picks which daemon variable is sent out.
+        let (_fixture, state) = test_state("put-foreign-env-name").await;
+        let mut payload =
+            serde_json::to_value(state.store.get_settings().await.expect("default settings"))
+                .expect("settings should serialize");
+        payload["export"]["azureSasEnv"] = json!("OTHER_APP_TOKEN");
+        let (status, body) = put_json(router(state), "/api/settings", payload).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            body["error"],
+            "export.azureSasEnv must match ^TINYTOP_[A-Z0-9_]+$"
+        );
+    }
+
+    #[tokio::test]
+    async fn alert_switches_are_saved_and_must_be_booleans() {
+        let (_fixture, state) = test_state("alert-switches").await;
+        let mut payload = serde_json::to_value(state.store.get_settings().await.expect("settings"))
+            .expect("settings should serialize");
+        assert_eq!(payload["alerts"]["disks"], true);
+        assert_eq!(payload["alerts"]["temperature"], false);
+        payload["alerts"]["disks"] = json!(false);
+        payload["alerts"]["temperature"] = json!(true);
+        let (status, body) =
+            put_json(router(state.clone()), "/api/settings", payload.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["alerts"]["disks"], false);
+        assert_eq!(body["alerts"]["temperature"], true);
+
+        payload["alerts"]["temperature"] = json!("yes");
+        let (status, body) = put_json(router(state), "/api/settings", payload).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[tokio::test]
+    async fn import_refuses_a_credential_variable_of_another_program() {
+        // ADR 0044, decision 5: a stored name is replaced, an imported one is refused.
+        let (_fixture, state) = test_state("import-foreign-env-name").await;
+        let previous = state.store.get_settings().await.expect("settings");
+        for uri in ["/api/settings/import?dryRun=true", "/api/settings/import"] {
+            let mut candidate = serde_json::to_value(&previous).expect("settings JSON");
+            candidate["alerts"]["headersEnvVar"] = json!("OTHER_APP_TOKEN");
+            let document = json!({ "tinytopConfigVersion": 1, "settings": candidate });
+            let (status, body) = post_json(router(state.clone()), uri, document).await;
+            assert!(
+                body.to_string()
+                    .contains("alerts.headersEnvVar must match ^TINYTOP_[A-Z0-9_]+$"),
+                "{uri}: {status} {body}"
+            );
+            if !uri.contains("dryRun") {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            }
+        }
+        assert_eq!(
+            state.store.get_settings().await.expect("settings"),
+            previous
+        );
+    }
+
+    #[tokio::test]
+    async fn coverage_says_when_a_replaced_headers_variable_is_not_set() {
+        // Break caught: after an upgrade, alerts and metrics go out without
+        // their headers and nothing but the startup log says so.
+        let (fixture, state) = test_state("replaced-headers").await;
+        save_alert_settings(&state, "http://127.0.0.1:1/hook", true).await;
+        let (_, body) = request_json(router(state.clone()), "/api/history/coverage").await;
+        assert!(body["alerts"].get("headersNote").is_none(), "{body}");
+        assert!(body["otel"].get("headersNote").is_none(), "{body}");
+
+        let pool = sqlx::SqlitePool::connect(&fixture.url).await.expect("pool");
+        sqlx::query(
+            "UPDATE app_settings SET value_json = json_set(value_json, '$.alerts.headersEnvVar', 'MY_HOOK_HEADERS', '$.otel.headersEnvVar', 'MY_OTEL_HEADERS') WHERE setting_key = 'dashboard'",
+        )
+        .execute(&pool)
+        .await
+        .expect("older document should be written");
+        pool.close().await;
+
+        let (status, body) = request_json(router(state.clone()), "/api/history/coverage").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for (block, stored, used) in [
+            ("alerts", "MY_HOOK_HEADERS", "TINYTOP_ALERT_WEBHOOK_HEADERS"),
+            ("otel", "MY_OTEL_HEADERS", "TINYTOP_OTEL_HEADERS"),
+        ] {
+            let note = body[block]["headersNote"].as_str().expect("a note");
+            assert!(note.contains(stored) && note.contains(used), "{note}");
+        }
+    }
+
+    #[test]
+    fn a_replaced_variable_that_is_set_needs_no_note() {
+        let replaced = [ReplacedEnvVarName {
+            field: "alerts.headersEnvVar",
+            stored: "MY_HOOK_HEADERS".to_string(),
+            used: "TINYTOP_ALERT_WEBHOOK_HEADERS".to_string(),
+        }];
+        let note = |field, set| replaced_headers_note(&replaced, field, |_| set);
+        assert!(note("alerts.headersEnvVar", false).is_some());
+        assert_eq!(note("alerts.headersEnvVar", true), None);
+        assert_eq!(note("otel.headersEnvVar", false), None);
     }
 
     #[tokio::test]
@@ -4695,6 +5169,304 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn redaction_setting_covers_every_response_that_carries_a_command() {
+        const SECRET: &str = "hunter2";
+        let (fixture, state) = test_state("redaction").await;
+        let now = now_ms().expect("test time");
+        let mut sample = insert_fixture_snapshot(&state.store, now - 60_000).await;
+        sample.snapshot.processes[0].command = format!("worker --password {SECRET} --port 80");
+        state
+            .store
+            .insert_snapshot(now - 30_000, &sample.snapshot)
+            .await
+            .expect("snapshot should insert");
+        state
+            .latest_snapshot
+            .send_replace(Some(Arc::new(sample.snapshot)));
+        let uris = [
+            "/api/snapshot".to_string(),
+            "/snapshot/latest".to_string(),
+            format!("/api/history?sinceMs={}&untilMs={now}", now - 90_000),
+            format!("/history?sinceMs={}&untilMs={now}", now - 90_000),
+            format!(
+                "/api/history/processes?sinceMs={}&untilMs={now}",
+                now - 90_000
+            ),
+        ];
+
+        for uri in &uris {
+            let (status, body) = request_json(router(state.clone()), uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            assert!(body.to_string().contains(SECRET), "{uri}: {body}");
+        }
+
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.redaction_default = true;
+        let (status, body) = put_json(
+            router(state.clone()),
+            "/api/settings",
+            serde_json::to_value(&settings).expect("settings JSON"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        // The rows were stored before the switch, so this also covers history.
+        for uri in &uris {
+            let (status, body) = request_json(router(state.clone()), uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            let body = body.to_string();
+            assert!(!body.contains(SECRET), "{uri}: {body}");
+            assert!(
+                body.contains("worker --password [redacted] --port 80"),
+                "{uri}: {body}"
+            );
+        }
+
+        // MCP: the text filter must not find what the result hides.
+        for (filter, matches) in [("--password", 1), (SECRET, 0)] {
+            let (status, body) = post_json(
+                router(state.clone()),
+                "/mcp",
+                json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": "get_top_processes", "arguments": { "filter": filter } }
+                }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let result = &body["result"]["structuredContent"];
+            let processes = result["processes"].as_array().expect("processes");
+            assert_eq!(processes.len(), matches, "{filter}: {result}");
+            assert!(!result.to_string().contains(SECRET), "{result}");
+        }
+
+        // A pushed export.
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.export.destination = "local".to_string();
+        settings.export.local_dir = fixture.directory.join("exports").display().to_string();
+        settings.export.format = "json".to_string();
+        settings.export.compression = "none".to_string();
+        state.store.put_settings(&settings).await.expect("save");
+        let (status, receipt) =
+            post_json(router(state.clone()), "/api/export/test", json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{receipt}");
+        let exported =
+            std::fs::read_to_string(receipt["location"].as_str().expect("location")).expect("file");
+        assert!(!exported.contains(SECRET));
+        assert!(exported.contains("worker --password [redacted] --port 80"));
+
+        // The database keeps what was collected.
+        let stored = state
+            .store
+            .read_history(HistoryQuery {
+                since_ms: Some(now - 90_000),
+                until_ms: Some(now),
+                limit: Some(10),
+            })
+            .await
+            .expect("history");
+        assert!(
+            serde_json::to_string(&stored)
+                .expect("history JSON")
+                .contains(SECRET)
+        );
+    }
+
+    #[tokio::test]
+    async fn the_scheduled_export_is_redacted() {
+        const SECRET: &str = "hunter2";
+        let (fixture, state) = test_state("scheduled-redaction").await;
+        let now = now_ms().expect("test time");
+        let mut sample = insert_fixture_snapshot(&state.store, now - 60_000).await;
+        sample.snapshot.processes[0].command = format!("worker --password {SECRET} --port 80");
+        state
+            .store
+            .insert_snapshot(now - 30_000, &sample.snapshot)
+            .await
+            .expect("snapshot should insert");
+        let exports = fixture.directory.join("exports");
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.redaction_default = true;
+        settings.export.enabled = true;
+        settings.export.destination = "local".to_string();
+        settings.export.local_dir = exports.display().to_string();
+        settings.export.format = "json".to_string();
+        settings.export.compression = "none".to_string();
+        state.store.put_settings(&settings).await.expect("save");
+
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let export_loop = spawn_auto_export_loop_with_shutdown(state, shutdown_rx);
+        let exported = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                // The file sits in folders named after the host and the date.
+                let mut path = exports.clone();
+                while let Some(entry) = std::fs::read_dir(&path)
+                    .ok()
+                    .and_then(|mut entries| entries.next()?.ok())
+                {
+                    path = entry.path();
+                }
+                let written = std::fs::read_to_string(&path).ok();
+                // The file is complete once it parses.
+                if let Some(text) = written
+                    && serde_json::from_str::<JsonValue>(&text).is_ok()
+                {
+                    return text;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the scheduled export should write a file");
+        shutdown.send(true).expect("shutdown");
+        export_loop.await.expect("export loop");
+
+        assert!(!exported.contains(SECRET));
+        assert!(exported.contains("worker --password [redacted] --port 80"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_requested_collection_is_redacted() {
+        struct Busy(std::process::Child);
+        impl Drop for Busy {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let secret = format!("hunter2-{}", std::process::id());
+        let flag = format!("--probe-{}-password", std::process::id());
+        // It has to use the processor to be among the listed processes.
+        let _busy = Busy(
+            std::process::Command::new("sh")
+                .args(["-c", "while :; do :; done", "probe", &flag, &secret])
+                .spawn()
+                .expect("probe process"),
+        );
+        let (_fixture, state) = test_state("collect-redaction").await;
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.top_process_count = tinytop_store::MAX_TOP_PROCESS_COUNT;
+        let mut collect_until = async |redact: bool, wanted: String| {
+            settings.redaction_default = redact;
+            let document = serde_json::to_value(&settings).expect("settings JSON");
+            let (status, body) = put_json(router(state.clone()), "/api/settings", document).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            for _ in 0..60 {
+                let (status, body) = request_json(router(state.clone()), "/snapshot/collect").await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let body = body.to_string();
+                assert!(!redact || !body.contains(&secret), "the secret got out");
+                if body.contains(&wanted) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            panic!("the probe process was never listed as {wanted:?}");
+        };
+        collect_until(false, format!("{flag} {secret}")).await;
+        collect_until(true, format!("{flag} [redacted]")).await;
+    }
+
+    #[tokio::test]
+    async fn settings_change_only_with_the_token() {
+        let (_fixture, state) = test_state("settings-token").await;
+        let before = state.store.get_settings().await.expect("settings");
+        let mut changed = before.clone();
+        changed.top_process_count = 7;
+        let changed = serde_json::to_string(&changed).expect("settings JSON");
+        let send = |method: &'static str, uri: &'static str, token: Option<&'static str>| {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json")
+                // The dashboard's page token is not enough: any local process
+                // can read it from the served page.
+                .header(UI_TOKEN_HEADER, state.interfaces.ui_token());
+            if let Some(token) = token {
+                request = request.header(SETTINGS_TOKEN_HEADER, token);
+            }
+            let request = request
+                .body(Body::from(changed.clone()))
+                .expect("request should build");
+            let app = router(state.clone());
+            async move {
+                let response = app.oneshot(request).await.expect("response");
+                let status = response.status();
+                let bytes = response.into_body().collect().await.expect("body");
+                (
+                    status,
+                    serde_json::from_slice::<JsonValue>(&bytes.to_bytes()).expect("JSON"),
+                )
+            }
+        };
+
+        for (method, uri) in [
+            ("PUT", "/api/settings"),
+            ("POST", "/api/settings/import"),
+            ("POST", "/api/settings/import?dryRun=true"),
+            ("POST", "/api/alerts/test"),
+            ("POST", "/api/export/test"),
+        ] {
+            for token in [None, Some(""), Some("test-settings-token")] {
+                let (status, body) = send(method, uri, token).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}: {body}");
+                assert_eq!(body["code"], "settings_token_required");
+                assert!(!body.to_string().contains(TEST_SETTINGS_TOKEN));
+            }
+            let (status, body) = send(method, uri, Some(TEST_SETTINGS_TOKEN)).await;
+            assert_ne!(status, StatusCode::UNAUTHORIZED, "{method} {uri}: {body}");
+        }
+        assert_eq!(
+            state
+                .store
+                .get_settings()
+                .await
+                .expect("settings")
+                .top_process_count,
+            7,
+            "the request with the token should have been applied"
+        );
+
+        // Reading stays open, and other refusals keep their status.
+        for (method, uri, expected) in [
+            ("GET", "/api/settings", StatusCode::OK),
+            ("GET", "/api/settings/export", StatusCode::OK),
+            ("DELETE", "/api/settings", StatusCode::METHOD_NOT_ALLOWED),
+            ("GET", "/api/alerts/test", StatusCode::METHOD_NOT_ALLOWED),
+            ("POST", "/api/missing", StatusCode::NOT_FOUND),
+        ] {
+            let (status, body) = send(method, uri, None).await;
+            assert_eq!(status, expected, "{method} {uri}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_usable_token_every_settings_route_says_why() {
+        let (_fixture, mut state) = test_state("no-settings-token").await;
+        state.settings_token = Arc::new(Err("cannot create /data/x.token: denied".to_string()));
+        for uri in [
+            "/api/settings/import",
+            "/api/settings/import?dryRun=true",
+            "/api/alerts/test",
+            "/api/export/test",
+        ] {
+            let (status, body) = post_json(router(state.clone()), uri, json!({})).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+            assert_eq!(body["code"], "settings_token_unavailable");
+            let error = body["error"].as_str().expect("message");
+            assert!(
+                error.contains("cannot create /data/x.token: denied"),
+                "{error}"
+            );
+        }
+        let (status, _) = put_json(router(state.clone()), "/api/settings", json!({})).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let (status, _) = request_json(router(state), "/api/settings").await;
+        assert_eq!(status, StatusCode::OK, "reading stays open");
+    }
+
+    #[tokio::test]
     async fn processes_endpoint_groups_by_capture_time() {
         let (_fixture, state) = test_state("processes").await;
         let now = now_ms().expect("test time");
@@ -4981,6 +5753,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri("/api/settings")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(
                         serde_json::to_vec(&settings).expect("request body should serialize"),
@@ -5298,6 +6071,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri("/api/settings")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(huge_payload))
                     .expect("request"),
@@ -5372,7 +6146,7 @@ pub(crate) mod tests {
         let list_json: JsonValue = serde_json::from_slice(&list_bytes).expect("json");
         assert_eq!(
             list_json["result"]["tools"].as_array().map(Vec::len),
-            Some(7)
+            Some(8)
         );
         assert_eq!(
             list_json["result"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
@@ -5559,6 +6333,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri("/api/settings")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(serde_json::to_vec(&settings).expect("json")))
                     .expect("put request"),
@@ -5656,6 +6431,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("PUT")
                     .uri("/api/settings")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .header(header::CONTENT_TYPE, "application/json")
                     .header(UI_TOKEN_HEADER, &ui_token)
                     .body(Body::from(serde_json::to_vec(&settings).expect("json")))
@@ -5740,6 +6516,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/api/export/test")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .body(Body::empty())
                     .expect("invalid export test req"),
             )
@@ -5761,6 +6538,7 @@ pub(crate) mod tests {
                 Request::builder()
                     .method("POST")
                     .uri("/api/export/test")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
                     .body(Body::empty())
                     .expect("ok export test req"),
             )

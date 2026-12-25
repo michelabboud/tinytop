@@ -35,7 +35,8 @@ use tinytop_store::{
     resolve_history_point_source_with_poll,
 };
 
-use crate::writer::{AppState, product_version};
+use crate::redact::redact_snapshot;
+use crate::writer::{AppState, add_delivery_coverage, product_version};
 
 pub const LATEST_PROTOCOL_VERSION: &str = "2026-07-28";
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
@@ -53,7 +54,7 @@ const META_PROTOCOL_VERSION_KEY: &str = "io.modelcontextprotocol/protocolVersion
 const META_SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
 const SERVER_NAME: &str = "tinytop";
 const SERVER_TITLE: &str = "TinyTop Workstation Monitor";
-const SERVER_INSTRUCTIONS: &str = "Read-only local workstation telemetry and SQLite history server. Use get_system_snapshot or get_health first for an overview, then drill into get_top_processes, get_filesystems, get_gpu_status, get_history_points, or get_history_markers.";
+const SERVER_INSTRUCTIONS: &str = "Read-only local workstation telemetry and SQLite history server. Use get_system_snapshot or get_health first for an overview, then drill into get_top_processes, get_filesystems, get_gpu_status, get_history_points, get_history_sensors, or get_history_markers.";
 
 const JSONRPC_PARSE_ERROR: i64 = -32700;
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
@@ -752,6 +753,34 @@ fn tool_definitions() -> Vec<JsonValue> {
             }
         }),
         json!({
+            "name": "get_history_sensors",
+            "title": "Get Temperature History",
+            "description": "Return stored hardware sensor readings (temperatures in °C) over a recent window, oldest first. Empty unless thermals are enabled in Settings. When truncated is true, only the newest readings in the window are returned.",
+            "annotations": read_only_annotations(),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "windowMinutes": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 525600,
+                        "description": "Lookback window in minutes (default: 60)"
+                    },
+                    "sensor": {
+                        "type": "string",
+                        "description": "Exact stableId of one sensor, as listed under sensors in get_system_snapshot"
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2000,
+                        "description": "Maximum readings to return (default: 240)"
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "get_history_markers",
             "title": "Get Timeline Markers",
             "description": "Return timeline events (daemon starts, settings changes, disk pressure/recovery, migrations, and coverage gaps).",
@@ -901,7 +930,31 @@ fn now_epoch_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// The live snapshot as MCP clients see it. Redacting here, before a tool filters
+/// processes by text, keeps a filter from matching what the result hides.
 async fn current_snapshot(backend: &McpBackend) -> Result<SystemSnapshot, String> {
+    let mut snapshot = live_snapshot(backend).await?;
+    if redacts_commands(backend).await? {
+        redact_snapshot(&mut snapshot);
+    }
+    Ok(snapshot)
+}
+
+async fn redacts_commands(backend: &McpBackend) -> Result<bool, String> {
+    match backend {
+        McpBackend::Daemon(state) => Ok(state.interfaces.redacts_commands()),
+        McpBackend::Standalone {
+            store: Some(store), ..
+        } => store
+            .get_settings()
+            .await
+            .map(|settings| settings.redaction_default)
+            .map_err(|e| format!("failed to read settings: {e}")),
+        McpBackend::Standalone { store: None, .. } => Ok(false),
+    }
+}
+
+async fn live_snapshot(backend: &McpBackend) -> Result<SystemSnapshot, String> {
     match backend {
         McpBackend::Daemon(state) => {
             if let Some(snap) = state.latest_snapshot.borrow().clone() {
@@ -934,17 +987,9 @@ async fn current_health(backend: &McpBackend) -> Result<JsonValue, String> {
                 .history_coverage(&settings)
                 .await
                 .map_err(|e| format!("failed to read coverage: {e}"))?;
-            let otel = state.otel.lock().await.clone();
-            coverage.otel = Some(tinytop_store::HistoryOtelCoverage {
-                enabled: otel.enabled,
-                endpoint: otel.endpoint,
-                interval_sec: otel.interval_sec,
-                last_success_ms: otel.last_success_ms,
-                last_failure_ms: otel.last_failure_ms,
-                failures: otel.failures,
-                last_error: otel.last_error,
-            });
-            coverage.alerts = Some(state.alerts.coverage(&settings.alerts));
+            add_delivery_coverage(state, &settings, &mut coverage)
+                .await
+                .map_err(|e| format!("failed to read coverage: {e}"))?;
             Ok(json!({
                 "status": "ok",
                 "version": product_version(),
@@ -1311,6 +1356,54 @@ async fn call_tool(backend: &McpBackend, name: &str, args: &JsonValue) -> JsonVa
                     "resolutionMs": resolved.resolution_ms(settings.poll_interval_ms),
                     "pointCount": points.len(),
                     "points": points,
+                }),
+            )
+        }
+        "get_history_sensors" => {
+            let store = match backend {
+                McpBackend::Daemon(state) => Some(&state.store),
+                McpBackend::Standalone { store, .. } => store.as_ref(),
+            };
+            let Some(store) = store else {
+                return tool_err("No SQLite history database is open in standalone mode.");
+            };
+            let window_minutes = args
+                .get("windowMinutes")
+                .and_then(JsonValue::as_i64)
+                .unwrap_or(60)
+                .clamp(1, 525_600);
+            let limit = args
+                .get("limit")
+                .and_then(JsonValue::as_i64)
+                .unwrap_or(240)
+                .clamp(1, 2000);
+            let sensor = args.get("sensor").and_then(JsonValue::as_str);
+            let now = now_epoch_ms();
+            // One reading past the limit tells whether the window held more.
+            let query = HistoryQuery {
+                since_ms: Some(now.saturating_sub(window_minutes.saturating_mul(60_000))),
+                until_ms: Some(now),
+                limit: Some(limit.saturating_add(1)),
+            };
+            let mut readings = match store.read_history_sensors(query, sensor).await {
+                Ok(readings) => readings,
+                Err(err) => return tool_err(format!("failed to read sensor history: {err}")),
+            };
+            let truncated = i64::try_from(readings.len()).unwrap_or(i64::MAX) > limit;
+            if truncated {
+                readings.remove(0);
+            }
+            let summary = format!(
+                "Returned {} sensor reading(s) over {window_minutes}m",
+                readings.len()
+            );
+            tool_ok(
+                summary,
+                json!({
+                    "windowMinutes": window_minutes,
+                    "readingCount": readings.len(),
+                    "truncated": truncated,
+                    "readings": readings,
                 }),
             )
         }
@@ -1695,7 +1788,7 @@ mod tests {
     #[test]
     fn all_tool_definitions_have_valid_schemas_and_read_only_annotations() {
         let tools = tool_definitions();
-        assert_eq!(tools.len(), 7);
+        assert_eq!(tools.len(), 8);
         for tool in &tools {
             assert!(_schema_is_object(tool), "invalid schema for {tool}");
             assert_eq!(
@@ -1709,6 +1802,49 @@ mod tests {
                 Some(false)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn sensor_history_tool_returns_stored_readings_and_says_when_it_truncates() {
+        // Break caught: stored temperatures are unreachable over MCP.
+        let store = SqliteHistoryStore::connect("sqlite::memory:")
+            .await
+            .expect("store");
+        let mut snapshot = NativeCollector::default().collect().expect("snapshot");
+        let now = now_epoch_ms();
+        for (age_ms, value) in [(3_000, 50.0), (2_000, 55.0), (1_000, 60.0)] {
+            snapshot.sensors = vec![tinytop_types::SensorReading {
+                stable_id: "hwmon-coretemp-0-temp1".to_string(),
+                chip: "coretemp".to_string(),
+                kind: tinytop_types::SensorKind::Temp,
+                label: "Package id 0".to_string(),
+                value,
+                max: None,
+                crit: None,
+            }];
+            store
+                .insert_snapshot(now - age_ms, &snapshot)
+                .await
+                .expect("thermal sample");
+        }
+        let backend = McpBackend::Standalone {
+            collector: Box::new(tokio::sync::Mutex::new(NativeCollector::default())),
+            store: Some(store),
+        };
+
+        let all = call_tool(&backend, "get_history_sensors", &json!({})).await;
+        assert_eq!(all["isError"], false, "{all}");
+        let result = &all["structuredContent"];
+        assert_eq!(result["readingCount"], 3);
+        assert_eq!(result["truncated"], false);
+        assert_eq!(result["readings"][0]["value"], 50.0);
+        assert_eq!(result["readings"][2]["stableId"], "hwmon-coretemp-0-temp1");
+
+        let newest = call_tool(&backend, "get_history_sensors", &json!({ "limit": 1 })).await;
+        let result = &newest["structuredContent"];
+        assert_eq!(result["readingCount"], 1);
+        assert_eq!(result["truncated"], true);
+        assert_eq!(result["readings"][0]["value"], 60.0);
     }
 
     #[tokio::test]

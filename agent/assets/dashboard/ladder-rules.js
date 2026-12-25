@@ -1016,9 +1016,13 @@ export function formatThermalExtraChips(extraChips) {
   return Array.isArray(extraChips) ? extraChips.join("\n") : "";
 }
 
+// Mirrors tinytop-store/src/env_names.rs: a setting may only name one of
+// TinyTop's own variables.
+const TINYTOP_ENV_NAME = /^TINYTOP_[A-Z0-9_]+$/u;
+
 const ALERT_URL_ERROR =
   "alerts.webhookUrl must be an http:// or https:// URL with a host and without credentials";
-const ALERT_ENV_ERROR = "alerts.headersEnvVar must match ^[A-Z][A-Z0-9_]*$";
+const ALERT_ENV_ERROR = "alerts.headersEnvVar must match ^TINYTOP_[A-Z0-9_]+$";
 export const ALERT_TICKS_RANGE = Object.freeze([1, 60]);
 export const ALERT_COOLDOWN_RANGE = Object.freeze([30, 86_400]);
 
@@ -1031,7 +1035,7 @@ export function validateAlertSettings(alerts) {
       return [ALERT_URL_ERROR];
     }
   }
-  if (typeof settings.headersEnvVar !== "string" || !/^[A-Z][A-Z0-9_]*$/u.test(settings.headersEnvVar)) {
+  if (typeof settings.headersEnvVar !== "string" || !TINYTOP_ENV_NAME.test(settings.headersEnvVar)) {
     return [ALERT_ENV_ERROR];
   }
   const ticksError = rangeError(
@@ -1048,6 +1052,12 @@ export function validateAlertSettings(alerts) {
     ALERT_COOLDOWN_RANGE[1],
   );
   if (cooldownError) return [cooldownError];
+  // Absent in documents saved by 0.32.2 and earlier; the daemon fills them in.
+  for (const key of ["disks", "temperature"]) {
+    if (settings[key] !== undefined && typeof settings[key] !== "boolean") {
+      return [`alerts.${key} must be true or false`];
+    }
+  }
   return [];
 }
 
@@ -1062,6 +1072,7 @@ export function describeAlertStatus(alerts) {
   if (Number.isFinite(lastFailure) && (!Number.isFinite(lastSent) || lastFailure > lastSent) && alerts.lastError) {
     text += ` · last error: ${alerts.lastError}`;
   }
+  if (typeof alerts.headersNote === "string") text += ` · ${alerts.headersNote}`;
   return text;
 }
 
@@ -1098,8 +1109,8 @@ export function validateExportSettings(exportSettings) {
     ["export.s3SigningKeyEnv", "s3SigningKeyEnv"],
     ["export.azureSasEnv", "azureSasEnv"],
   ]) {
-    if (typeof s[key] !== "string" || !/^[A-Z][A-Z0-9_]*$/u.test(s[key])) {
-      errors.push(`${label} must match ^[A-Z][A-Z0-9_]*$`);
+    if (typeof s[key] !== "string" || !TINYTOP_ENV_NAME.test(s[key])) {
+      errors.push(`${label} must match ^TINYTOP_[A-Z0-9_]+$`);
     }
   }
   const s3Endpoint = typeof s.s3Endpoint === "string" ? s.s3Endpoint.trim() : "";
@@ -1141,7 +1152,7 @@ export function validateExportSettings(exportSettings) {
 const OTEL_PROTOCOL_ERROR = "otel.protocol must be one of http/protobuf";
 const OTEL_ENDPOINT_ERROR = "otel.endpoint must be an http:// or https:// URL with a host and without credentials";
 const OTEL_INTERVAL_ERROR = "otel.intervalSec must be between 5 and 3600";
-const OTEL_HEADERS_ERROR = "otel.headersEnvVar must match ^[A-Z][A-Z0-9_]*$";
+const OTEL_HEADERS_ERROR = "otel.headersEnvVar must match ^TINYTOP_[A-Z0-9_]+$";
 export const OTEL_HEADERS_RESERVED_ERROR =
   "otel.headersEnvVar must not be OTEL_EXPORTER_OTLP_HEADERS or OTEL_EXPORTER_OTLP_METRICS_HEADERS; tinytop reads headers only from its own variable";
 const OTEL_SERVICE_ERROR = "otel.serviceName must be 1–128 characters without control characters";
@@ -1220,14 +1231,14 @@ export function validateOtelSettings(otel) {
   if (!Number.isInteger(settings.intervalSec) || settings.intervalSec < 5 || settings.intervalSec > 3600) {
     return [OTEL_INTERVAL_ERROR];
   }
-  if (typeof settings.headersEnvVar !== "string" || !/^[A-Z][A-Z0-9_]*$/u.test(settings.headersEnvVar)) {
-    return [OTEL_HEADERS_ERROR];
-  }
   if (
     settings.headersEnvVar === "OTEL_EXPORTER_OTLP_HEADERS" ||
     settings.headersEnvVar === "OTEL_EXPORTER_OTLP_METRICS_HEADERS"
   ) {
     return [OTEL_HEADERS_RESERVED_ERROR];
+  }
+  if (typeof settings.headersEnvVar !== "string" || !TINYTOP_ENV_NAME.test(settings.headersEnvVar)) {
+    return [OTEL_HEADERS_ERROR];
   }
   if (
     typeof settings.serviceName !== "string" ||
@@ -1312,6 +1323,7 @@ export function describeOtelCoverage(otel) {
   if (Number.isFinite(lastFailure) && (!Number.isFinite(lastSuccess) || lastFailure > lastSuccess) && otel.lastError) {
     description += ` · last error: ${otel.lastError}`;
   }
+  if (typeof otel.headersNote === "string") description += ` · ${otel.headersNote}`;
   return description;
 }
 
@@ -2079,4 +2091,38 @@ export function paginateStatusAlerts(alerts, columns = 3, speedPreset = "priorit
     });
   }
   return pages;
+}
+
+export const SETTINGS_TOKEN_HEADER = "X-TinyTop-Token";
+
+// `code` separates the daemon's refusal from the 401 of a proxy in front of it.
+async function isSettingsTokenRefusal(response) {
+  if (response.status !== 401) return false;
+  const body = await response.clone().json().catch(() => null);
+  return body?.code === "settings_token_required";
+}
+
+// Sends a settings request with the saved token (ADR 0046). When the daemon
+// refuses it, asks for a token and sends the request again until one is
+// accepted, and saves that one. Cancelling returns the refusal, so the caller
+// shows the daemon's own message. A 503 (no usable token on the daemon's side)
+// is returned as it is, because no answer to the question could help.
+export function createSettingsFetch({ send, readToken, saveToken, askToken }) {
+  return async (url, init = {}) => {
+    let token = readToken();
+    let entered = false;
+    for (;;) {
+      const headers = new Headers(init.headers);
+      if (token) headers.set(SETTINGS_TOKEN_HEADER, token);
+      const response = await send(url, { ...init, headers });
+      if (!(await isSettingsTokenRefusal(response))) {
+        if (entered) saveToken(token);
+        return response;
+      }
+      const next = await askToken({ rejected: Boolean(token) });
+      if (!next) return response;
+      token = next;
+      entered = true;
+    }
+  };
 }

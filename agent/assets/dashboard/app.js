@@ -95,6 +95,7 @@ import {
   validateOtelSettings,
   validateRetentionLadder,
   validateThermalSettings,
+  createSettingsFetch,
 } from "./ladder-rules.js";
 
 const DEFAULT_POLL_MS = 1500;
@@ -134,6 +135,7 @@ const STORAGE_KEYS = {
   thermalCollapsed: "tinytop.thermalCollapsed",
   lastSection: "tinytop.lastSection",
   settingsTab: "tinytop.settingsTab",
+  settingsToken: "tinytop.settingsToken",
   // One object keyed by parent tab, not one key per row: the Metrics row is
   // built from the daemon's registry, so its members are not known in advance.
   settingsSubTabs: "tinytop.settingsSubTabs",
@@ -292,6 +294,8 @@ const DEFAULT_DAEMON_SETTINGS = {
     consecutiveTicks: 3,
     cooldownSec: 300,
     notifyRecovery: true,
+    disks: true,
+    temperature: false,
   },
   interfaces: {
     mcpEnabled: true,
@@ -390,6 +394,7 @@ const state = {
   timer: null,
   activeConfirmation: null,
   confirmationReturnFocus: null,
+  activeTokenRequest: null,
   settingsReturnFocus: null,
   operatorDetailReturnFocus: null,
   historyChartInstance: null,
@@ -704,6 +709,8 @@ const elements = {
   daemonAlertsConsecutiveTicks: document.querySelector("#daemon-alerts-consecutive-ticks"),
   daemonAlertsCooldownSec: document.querySelector("#daemon-alerts-cooldown-sec"),
   daemonAlertsNotifyRecovery: document.querySelector("#daemon-alerts-notify-recovery"),
+  daemonAlertsDisks: document.querySelector("#daemon-alerts-disks"),
+  daemonAlertsTemperature: document.querySelector("#daemon-alerts-temperature"),
   webhookTestButton: document.querySelector("#alerts-test-button"),
   webhookTestStatus: document.querySelector("#alerts-test-status"),
   webhookStatusLine: document.querySelector("#alerts-status-line"),
@@ -783,6 +790,11 @@ const elements = {
   confirmationMessage: document.querySelector("#confirmation-message"),
   confirmationCancelButton: document.querySelector("#confirmation-cancel"),
   confirmationConfirmButton: document.querySelector("#confirmation-confirm"),
+  settingsTokenDialog: document.querySelector("#settings-token-dialog"),
+  settingsTokenForm: document.querySelector("#settings-token-form"),
+  settingsTokenInput: document.querySelector("#settings-token-input"),
+  settingsTokenError: document.querySelector("#settings-token-error"),
+  settingsTokenCancelButton: document.querySelector("#settings-token-cancel"),
   sectionNodes: {
     overview: Array.from(document.querySelectorAll('[data-section="overview"]')),
     history: Array.from(document.querySelectorAll('[data-section="history"]')),
@@ -1043,6 +1055,8 @@ function settingsFormControls() {
     elements.daemonAlertsConsecutiveTicks,
     elements.daemonAlertsCooldownSec,
     elements.daemonAlertsNotifyRecovery,
+    elements.daemonAlertsDisks,
+    elements.daemonAlertsTemperature,
     elements.daemonMode,
     elements.daemonInterfacesMcpEnabled,
     elements.daemonInterfacesExternalApiEnabled,
@@ -1462,6 +1476,44 @@ function requestConfirmation({ title, message, confirmLabel = "Confirm", cancelL
     elements.confirmationCancelButton?.focus();
   });
 }
+
+function closeSettingsTokenDialog(token) {
+  const resolver = state.activeTokenRequest;
+  state.activeTokenRequest = null;
+  if (elements.settingsTokenInput) elements.settingsTokenInput.value = "";
+  if (elements.settingsTokenDialog?.open) {
+    elements.settingsTokenDialog.close();
+  } else {
+    elements.settingsTokenDialog?.removeAttribute("open");
+  }
+  resolver?.(token);
+}
+
+function requestSettingsToken({ rejected }) {
+  if (!elements.settingsTokenDialog) return Promise.resolve("");
+  if (state.activeTokenRequest) closeSettingsTokenDialog("");
+  setHidden(elements.settingsTokenError, !rejected);
+  return new Promise((resolve) => {
+    state.activeTokenRequest = resolve;
+    if (typeof elements.settingsTokenDialog.showModal === "function") {
+      elements.settingsTokenDialog.showModal();
+    } else {
+      elements.settingsTokenDialog.setAttribute("open", "");
+    }
+    elements.settingsTokenInput?.focus();
+  });
+}
+
+let settingsToken = readStoredString(STORAGE_KEYS.settingsToken, "");
+const settingsFetch = createSettingsFetch({
+  send: (url, init) => fetch(url, init),
+  readToken: () => settingsToken,
+  saveToken: (token) => {
+    settingsToken = token;
+    storeValue(STORAGE_KEYS.settingsToken, token);
+  },
+  askToken: requestSettingsToken,
+});
 
 function closeSettingsDialog() {
   if (elements.settingsDialog?.open) {
@@ -3834,7 +3886,9 @@ function renderSnapshotDetails(snapshot) {
   renderFilesystemFreshness(snapshot);
   renderPressure(snapshot);
   renderGpus(snapshot.gpus);
-  renderThermals(snapshot.sensors);
+  // Stored samples carry sensors too; only the newest live one feeds the
+  // session peak and the rolling sparkline.
+  renderThermals(snapshot.sensors, { record: snapshot.timestamp === state.lastSnapshot?.timestamp });
   renderProcesses(snapshot.processes);
 }
 
@@ -4220,6 +4274,8 @@ function populateDaemonSettings(settings, { resetBaseline = true } = {}) {
     setControlValue(elements.daemonAlertsConsecutiveTicks, nextSettings.alerts.consecutiveTicks);
     setControlValue(elements.daemonAlertsCooldownSec, nextSettings.alerts.cooldownSec);
     setCheckboxValue(elements.daemonAlertsNotifyRecovery, nextSettings.alerts.notifyRecovery);
+    setCheckboxValue(elements.daemonAlertsDisks, nextSettings.alerts.disks);
+    setCheckboxValue(elements.daemonAlertsTemperature, nextSettings.alerts.temperature);
   }
   if (state.interfacesAvailable) {
     setCheckboxValue(elements.daemonInterfacesMcpEnabled, nextSettings.interfaces.mcpEnabled);
@@ -4409,6 +4465,8 @@ function daemonSettingsControlManifest() {
       ["Alert consecutive samples", elements.daemonAlertsConsecutiveTicks],
       ["Alert cooldown seconds", elements.daemonAlertsCooldownSec],
       ["Notify on recovery", elements.daemonAlertsNotifyRecovery],
+      ["Alert on disks", elements.daemonAlertsDisks],
+      ["Alert on temperatures", elements.daemonAlertsTemperature],
     );
   }
   if (state.interfacesAvailable) {
@@ -4710,6 +4768,8 @@ function collectDaemonSettingsFromForm() {
       consecutiveTicks: numberControlValue(elements.daemonAlertsConsecutiveTicks, 3),
       cooldownSec: numberControlValue(elements.daemonAlertsCooldownSec, 300),
       notifyRecovery: Boolean(elements.daemonAlertsNotifyRecovery?.checked),
+      disks: Boolean(elements.daemonAlertsDisks?.checked),
+      temperature: Boolean(elements.daemonAlertsTemperature?.checked),
     };
   }
   let interfaces = cloneSettings(state.daemonSettings).interfaces;
@@ -4928,7 +4988,7 @@ function planHasDeletions(plan) {
 }
 
 async function previewSettingsImport(document) {
-  const response = await fetch(apiPath("/api/settings/import?dryRun=true"), {
+  const response = await settingsFetch(apiPath("/api/settings/import?dryRun=true"), {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(document),
@@ -5043,7 +5103,7 @@ async function applyAdvancedSettingsDocument() {
     return;
   }
   try {
-    const response = await fetch(apiPath("/api/settings/import"), {
+    const response = await settingsFetch(apiPath("/api/settings/import"), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(document),
@@ -5137,7 +5197,7 @@ async function saveDaemonSettings() {
   if (elements.saveSettingsButton) elements.saveSettingsButton.disabled = true;
   renderSettingsStatus("Saving daemon defaults.");
   try {
-    const response = await fetch(apiPath("/api/settings"), {
+    const response = await settingsFetch(apiPath("/api/settings"), {
       method: "PUT",
       headers: {
         "content-type": "application/json",
@@ -5250,7 +5310,7 @@ async function importSettingsFile(file) {
   if (!accepted) return;
 
   try {
-    const response = await fetch(apiPath("/api/settings/import"), {
+    const response = await settingsFetch(apiPath("/api/settings/import"), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(importedDocument),
@@ -5927,7 +5987,7 @@ elements.webhookTestButton?.addEventListener("click", async () => {
   setText(elements.webhookTestStatus, "Sending test alert…");
   setHidden(elements.webhookTestStatus, false);
   try {
-    const response = await fetch(apiPath("/api/alerts/test"), { method: "POST", cache: "no-store" });
+    const response = await settingsFetch(apiPath("/api/alerts/test"), { method: "POST", cache: "no-store" });
     const body = await response.json().catch(() => ({}));
     if (response.ok && body.ok === true) {
       setText(elements.webhookTestStatus, `Test alert delivered (HTTP ${body.httpStatus}, ${body.durationMs} ms).`);
@@ -5972,7 +6032,7 @@ elements.exportTestButton?.addEventListener("click", async () => {
   setText(elements.exportTestStatus, "Running test export…");
   setHidden(elements.exportTestStatus, false);
   try {
-    const response = await fetch(apiPath("/api/export/test"), { method: "POST", cache: "no-store" });
+    const response = await settingsFetch(apiPath("/api/export/test"), { method: "POST", cache: "no-store" });
     const body = await response.json().catch(() => ({}));
     if (response.ok && body.ok === true) {
       setText(
@@ -6246,6 +6306,21 @@ elements.clearSessionButton?.addEventListener("click", async () => {
     tone: "danger",
   });
   if (accepted) clearSessionHistory();
+});
+
+elements.settingsTokenForm?.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const token = elements.settingsTokenInput?.value.trim() ?? "";
+  if (token) closeSettingsTokenDialog(token);
+});
+
+elements.settingsTokenCancelButton?.addEventListener("click", () => {
+  closeSettingsTokenDialog("");
+});
+
+elements.settingsTokenDialog?.addEventListener("cancel", (event) => {
+  event.preventDefault();
+  closeSettingsTokenDialog("");
 });
 
 elements.confirmationCancelButton?.addEventListener("click", () => {
@@ -7756,7 +7831,7 @@ document.addEventListener("keydown", (event) => {
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   const tag = event.target instanceof HTMLElement ? event.target.tagName : "";
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) return;
-  if (elements.settingsDialog?.open || elements.confirmationDialog?.open || elements.processDetailDialog?.open) return;
+  if (elements.settingsDialog?.open || elements.confirmationDialog?.open || elements.settingsTokenDialog?.open || elements.processDetailDialog?.open) return;
 
   const key = event.key.toLowerCase();
   if (key === "c") {

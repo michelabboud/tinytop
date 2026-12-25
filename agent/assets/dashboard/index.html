@@ -772,7 +772,7 @@
                 </fieldset>
                 <fieldset class="settings-group daemon-settings-group" id="alerts-settings-group" hidden>
                   <legend class="settings-legend">Webhook alerts<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-general-alerts" aria-label="About webhook alerts">?</button></legend>
-                  <p class="settings-help-text" id="help-general-alerts" hidden>Off by default. When on, TinyTop POSTs a JSON message to your webhook once a metric has been at or above its critical threshold for the chosen number of consecutive samples, then stays quiet for the cooldown. Secret headers are never stored: put them in the daemon's environment variable named below, as key=value pairs separated by commas. The test button uses the SAVED settings.</p>
+                  <p class="settings-help-text" id="help-general-alerts" hidden>Off by default. When on, TinyTop POSTs a JSON message to your webhook once CPU, RAM, load or pressure has been at or above its critical level for the chosen number of consecutive samples, then stays quiet about it for the cooldown. Disks and temperatures have their own switches. Temperatures use each sensor's own limit, which some machines reach in normal use; chip sensors need thermals switched on. Secret headers are never stored: put them in the daemon's environment variable named below, as key=value pairs separated by commas. The test button uses the SAVED settings.</p>
                   <label class="toggle-row">
                     <input id="daemon-alerts-enabled" type="checkbox" role="switch" />
                     <span>Send webhook alerts</span>
@@ -797,6 +797,14 @@
                     <input id="daemon-alerts-notify-recovery" type="checkbox" role="switch" />
                     <span>Also notify on recovery</span>
                   </label>
+                  <label class="toggle-row">
+                    <input id="daemon-alerts-disks" type="checkbox" role="switch" />
+                    <span>Alert when a disk is full</span>
+                  </label>
+                  <label class="toggle-row">
+                    <input id="daemon-alerts-temperature" type="checkbox" role="switch" />
+                    <span>Alert when a chip or GPU is too hot</span>
+                  </label>
                   <div class="settings-wide-field">
                     <button class="mini-button secondary" id="alerts-test-button" type="button">Send test alert</button>
                     <p class="settings-help settings-runtime-note" id="alerts-test-status" role="status" hidden></p>
@@ -808,7 +816,7 @@
               <div class="settings-subtab-panel" id="settings-subpanel-general-display" role="tabpanel" aria-labelledby="settings-subtab-general-display" data-settings-subpanel="display" data-subtab-parent="general" hidden>
                 <fieldset class="settings-group daemon-settings-group">
                   <legend class="settings-legend">Sections &amp; privacy<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-general-display" aria-label="About sections and privacy">?</button></legend>
-                  <p class="settings-help-text" id="help-general-display" hidden>Which sections the dashboard offers, and whether process command lines are redacted before they leave the daemon. Hiding a section does not stop it being collected — it only stops it being shown.</p>
+                  <p class="settings-help-text" id="help-general-display" hidden>Which sections the dashboard offers, and whether process command lines are redacted before they leave the daemon (API, MCP and exports; the local database keeps the original). Redaction is pattern-based: it hides what looks like a password, token or key, and can miss one. Hiding a section does not stop it being collected — it only stops it being shown.</p>
                   <label class="toggle-row">
                     <input id="daemon-redaction-default" type="checkbox" role="switch" />
                     <span>Redact by default</span>
@@ -1326,6 +1334,30 @@
           <button class="mini-button danger" id="confirmation-confirm" type="button">Confirm</button>
         </div>
       </div>
+    </dialog>
+
+    <dialog
+      class="confirmation-dialog"
+      id="settings-token-dialog"
+      aria-labelledby="settings-token-title"
+      aria-describedby="settings-token-message"
+    >
+      <form class="confirmation-card" id="settings-token-form">
+        <div>
+          <span class="confirmation-kicker">Settings</span>
+          <h2 id="settings-token-title">Enter the settings token</h2>
+          <p id="settings-token-message">Run <code>tinytop token</code> on the computer that TinyTop runs on and paste the result here. This browser remembers it, so you only do this once.</p>
+        </div>
+        <label class="settings-token-field">
+          <span>Settings token</span>
+          <input id="settings-token-input" type="password" autocomplete="off" spellcheck="false" required />
+        </label>
+        <p class="settings-token-error" id="settings-token-error" role="alert" hidden>TinyTop did not accept that token.</p>
+        <div class="confirmation-actions">
+          <button class="mini-button secondary" id="settings-token-cancel" type="button">Cancel</button>
+          <button class="mini-button" id="settings-token-submit" type="submit">Continue</button>
+        </div>
+      </form>
     </dialog>
 
     <!-- Relative (not root-absolute) so the dashboard also loads correctly when

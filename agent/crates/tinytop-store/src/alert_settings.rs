@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::StoreError;
+use crate::{StoreError, env_names::validate_env_var_name};
 
 pub const DEFAULT_ALERT_HEADERS_ENV_VAR: &str = "TINYTOP_ALERT_WEBHOOK_HEADERS";
 pub const DEFAULT_ALERT_CONSECUTIVE_TICKS: i64 = 3;
@@ -26,6 +26,10 @@ fn default_notify_recovery() -> bool {
     true
 }
 
+fn default_disks() -> bool {
+    true
+}
+
 /// Optional local threshold webhook alert settings (ADR 0041).
 ///
 /// Disabled by default (`enabled = false`). Auth/custom headers are read only
@@ -46,6 +50,13 @@ pub struct AlertSettings {
     pub cooldown_sec: i64,
     #[serde(default = "default_notify_recovery")]
     pub notify_recovery: bool,
+    /// Watch every disk.
+    #[serde(default = "default_disks")]
+    pub disks: bool,
+    /// Watch chip and GPU temperatures. Off by default: some machines run at
+    /// their limit by design, and the limits cannot be changed (ADR 0047).
+    #[serde(default)]
+    pub temperature: bool,
 }
 
 impl Default for AlertSettings {
@@ -57,6 +68,8 @@ impl Default for AlertSettings {
             consecutive_ticks: DEFAULT_ALERT_CONSECUTIVE_TICKS,
             cooldown_sec: DEFAULT_ALERT_COOLDOWN_SEC,
             notify_recovery: true,
+            disks: default_disks(),
+            temperature: false,
         }
     }
 }
@@ -74,11 +87,7 @@ impl AlertSettings {
             ));
         }
 
-        if !is_valid_env_var_name(&self.headers_env_var) {
-            return Err(StoreError::Validation(
-                "alerts.headersEnvVar must match ^[A-Z][A-Z0-9_]*$".to_string(),
-            ));
-        }
+        validate_env_var_name("alerts.headersEnvVar", &self.headers_env_var)?;
 
         if !(MIN_ALERT_CONSECUTIVE_TICKS..=MAX_ALERT_CONSECUTIVE_TICKS)
             .contains(&self.consecutive_ticks)
@@ -146,12 +155,6 @@ pub fn is_valid_webhook_url(url: &str) -> bool {
     true
 }
 
-fn is_valid_env_var_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_uppercase())
-        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -180,6 +183,8 @@ mod tests {
         );
         assert_eq!(settings.alerts.cooldown_sec, DEFAULT_ALERT_COOLDOWN_SEC);
         assert!(settings.alerts.notify_recovery);
+        assert!(settings.alerts.disks);
+        assert!(!settings.alerts.temperature);
         assert!(settings.validate().is_ok());
     }
 
@@ -217,11 +222,13 @@ mod tests {
 
     #[test]
     fn invalid_headers_env_var_and_bounds_are_rejected() {
-        let bad_env = AlertSettings {
-            headers_env_var: "lower_case".to_string(),
-            ..AlertSettings::default()
-        };
-        assert!(matches!(bad_env.validate(), Err(StoreError::Validation(_))));
+        for name in ["lower_case", "OTHER_APP_TOKEN"] {
+            let bad_env = AlertSettings {
+                headers_env_var: name.to_string(),
+                ..AlertSettings::default()
+            };
+            assert!(matches!(bad_env.validate(), Err(StoreError::Validation(_))));
+        }
 
         for bad_ticks in [0, -1, MAX_ALERT_CONSECUTIVE_TICKS + 1] {
             let alerts = AlertSettings {
@@ -257,6 +264,25 @@ mod tests {
         document.as_object_mut().unwrap().remove("alerts");
         let decoded = DashboardSettings::from_document(document, Some(&persisted)).unwrap();
         assert_eq!(decoded.alerts, persisted.alerts);
+    }
+
+    #[test]
+    fn alerts_saved_by_an_earlier_version_watch_disks_but_not_temperature() {
+        // Break caught: an upgrade starts sending temperature alerts unasked.
+        let mut document = serde_json::to_value(DashboardSettings::default()).unwrap();
+        document["alerts"] = json!({
+            "enabled": true,
+            "webhookUrl": "http://127.0.0.1:9000/hook",
+            "headersEnvVar": "TINYTOP_ALERT_WEBHOOK_HEADERS",
+            "consecutiveTicks": 3,
+            "cooldownSec": 300,
+            "notifyRecovery": true
+        });
+        let decoded = DashboardSettings::from_document(document, None).unwrap();
+        let alerts = serde_json::to_value(&decoded.alerts).unwrap();
+        assert_eq!(alerts["enabled"], json!(true));
+        assert_eq!(alerts["disks"], json!(true));
+        assert_eq!(alerts["temperature"], json!(false));
     }
 
     #[test]

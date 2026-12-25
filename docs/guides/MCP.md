@@ -57,10 +57,11 @@ All tools declare `readOnlyHint: true`, `destructiveHint: false`, `idempotentHin
 | Tool | Purpose |
 | --- | --- |
 | `get_system_snapshot` | Live CPU, RAM, swap, load, Disk/Network I/O, GPUs, Linux PSI pressure, thermals, filesystems, and top processes |
-| `get_top_processes` | Top processes ranked by `cpu` or `memory` (RSS + swap), optional substring `filter`, `limit`, and `grouped: true` app rollup |
+| `get_top_processes` | Top processes ranked by `cpu` or `memory` (RSS + swap), optional substring `filter`, `limit`, and `grouped: true` app rollup. Command lines are redacted while `redactionDefault` is on |
 | `get_filesystems` | Mounted filesystems with used/available bytes, usage %, inodes, and optional `includeSystemMounts` toggle |
 | `get_gpu_status` | Detected GPU adapters (busy %, VRAM used/total, temperature, per-PID usage when available) |
 | `get_history_points` | Multi-tier SQLite historical series (`windowMinutes`, `source`: `auto\|raw\|rollup\|5m\|1h\|archive`, `limit`) |
+| `get_history_sensors` | Stored sensor readings (`windowMinutes`, optional `sensor` stable ID, `limit`), empty unless thermals are enabled |
 | `get_history_markers` | Timeline events (`daemonStart`, `settingsChange`, `diskPressure`, `diskRecovered`, `migration`, coverage gaps) |
 | `get_health` | Daemon version, OS/arch, SQLite coverage, retention tiers, disk-budget pressure, sampler health, alerts, and OTel status |
 

@@ -3109,6 +3109,32 @@ body[data-theme="thermal"] .thermal-card--critical {
   line-height: 1.5;
 }
 
+.settings-token-field {
+  display: grid;
+  gap: 0.35rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.settings-token-field input {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--control-bg);
+  color: var(--text);
+  padding: 0.55rem 0.65rem;
+  font: inherit;
+}
+
+.settings-token-field input:focus-visible {
+  outline: 2px solid var(--control-active-border);
+  outline-offset: 1px;
+}
+
+.confirmation-card .settings-token-error {
+  color: var(--red);
+}
+
 .confirmation-actions {
   display: flex;
   justify-content: flex-end;

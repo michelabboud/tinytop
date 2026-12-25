@@ -7,7 +7,8 @@ native `tinytop` binary. Exercises:
   2. Live `collect --json` telemetry structure across OS-native collectors
   3. Live `serve` daemon startup, `/api/version` (`dashboardAssetsSha256`),
      `/api/snapshot`, `/api/history/coverage`, embedded `/` HTML,
-     `GET`/`PUT /api/settings`, `POST /api/alerts/test` (400), JSON 404
+     `GET`/`PUT /api/settings` with the `tinytop token` value,
+     `POST /api/alerts/test` (400), JSON 404
   4. `db stats --json` (`userVersion == 8`) and WAL-safe `db backup`
   5. Clean daemon shutdown
 """
@@ -212,18 +213,37 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
             assert status == 200, f"GET /api/settings status={status}"
             settings = json.loads(settings_bytes.decode("utf-8"))
             settings["topProcessCount"] = 8
-            status, put_bytes = http_request(
+            status, refused_bytes = http_request(
                 f"{base_url}/api/settings",
                 method="PUT",
                 body=json.dumps(settings).encode("utf-8"),
                 headers={"Content-Type": "application/json"},
+            )
+            assert status == 401, f"PUT /api/settings without the token expected 401, got {status}: {refused_bytes}"
+            print("[QA] PASS: PUT /api/settings needs the settings token")
+            token_res = subprocess.run(
+                [str(binary_path), "token", "--sqlite", str(db_path)],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=15,
+            )
+            assert token_res.returncode == 0, f"token failed: {token_res.stdout} {token_res.stderr}"
+            token = token_res.stdout.strip()
+            status, put_bytes = http_request(
+                f"{base_url}/api/settings",
+                method="PUT",
+                body=json.dumps(settings).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-TinyTop-Token": token},
             )
             assert status == 200, f"PUT /api/settings status={status}: {put_bytes}"
             updated = json.loads(put_bytes.decode("utf-8"))
             assert updated["topProcessCount"] == 8
             print("[QA] PASS: GET/PUT /api/settings round-trip")
 
-            status, test_alert_bytes = http_request(f"{base_url}/api/alerts/test", method="POST", body=b"{}")
+            status, test_alert_bytes = http_request(
+                f"{base_url}/api/alerts/test", method="POST", body=b"{}", headers={"X-TinyTop-Token": token}
+            )
             assert status == 400, f"POST /api/alerts/test without URL expected 400, got {status}: {test_alert_bytes}"
             print("[QA] PASS: POST /api/alerts/test validation (400)")
 
@@ -256,7 +276,7 @@ def run_qa(binary_path: Path, expected_version: str) -> None:
             )
             assert status == 200, f"POST /mcp tools/list status={status}: {mcp_list_bytes}"
             mcp_list = json.loads(mcp_list_bytes.decode("utf-8"))
-            assert len(mcp_list["result"]["tools"]) == 7, f"expected 7 MCP tools: {mcp_list}"
+            assert len(mcp_list["result"]["tools"]) == 8, f"expected 8 MCP tools: {mcp_list}"
             assert mcp_list["result"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
 
             mcp_call_body = json.dumps({
