@@ -230,6 +230,7 @@ Stable process item fields:
 | Field | Type |
 | --- | --- |
 | `pid` | number |
+| `name` | string, optional — live snapshots only |
 | `command` | string |
 | `cpuPercent` | number |
 | `memoryPercent` | number |

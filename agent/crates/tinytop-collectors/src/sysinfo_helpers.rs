@@ -2,6 +2,8 @@
 //! collectors (`common.rs`), compiled on all platforms so Linux CI exercises
 //! their normalization and rate-calculation logic directly.
 
+use std::{ffi::OsStr, path::Path};
+
 use tinytop_types::{SensorKind, SensorReading};
 
 const MIN_VALID_TEMP_C: f64 = -50.0;
@@ -30,6 +32,40 @@ pub(crate) fn sanitize_command_line(raw: &str) -> String {
         .collect::<String>()
         .trim()
         .to_string()
+}
+
+/// Linux cuts a process's name to this many bytes.
+const CUT_NAME_BYTES: usize = 15;
+
+/// Whether the system may have cut this name. Only Linux does.
+#[cfg(all(feature = "linux-collector", target_os = "linux"))]
+pub(crate) fn may_be_cut(name: &OsStr) -> bool {
+    name.len() >= CUT_NAME_BYTES
+}
+
+/// The name of a process's executable, without its folder and without arguments.
+/// `name` is what the system calls the process. The path only completes a name
+/// that was cut, because for a script it names the interpreter instead.
+pub(crate) fn executable_name(name: &OsStr, path: Option<&Path>) -> Option<String> {
+    let file = path
+        .and_then(Path::file_name)
+        .map(|file| file.to_string_lossy());
+    let name = name.to_string_lossy();
+    // Linux adds this to the link when the file was replaced, by an update for example.
+    let file = file
+        .as_deref()
+        .map(|file| file.strip_suffix(" (deleted)").unwrap_or(file));
+    let is_cut = |file: &str| name.len() >= CUT_NAME_BYTES && file.starts_with(name.as_ref());
+    let chosen = match file {
+        Some(file) if name.is_empty() || is_cut(file) => file,
+        _ => name.as_ref(),
+    };
+    let clean: String = chosen
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let clean = clean.trim();
+    (!clean.is_empty()).then(|| clean.to_string())
 }
 
 /// Skip loopback interfaces across Linux (`lo`), macOS (`lo0`), and Windows
@@ -110,6 +146,52 @@ pub(crate) fn normalize_component_sensor(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_the_program_whatever_its_path_and_arguments_look_like() {
+        for (name, path, expected) in [
+            // Windows: the path holds the user's name, and spaces.
+            (
+                "Code.exe",
+                Some(r"C:\Users\Jane Doe\AppData\Local\Programs\Microsoft VS Code\Code.exe"),
+                Some("Code.exe"),
+            ),
+            // macOS: the name itself holds a space.
+            (
+                "Google Chrome",
+                Some("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                Some("Google Chrome"),
+            ),
+            // Linux cuts long names, and the path has the rest.
+            (
+                "gnome-terminal-",
+                Some("/usr/libexec/gnome-terminal-server"),
+                Some("gnome-terminal-server"),
+            ),
+            (
+                "gnome-terminal-",
+                Some("/usr/libexec/gnome-terminal-server (deleted)"),
+                Some("gnome-terminal-server"),
+            ),
+            // A script is known by its own name, not by its interpreter's.
+            ("gunicorn", Some("/usr/bin/python3.12"), Some("gunicorn")),
+            (
+                "a-long-name-15b",
+                Some("/usr/bin/python3.12"),
+                Some("a-long-name-15b"),
+            ),
+            ("kworker/0:1", None, Some("kworker/0:1")),
+            ("", Some("/usr/bin/top"), Some("top")),
+            ("two\nlines\t", None, Some("two lines")),
+            ("", None, None),
+        ] {
+            assert_eq!(
+                executable_name(OsStr::new(name), path.map(Path::new)).as_deref(),
+                expected,
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn computes_rates_and_rejects_zero_or_non_finite_elapsed() {

@@ -136,6 +136,7 @@ fn snapshot(
         filesystems: Vec::new(),
         processes: vec![ProcessSnapshot {
             pid: 42,
+            name: None,
             command: "fixture --work".to_string(),
             cpu_percent: 1.0,
             memory_percent: 2.0,

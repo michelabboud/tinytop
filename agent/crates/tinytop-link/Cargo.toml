@@ -1,0 +1,43 @@
+[package]
+name = "tinytop-link"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "How a TinyTop machine and a hub talk to each other: join line, requests, replies, and the sending loop"
+keywords = ["monitoring", "metrics", "tinytop"]
+categories = ["network-programming"]
+
+[features]
+default = []
+# The sending side: HTTP client, joining and the loop.
+client = ["dep:flate2", "dep:getrandom", "dep:reqwest", "dep:tokio"]
+# Finds a hub again on the local network after its address changed.
+discover = ["client", "dep:mdns-sd"]
+
+# Ranges and not exact pins, unlike the rest of the workspace: this is a library
+# that a hub uses as well, and Cargo can't put two different exact pins of one
+# crate in the same program. Cargo.lock holds the versions of the binaries. The
+# ranges are written out here so that this file is the same wherever it is built.
+# See docs/adr/0048-a-machine-can-report-to-a-hub.md in tinytop.
+[dependencies]
+flate2 = { version = "1.1.10", optional = true }
+getrandom = { version = "0.4.3", optional = true }
+mdns-sd = { version = "0.23.1", default-features = false, features = ["async"], optional = true }
+reqwest = { version = "0.13.4", default-features = false, features = ["rustls"], optional = true }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.0"
+tokio = { version = "1.54.1", features = ["macros", "net", "sync", "time"], optional = true }
+
+[dev-dependencies]
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["io-util", "rt", "test-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
+
+[[test]]
+name = "with_a_hub"
+required-features = ["client"]

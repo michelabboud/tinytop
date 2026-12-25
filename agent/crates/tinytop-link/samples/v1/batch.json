@@ -1,0 +1,52 @@
+{
+  "agentVersion": "0.33.0",
+  "sentAtMs": 1798119690000,
+  "fast": {
+    "capturedAtMs": 1798119689400,
+    "catalogId": "3f9a1c",
+    "uptimeSeconds": 86400,
+    "values": [12.5, 41.0, 54.5, null],
+    "processes": [
+      { "name": "rustc", "cpuPercent": 180.5, "memoryPercent": 3.1, "rssBytes": 1048576000 }
+    ]
+  },
+  "slow": {
+    "capturedAtMs": 1798119689400,
+    "catalogId": "3f9a1c",
+    "catalog": [
+      { "key": "cpu.percent", "unit": "percent", "label": "CPU" },
+      { "key": "memory.percent", "unit": "percent", "label": "Memory" },
+      { "key": "temp:hwmon-coretemp-0-temp1", "unit": "celsius", "label": "Package id 0", "high": 95.5, "critical": 105.5 },
+      { "key": "disk.percent:/", "unit": "percent", "label": "/" }
+    ],
+    "hostname": "nas",
+    "platform": "linux",
+    "arch": "x86_64",
+    "distro": "Debian GNU/Linux 13",
+    "kernel": "6.12.0",
+    "runtime": "Linux",
+    "cores": 8,
+    "memoryTotalBytes": 16777216000,
+    "swapTotalBytes": 0,
+    "gpus": [
+      { "id": "pci-0000:02:00.0", "vendor": "amd", "name": "0x1002:0x6810", "driver": "amdgpu", "memoryTotalBytes": 2147483648 }
+    ],
+    "filesystems": [
+      { "mount": "/", "fsType": "ext4", "sizeBytes": 500000000000, "usedBytes": 350000000000, "availableBytes": 150000000000, "usedPercent": 70.5, "inodeUsedPercent": 4.5 }
+    ]
+  },
+  "minutes": {
+    "fromMs": 1798119480000,
+    "toMs": 1798119660000,
+    "series": [
+      { "key": "cpu.percent", "unit": "percent", "label": "CPU" },
+      { "key": "temp:hwmon-coretemp-0-temp1", "unit": "celsius", "label": "Package id 0", "high": 95.5, "critical": 105.5 }
+    ],
+    "minutes": [
+      { "startMs": 1798119480000, "rows": [[0, 3.5, 12.25, 40.5, 40], [1, 50.5, 52.25, 54.5, 40]] },
+      { "startMs": 1798119600000, "rows": [[0, 2.5, 8.5, 21.5, 40]] }
+    ]
+  },
+  "pace": { "fastSeconds": 5, "slowSeconds": 300 },
+  "trusts": ["9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"]
+}

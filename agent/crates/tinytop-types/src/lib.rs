@@ -215,6 +215,12 @@ pub struct SensorReading {
 #[serde(rename_all = "camelCase")]
 pub struct ProcessSnapshot {
     pub pid: u32,
+    /// The executable's file name, for example `python3` or `Code.exe`, from the
+    /// operating system. Never worked out from `command`, whose parts can't be
+    /// told apart when a path holds a space. `None` when it is unknown, and in
+    /// stored history, which does not keep it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     pub command: String,
     pub cpu_percent: f64,
     pub memory_percent: f64,

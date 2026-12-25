@@ -8,6 +8,7 @@ pub mod interface_settings;
 pub mod ladder;
 pub mod maintenance;
 pub mod migration;
+pub mod minute_summaries;
 pub mod otel_settings;
 pub mod retention_ladder;
 pub mod settings_transfer;
@@ -5255,6 +5256,7 @@ fn process_snapshot_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ProcessSna
     Ok(ProcessSnapshot {
         pid: u32::try_from(row.try_get::<i64, _>("pid")?)
             .map_err(|_| StoreError::Validation("process pid is outside u32".to_string()))?,
+        name: None,
         command: row.try_get("command")?,
         cpu_percent: row.try_get("cpu_percent")?,
         memory_percent: row.try_get("memory_percent")?,
@@ -6237,6 +6239,28 @@ mod thermal_store_tests {
             .expect("coverage");
         let thermal = serde_json::to_value(coverage.thermal.expect("thermal")).expect("JSON");
         assert_eq!(thermal["unknownKindSensors"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_hub_does_not_get_a_sensor_kind_that_history_leaves_out() {
+        let store = SqliteHistoryStore::connect("sqlite::memory:")
+            .await
+            .expect("store");
+        let sensors = vec![
+            sensor("a-temp", "Package id 0", 55.5),
+            sensor("b-humidity", "Case", 40.0),
+        ];
+        store
+            .insert_snapshot(1_000, &snapshot(sensors))
+            .await
+            .expect("thermal tick");
+        sqlx::query("UPDATE sensor_dim SET kind = 'humidity' WHERE stable_id = 'b-humidity'")
+            .execute(&store.pool)
+            .await
+            .expect("a row from a newer version");
+        let described = store.read_sensor_descriptions().await.expect("sensors");
+        assert_eq!(described.len(), 1);
+        assert_eq!(described[0].stable_id, "a-temp");
     }
 
     #[tokio::test]

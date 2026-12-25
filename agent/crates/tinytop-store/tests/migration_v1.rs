@@ -687,6 +687,7 @@ fn fixture_snapshot() -> SystemSnapshot {
         }],
         processes: vec![ProcessSnapshot {
             pid: 42,
+            name: None,
             command: "tinytop".to_string(),
             cpu_percent: 1.0,
             memory_percent: 2.0,

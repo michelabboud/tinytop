@@ -124,7 +124,7 @@ fn token_path(sqlite_url: &str) -> Result<PathBuf, String> {
     Ok(PathBuf::from(path))
 }
 
-fn is_memory_url(sqlite_url: &str) -> bool {
+pub(crate) fn is_memory_url(sqlite_url: &str) -> bool {
     sqlite_url.contains(":memory:") || sqlite_url.contains("mode=memory")
 }
 

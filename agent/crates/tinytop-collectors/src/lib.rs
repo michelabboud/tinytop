@@ -73,6 +73,13 @@ pub trait Collector {
     fn collect(&mut self) -> CollectorResult<SystemSnapshot>;
 }
 
+/// The name this computer calls itself, the same as in a snapshot.
+pub fn host_name() -> Option<String> {
+    sysinfo::System::host_name()
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
 #[cfg(all(feature = "linux-collector", target_os = "linux"))]
 pub type NativeCollector = linux::LinuxCollector;
 

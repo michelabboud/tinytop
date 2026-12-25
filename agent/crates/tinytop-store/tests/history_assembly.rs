@@ -121,6 +121,7 @@ fn snapshot(stamp: Option<i64>) -> SystemSnapshot {
         processes: (0..3)
             .map(|rank| ProcessSnapshot {
                 pid: 100 + rank,
+                name: None,
                 command: format!("process-{rank} --flag"),
                 cpu_percent: rank as f64 + 0.5,
                 memory_percent: rank as f64 + 1.5,
@@ -740,6 +741,7 @@ async fn history_window_of_2400_rows_assembles_under_budget() {
     seed.processes = (0..8)
         .map(|rank| ProcessSnapshot {
             pid: 1_000 + rank,
+            name: None,
             command: format!("perf-{rank}"),
             cpu_percent: rank as f64,
             memory_percent: rank as f64,

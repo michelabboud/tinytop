@@ -94,6 +94,7 @@ fn snapshot(timestamp: &str, cpu: f64) -> SystemSnapshot {
         }],
         processes: vec![ProcessSnapshot {
             pid: 42,
+            name: None,
             command: "tinytop".to_string(),
             cpu_percent: 1.0,
             memory_percent: 2.0,
