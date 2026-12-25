@@ -442,21 +442,30 @@ mod tests {
         );
     }
 
+    /// The same table runs against `classifySensorSubsystem` in
+    /// `tests/dashboard-thermal.test.ts`, so the two cannot drift apart.
     #[test]
-    fn a_generic_chip_is_judged_by_what_its_label_names() {
-        for (label, part, critical) in [
-            ("GPU MTR Temp Sensor1", "GPU", 88.0),
-            ("PMU tdie1", "CPU / PMU", 95.0),
-            ("pACC P-Core 3", "CPU / PMU", 95.0),
-            ("SOC MTR Temp Sensor0", "SoC / Die", 100.0),
-            ("NAND CH0 temp", "Storage / NAND", 80.0),
-            ("gas gauge battery", "Battery", 55.0),
-            ("VRM", "Power / VRM", 110.0),
-            ("Ambient", "System / Board", 75.0),
-        ] {
-            let sensor = sensor("macOS", label, 40.0);
-            assert_eq!(part_of(&sensor), part, "{label}");
-            assert_eq!(critical_c(&sensor, part), critical, "{label}");
+    fn labels_are_classified_as_the_dashboard_does() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            chip: String,
+            label: String,
+            part: String,
+            critical: f64,
+        }
+        let cases: Vec<Case> =
+            serde_json::from_str(include_str!("../tests/fixtures/sensor-labels.json"))
+                .expect("label table");
+        for case in cases {
+            let sensor = sensor(&case.chip, &case.label, 40.0);
+            let part = part_of(&sensor);
+            assert_eq!(part, case.part, "{:?} {:?}", case.chip, case.label);
+            assert_eq!(
+                critical_c(&sensor, &part),
+                case.critical,
+                "{:?}",
+                case.label
+            );
         }
     }
 

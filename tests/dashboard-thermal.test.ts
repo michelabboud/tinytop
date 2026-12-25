@@ -607,4 +607,15 @@ describe("dashboard thermal DOM contracts", () => {
     expect(status.textContent).toBe("Thermals — 5 sensors · time-100 → time-200");
     expect(status.textContent).not.toContain("54");
   });
+
+  test("labels are classified by the table that the webhook alerts use", () => {
+    // The Rust side runs the same table in alert_readings.rs.
+    const table = JSON.parse(readFileSync("agent/crates/tinytop-agent/tests/fixtures/sensor-labels.json", "utf8"));
+    expect(table.length > 0).toBe(true);
+    for (const { chip, label, part, critical } of table) {
+      const sensor = { chip, label, kind: "temp", value: 40 };
+      expect(`${chip}/${label}: ${rules.classifySensorSubsystem(sensor)}`).toBe(`${chip}/${label}: ${part}`);
+      expect(rules.sensorEffectiveLimits(sensor).crit).toBe(critical);
+    }
+  });
 });

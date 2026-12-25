@@ -24,11 +24,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use tinytop_collectors::{Collector, CollectorConfig, NativeCollector};
 use tinytop_store::{
-    DashboardSettings, DiskTransition, FreeBytesProvider, HistoryFilesystemSample,
-    HistoryAlertCoverage, HistoryCoverage, HistoryGpuSample, HistoryMarker, HistoryMarkerType, HistoryOtelCoverage, HistoryPoint,
-    HistoryPointMode, HistoryPointsQuery, HistoryProcessCapture, HistoryQuery, ReplacedEnvVarName, HistorySample,
-    HistorySensorSample, ProcessHistorySource, SqliteHistoryStore, SysinfoFreeBytes,
-    SystemSnapshot, apply_disk_measurement,
+    DashboardSettings, DiskTransition, FreeBytesProvider, HistoryAlertCoverage, HistoryCoverage,
+    HistoryFilesystemSample, HistoryGpuSample, HistoryMarker, HistoryMarkerType,
+    HistoryOtelCoverage, HistoryPoint, HistoryPointMode, HistoryPointsQuery, HistoryProcessCapture,
+    HistoryQuery, HistorySample, HistorySensorSample, ProcessHistorySource, ReplacedEnvVarName,
+    SqliteHistoryStore, SysinfoFreeBytes, SystemSnapshot, apply_disk_measurement,
     otel_settings::{OTEL_INTERVAL_SEC_RANGE, OtelSettings},
     resolve_history_point_source_with_poll,
     settings_transfer::{
@@ -3992,9 +3992,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn alert_switches_are_saved_and_must_be_booleans() {
         let (_fixture, state) = test_state("alert-switches").await;
-        let mut payload =
-            serde_json::to_value(state.store.get_settings().await.expect("settings"))
-                .expect("settings should serialize");
+        let mut payload = serde_json::to_value(state.store.get_settings().await.expect("settings"))
+            .expect("settings should serialize");
         assert_eq!(payload["alerts"]["disks"], true);
         assert_eq!(payload["alerts"]["temperature"], false);
         payload["alerts"]["disks"] = json!(false);
@@ -4008,6 +4007,31 @@ pub(crate) mod tests {
         payload["alerts"]["temperature"] = json!("yes");
         let (status, body) = put_json(router(state), "/api/settings", payload).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[tokio::test]
+    async fn import_refuses_a_credential_variable_of_another_program() {
+        // ADR 0044, decision 5: a stored name is replaced, an imported one is refused.
+        let (_fixture, state) = test_state("import-foreign-env-name").await;
+        let previous = state.store.get_settings().await.expect("settings");
+        for uri in ["/api/settings/import?dryRun=true", "/api/settings/import"] {
+            let mut candidate = serde_json::to_value(&previous).expect("settings JSON");
+            candidate["alerts"]["headersEnvVar"] = json!("OTHER_APP_TOKEN");
+            let document = json!({ "tinytopConfigVersion": 1, "settings": candidate });
+            let (status, body) = post_json(router(state.clone()), uri, document).await;
+            assert!(
+                body.to_string()
+                    .contains("alerts.headersEnvVar must match ^TINYTOP_[A-Z0-9_]+$"),
+                "{uri}: {status} {body}"
+            );
+            if !uri.contains("dryRun") {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+            }
+        }
+        assert_eq!(
+            state.store.get_settings().await.expect("settings"),
+            previous
+        );
     }
 
     #[tokio::test]
@@ -5249,6 +5273,102 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn the_scheduled_export_is_redacted() {
+        const SECRET: &str = "hunter2";
+        let (fixture, state) = test_state("scheduled-redaction").await;
+        let now = now_ms().expect("test time");
+        let mut sample = insert_fixture_snapshot(&state.store, now - 60_000).await;
+        sample.snapshot.processes[0].command = format!("worker --password {SECRET} --port 80");
+        state
+            .store
+            .insert_snapshot(now - 30_000, &sample.snapshot)
+            .await
+            .expect("snapshot should insert");
+        let exports = fixture.directory.join("exports");
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.redaction_default = true;
+        settings.export.enabled = true;
+        settings.export.destination = "local".to_string();
+        settings.export.local_dir = exports.display().to_string();
+        settings.export.format = "json".to_string();
+        settings.export.compression = "none".to_string();
+        state.store.put_settings(&settings).await.expect("save");
+
+        let (shutdown, shutdown_rx) = watch::channel(false);
+        let export_loop = spawn_auto_export_loop_with_shutdown(state, shutdown_rx);
+        let exported = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                // The file sits in folders named after the host and the date.
+                let mut path = exports.clone();
+                while let Some(entry) = std::fs::read_dir(&path)
+                    .ok()
+                    .and_then(|mut entries| entries.next()?.ok())
+                {
+                    path = entry.path();
+                }
+                let written = std::fs::read_to_string(&path).ok();
+                // The file is complete once it parses.
+                if let Some(text) = written
+                    && serde_json::from_str::<JsonValue>(&text).is_ok()
+                {
+                    return text;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the scheduled export should write a file");
+        shutdown.send(true).expect("shutdown");
+        export_loop.await.expect("export loop");
+
+        assert!(!exported.contains(SECRET));
+        assert!(exported.contains("worker --password [redacted] --port 80"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_requested_collection_is_redacted() {
+        struct Busy(std::process::Child);
+        impl Drop for Busy {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let secret = format!("hunter2-{}", std::process::id());
+        let flag = format!("--probe-{}-password", std::process::id());
+        // It has to use the processor to be among the listed processes.
+        let _busy = Busy(
+            std::process::Command::new("sh")
+                .args(["-c", "while :; do :; done", "probe", &flag, &secret])
+                .spawn()
+                .expect("probe process"),
+        );
+        let (_fixture, state) = test_state("collect-redaction").await;
+        let mut settings = state.store.get_settings().await.expect("settings");
+        settings.top_process_count = tinytop_store::MAX_TOP_PROCESS_COUNT;
+        let mut collect_until = async |redact: bool, wanted: String| {
+            settings.redaction_default = redact;
+            let document = serde_json::to_value(&settings).expect("settings JSON");
+            let (status, body) = put_json(router(state.clone()), "/api/settings", document).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            for _ in 0..60 {
+                let (status, body) = request_json(router(state.clone()), "/snapshot/collect").await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let body = body.to_string();
+                assert!(!redact || !body.contains(&secret), "the secret got out");
+                if body.contains(&wanted) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            panic!("the probe process was never listed as {wanted:?}");
+        };
+        collect_until(false, format!("{flag} {secret}")).await;
+        collect_until(true, format!("{flag} [redacted]")).await;
+    }
+
+    #[tokio::test]
     async fn settings_change_only_with_the_token() {
         let (_fixture, state) = test_state("settings-token").await;
         let before = state.store.get_settings().await.expect("settings");
@@ -5335,7 +5455,10 @@ pub(crate) mod tests {
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
             assert_eq!(body["code"], "settings_token_unavailable");
             let error = body["error"].as_str().expect("message");
-            assert!(error.contains("cannot create /data/x.token: denied"), "{error}");
+            assert!(
+                error.contains("cannot create /data/x.token: denied"),
+                "{error}"
+            );
         }
         let (status, _) = put_json(router(state.clone()), "/api/settings", json!({})).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
