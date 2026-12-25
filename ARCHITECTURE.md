@@ -58,6 +58,23 @@ The supported Linux/WSL operator entrypoint is the root `./tinytop` Bash command
 14. `collect_and_store` publishes the latest snapshot through a Tokio `watch` channel; the daemon's independent OTel exporter task reads that channel and pushes gauges on its configured interval without recollecting.
 15. The frontend pages raw ranges, reads tier-selected points for long ranges, deduplicates samples by timestamp, down-samples only for browser rendering, updates CPU/RAM/swap/load gauges, computes threshold states, and redraws ECharts views.
 
+### Reporting to a hub (outbound, off until joined)
+
+`tinytop hub join` writes `hub-link.json` beside the database. The daemon (`hub_link.rs`) looks at that file every 5 seconds and runs one sending loop from the `tinytop-link` crate while it is there:
+
+```text
+latest snapshot (watch channel) ──► live report, every 5 s ─┐
+SQLite: metric_rollups_1m, raw rows ──► finished minutes ───┤
+                                                            ▼
+              tinytop-link Sender ── HTTPS POST /ingest/v1/batch ──► hub
+                                  ◄── pace, next minute wanted, new authorities
+```
+
+- The machine always calls. The hub's reply can only change how often it sends, which minute comes next and which certificate authorities it accepts. No port is opened.
+- There is no queue: the database is the buffer, and the hub's cursor says where to continue. A minute is sent once a sample from a later minute is stored.
+- The loop writes `hub-link-status.json` for `tinytop hub status`. The command line and the daemon change `hub-link.json` under a lock on `hub-link.json.lock`.
+- Trust, refusals and versions: [ADR 0048](docs/adr/0048-a-machine-can-report-to-a-hub.md). For users: [docs/guides/HUB.md](docs/guides/HUB.md).
+
 ## Modules
 
 | Path | Responsibility |
@@ -78,6 +95,7 @@ The supported Linux/WSL operator entrypoint is the root `./tinytop` Bash command
 | `agent/crates/tinytop-types` | Rust snapshot structs serialized to the existing dashboard JSON contract |
 | `agent/crates/tinytop-collectors` | Rust platform collector crate; Linux/WSL default plus feature-gated macOS/Windows native collector modules and a detection-gated GPU backend (Linux implemented; Windows/macOS explicit Task 16 returns) |
 | `agent/crates/tinytop-store` | SQLx-backed Rust history store using the current SQLite schema |
+| `agent/crates/tinytop-link` | Protocol between a machine and a hub, joining, and the sending loop. Its own version, and dependency ranges instead of exact pins |
 | `agent/crates/tinytop-agent` | Rust CLI and daemon for collection, SQLite history, dashboard serving, and legacy collector-compatible APIs |
 
 ## Rust Daemon

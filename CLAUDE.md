@@ -60,8 +60,8 @@ tinytop db stats | backup | check
 
 ## Conventions specific to this repo
 
-- **Dependencies are pinned to exact versions** in `agent/Cargo.toml` (`=x.y.z`). Vet new dependencies in `docs/reports/`.
+- **Dependencies are pinned to exact versions** in `agent/Cargo.toml` (`=x.y.z`). The one exception is `agent/crates/tinytop-link`, whose own `Cargo.toml` states ranges: it is a library that a hub uses too, and two different exact pins of one crate can't be in the same program (ADR 0048). Vet new dependencies in `docs/reports/`.
 - **Architecture decisions are recorded as ADRs** in `docs/adr/`. Supersede, never edit, an existing ADR.
 - **Loopback-only by default**: `serve` refuses non-loopback binds unless `--allow-remote` or `TINYTOP_ALLOW_REMOTE=1` is explicitly passed; every route checks `Host` against loopback names plus `--allowed-host` / `TINYTOP_ALLOWED_HOSTS` (ADR 0044), and `/mcp` enforces loopback `Origin` checks.
 - **Settings changes over HTTP need a token**: routes that write settings or send test messages sit behind `require_settings_token` (`X-TinyTop-Token`, printed by `tinytop token`, ADR 0046); a new write route needs the same layer
-- **Version single source of truth**: `VERSION` must match `agent/Cargo.toml` (`tinytop`), all three `agent/crates/*/Cargo.toml`, `package.json`, `packaging/`, and the newest `CHANGELOG.md` entry (`tests/version-consistency.test.ts` enforces this, along with `agent/assets/SKILL.md` matching `skills/tinytop/SKILL.md`).
+- **Version single source of truth**: `VERSION` must match `agent/Cargo.toml` (`tinytop`), `tinytop-types`, `tinytop-collectors` and `tinytop-store` under `agent/crates/`, `package.json`, `packaging/`, and the newest `CHANGELOG.md` entry (`tests/version-consistency.test.ts` enforces this, along with `agent/assets/SKILL.md` matching `skills/tinytop/SKILL.md`). `tinytop-link` has its own version: raise it, and the `=x.y.z` for it in `agent/Cargo.toml`, when its source or manifest changes after a release. `scripts/publish-crates.sh` publishes the crates in order, skips versions that are already on crates.io, and stops if a skipped one differs from this checkout.
