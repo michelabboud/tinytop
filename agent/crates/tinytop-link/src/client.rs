@@ -12,8 +12,9 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     Batch, BatchReply, ErrorReply, IdentityReply, JoinLine, JoinReply, JoinRequest, PATH_BATCH,
-    PATH_IDENTITY, PATH_JOIN, PINNED_HUB_NAME, PROTOCOL_VERSION, Trust, from_hex,
-    limits::MAX_BODY_BYTES,
+    PATH_IDENTITY, PATH_JOIN, PINNED_HUB_NAME, PROTOCOL_VERSION, Trust, error_code, fitting,
+    from_hex, is_deceptive,
+    limits::{MAX_BODY_BYTES, MAX_TEXT_BYTES},
     sha256,
     state::{LinkState, protocol_floor},
     to_hex,
@@ -28,8 +29,11 @@ const SALT_BYTES: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkError {
-    /// No answer, or the connection broke. Trying again makes sense.
+    /// No connection, or it broke. Trying again makes sense.
     Unreachable(String),
+    /// The hub, or a proxy in front of it, was reached but did not finish this
+    /// request. A smaller one may work.
+    TooSlow(String),
     /// Something answered, but it is not the hub this machine trusts.
     NotTrusted(String),
     /// The hub answered with an error code from [`crate::error_code`].
@@ -46,6 +50,9 @@ impl fmt::Display for LinkError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unreachable(reason) => write!(formatter, "the hub can't be reached: {reason}"),
+            Self::TooSlow(reason) => {
+                write!(formatter, "the hub did not finish the request: {reason}")
+            }
             Self::NotTrusted(reason) => write!(
                 formatter,
                 "the server at this address is not your hub, so nothing was sent: {reason}"
@@ -66,7 +73,7 @@ impl std::error::Error for LinkError {}
 fn printable(text: &str) -> String {
     text.chars()
         .map(|character| {
-            if character.is_control() {
+            if is_deceptive(character) {
                 ' '
             } else {
                 character
@@ -83,8 +90,10 @@ fn from_reqwest(error: &reqwest::Error) -> LinkError {
         cause = next;
     }
     let reason = printable(&cause.to_string());
-    if error.is_timeout() {
+    if error.is_timeout() && error.is_connect() {
         LinkError::Unreachable("no answer in time".to_string())
+    } else if error.is_timeout() {
+        LinkError::TooSlow("no answer in time".to_string())
     } else if reason.contains("certificate") {
         LinkError::NotTrusted(reason)
     } else {
@@ -124,6 +133,17 @@ fn certificates(authorities: &[String]) -> Result<Vec<Certificate>, LinkError> {
                 .ok_or_else(|| LinkError::Local("the saved hub certificate is damaged".to_string()))
         })
         .collect()
+}
+
+/// Whether a connection can be checked against these authorities.
+/// `Certificate::from_der` only copies the bytes: they are read when a client is
+/// built, so this builds one.
+pub(crate) fn check_authorities(authorities: &[String]) -> Result<(), LinkError> {
+    Client::builder()
+        .tls_certs_only(certificates(authorities)?)
+        .build()
+        .map(drop)
+        .map_err(|error| from_reqwest(&error))
 }
 
 fn url_host(host: &str) -> String {
@@ -185,9 +205,13 @@ async fn read_reply<T: DeserializeOwned>(mut response: reqwest::Response) -> Res
                 message: printable(&reply.message),
             },
             // A proxy in front of the hub answers with its own error pages.
-            Err(_) if status.is_server_error() => {
-                LinkError::Unreachable(format!("HTTP {}", status.as_u16()))
+            Err(_) if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT => {
+                LinkError::TooSlow(format!("HTTP {}", status.as_u16()))
             }
+            Err(_) if status == StatusCode::PAYLOAD_TOO_LARGE => LinkError::Refused {
+                code: error_code::TOO_LARGE.to_string(),
+                message: "the report is too large for a server in front of it".to_string(),
+            },
             Err(_) => LinkError::BadReply(format!("HTTP {}", status.as_u16())),
         });
     }
@@ -259,7 +283,7 @@ pub async fn join(
     let request = JoinRequest {
         code: line.code.clone(),
         agent_version: agent_version.to_string(),
-        hostname: hostname.to_string(),
+        hostname: fitting(hostname.to_string(), MAX_TEXT_BYTES),
     };
     let response = client
         .post(format!("{base}{PATH_JOIN}"))
@@ -275,6 +299,7 @@ pub async fn join(
         host: line.host.clone(),
         port: line.port,
         authorities,
+        proven_authorities: Vec::new(),
         machine_id: reply.machine_id,
         machine_name: printable(&reply.machine_name),
         token: reply.token,

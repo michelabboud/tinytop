@@ -11,14 +11,21 @@ const LISTEN: Duration = Duration::from_secs(3);
 /// Where a hub with one of these fingerprints says it is. Anyone on the network
 /// can say so: the caller must still check the certificate.
 pub async fn find(pins: &[String]) -> Option<(String, u16)> {
-    let daemon = ServiceDaemon::new().ok()?;
-    let found = tokio::time::timeout(LISTEN, listen(&daemon, pins))
+    let daemon = Daemon(ServiceDaemon::new().ok()?);
+    tokio::time::timeout(LISTEN, listen(&daemon.0, pins))
         .await
         .ok()
-        .flatten();
-    // An error means that it has already ended.
-    let _ = daemon.shutdown();
-    found
+        .flatten()
+}
+
+/// Ends its thread also when the search is given up half-way.
+struct Daemon(ServiceDaemon);
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        // An error means that it has already ended.
+        let _ = self.0.shutdown();
+    }
 }
 
 async fn listen(daemon: &ServiceDaemon, pins: &[String]) -> Option<(String, u16)> {

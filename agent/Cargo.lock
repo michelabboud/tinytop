@@ -2266,11 +2266,13 @@ dependencies = [
  "getrandom 0.4.3",
  "mdns-sd",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
  "tempfile",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

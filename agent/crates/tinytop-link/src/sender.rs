@@ -4,27 +4,21 @@
 //! It keeps no queue. A minute that could not be sent is still in the machine's
 //! own history, and the hub says where to continue.
 
-use std::{
-    collections::HashSet,
-    future::Future,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::{collections::HashSet, future::Future, path::PathBuf, time::Duration};
 
-use reqwest::Certificate;
-use tokio::sync::watch;
+use tokio::{sync::watch, time::Instant};
 
 use crate::{
     Batch, BatchReply, FastSample, FilesystemFacts, GpuFacts, Minute, MinuteBlock, Pace,
     ProcessLine, SeriesDef, SlowSample, Summary, Unit,
-    client::{HubClient, LinkError, pack},
-    error_code, from_hex,
+    client::{HubClient, LinkError, check_authorities, pack},
+    error_code, fitting,
     limits::{
         MAX_BODY_BYTES, MAX_FILESYSTEMS, MAX_GPUS, MAX_MINUTES_PER_BATCH, MAX_PINS, MAX_PROCESSES,
         MAX_ROWS_PER_BATCH, MAX_SERIES, MAX_TEXT_BYTES, MINUTE_MS,
     },
     sha256,
-    state::LinkState,
+    state::{LinkState, pins_of},
     to_hex,
 };
 
@@ -39,6 +33,7 @@ const SLOW_REFILL: Duration = Duration::from_secs(1);
 const QUICK_REFILL: Duration = Duration::from_millis(300);
 /// Between two requests while refilling, so a long refill stays polite.
 const REFILL_PAUSE: Duration = Duration::from_millis(250);
+/// Also the shortest wait when the hub names none or a shorter one.
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LONGEST_RETRY: Duration = Duration::from_secs(60);
 /// After a revoke. It still asks now and then, because a hub restored from a
@@ -49,12 +44,20 @@ const TOO_MANY_RETRY: Duration = Duration::from_secs(30);
 const SEARCH_AFTER_FAILURES: u32 = 3;
 #[cfg(feature = "discover")]
 const SEARCH_AGAIN: Duration = Duration::from_secs(5 * 60);
-/// After the history could not be read.
+/// After the history could not be read, or while the hub refuses all of it.
 const HISTORY_RETRY: Duration = Duration::from_secs(300);
+/// When the next minute is not complete in the machine's own history yet.
+const NOT_READY_RETRY: Duration = Duration::from_secs(5);
+/// So many minutes in a row refused for the same reason mean that the hub refuses
+/// this machine's history, and not that a minute is bad.
+const ALIKE_REFUSALS: usize = 3;
+/// …and so many for any reasons.
+const MOST_REFUSALS: usize = 30;
+/// A hub restored from a backup asks for minutes again once. More often is a fault.
+const STALLS_BEFORE_A_FAULT: u32 = 2;
 const DISK_KEY_PREFIX: &str = "disk.percent:";
 const CATALOG_ID_CHARS: usize = 16;
 const NEUTRAL_NAME_CHARS: usize = 6;
-const FITTING_MARK_CHARS: usize = 12;
 
 /// Numbers for the live view.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,11 +96,26 @@ pub trait Source: Send {
     /// Finished minutes from `from_ms` up to `to_ms`, at most
     /// [`MAX_MINUTES_PER_BATCH`] of them. Set the block's `to_ms` to the end of
     /// what was really looked at, so that long empty stretches cost one request.
+    ///
+    /// A minute that is sent is never asked for again. If a sample can be stored
+    /// late, end the block before the minute it belongs to; a `to_ms` equal to
+    /// `from_ms` means that nothing is complete yet.
     fn minutes(
         &mut self,
         from_ms: i64,
         to_ms: i64,
     ) -> impl Future<Output = Result<MinuteBlock, String>> + Send;
+    /// The same for a caller that uses only the first `most` minutes with data.
+    /// Worth implementing where reading more than that costs something.
+    fn minutes_at_most(
+        &mut self,
+        from_ms: i64,
+        to_ms: i64,
+        most: usize,
+    ) -> impl Future<Output = Result<MinuteBlock, String>> + Send {
+        let _ = most;
+        self.minutes(from_ms, to_ms)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -110,6 +128,25 @@ pub struct LinkStatus {
     pub pace: Pace,
     /// Finished minutes the hub does not have yet.
     pub minutes_behind: i64,
+    /// Why no history is sent although live reports work.
+    pub history_error: Option<String>,
+    /// Minutes the hub refused, so that they are missing there.
+    pub minutes_left_out: u64,
+}
+
+/// A minute that the hub refused when it was sent on its own.
+#[derive(Debug)]
+struct RefusedMinute {
+    start_ms: i64,
+    reason: String,
+}
+
+/// What a request said about the history.
+struct SentBlock {
+    from_ms: i64,
+    /// Where its data starts. `None` when it says that there is none.
+    first_ms: Option<i64>,
+    minutes: usize,
 }
 
 pub struct Sender<S> {
@@ -130,8 +167,20 @@ pub struct Sender<S> {
     /// The hub refused a report that also held history. Until a block gets
     /// through, history travels alone, so that it is clear what is refused.
     history_goes_alone: bool,
-    /// The hub refuses this one minute whatever comes with it, so it is left out.
-    refused_minute_ms: Option<i64>,
+    /// The next minutes with data, which the hub refused one by one. They are left
+    /// out only together with a later minute that it accepts, so its cursor stays
+    /// in front of them until then.
+    refused: Vec<RefusedMinute>,
+    /// The hub refuses the history as such. Now and then one minute asks again.
+    is_history_held: bool,
+    history_error: Option<String>,
+    minutes_left_out: u64,
+    /// Accepted blocks after which the hub still wanted the same or an earlier
+    /// minute, and the furthest minute where that happened.
+    stalls: u32,
+    stalled_at_ms: i64,
+    /// The hub does not match its newest authorities, so the ones before are used.
+    uses_proven: bool,
     failures: u32,
     /// The saved address, while another one is being tried.
     #[cfg(feature = "discover")]
@@ -155,40 +204,22 @@ fn rounded(value: f64, unit: Unit) -> f64 {
     (value * scale).round() / scale
 }
 
-/// The text itself, or a shorter one that is still different for every long text.
-/// The hub refuses a whole report over one text that is too long.
-fn fitting(text: String, most_bytes: usize) -> String {
-    let has_control = text.chars().any(char::is_control);
-    if text.len() <= most_bytes && !has_control {
-        return text;
-    }
-    let mut mark = to_hex(&sha256(text.as_bytes()));
-    mark.truncate(FITTING_MARK_CHARS);
-    let mut short: String = text.chars().filter(|char| !char.is_control()).collect();
-    let mut end = short.len().min(most_bytes.saturating_sub(mark.len() + 1));
-    while !short.is_char_boundary(end) {
-        end -= 1;
-    }
-    short.truncate(end);
-    format!("{short}~{mark}")
-}
-
 fn fit(text: &mut String) {
     *text = fitting(std::mem::take(text), MAX_TEXT_BYTES);
 }
 
 /// Drops the emptiest file systems when there are more than a report may hold,
 /// and keeps the order of the others.
-fn fullest(mut filesystems: Vec<FilesystemFacts>) -> Vec<FilesystemFacts> {
-    if filesystems.len() > MAX_FILESYSTEMS {
-        let mut used: Vec<f64> = filesystems.iter().map(|disk| disk.used_percent).collect();
-        used.sort_by(|a, b| b.total_cmp(a));
-        let least = used[MAX_FILESYSTEMS - 1];
-        // Several can be exactly as full as the last one that fits.
-        filesystems.retain(|disk| disk.used_percent.total_cmp(&least).is_ge());
-        filesystems.truncate(MAX_FILESYSTEMS);
+fn fullest(filesystems: Vec<FilesystemFacts>) -> Vec<FilesystemFacts> {
+    if filesystems.len() <= MAX_FILESYSTEMS {
+        return filesystems;
     }
-    filesystems
+    let mut ranked: Vec<(usize, FilesystemFacts)> = filesystems.into_iter().enumerate().collect();
+    // Stable, so of several that are equally full the first ones stay.
+    ranked.sort_by(|(_, a), (_, b)| b.used_percent.total_cmp(&a.used_percent));
+    ranked.truncate(MAX_FILESYSTEMS);
+    ranked.sort_by_key(|(place, _)| *place);
+    ranked.into_iter().map(|(_, disk)| disk).collect()
 }
 
 fn catalog_id(catalog: &[SeriesDef]) -> String {
@@ -226,7 +257,13 @@ impl<S: Source> Sender<S> {
             history_after: None,
             refill_minutes: MAX_MINUTES_PER_BATCH,
             history_goes_alone: false,
-            refused_minute_ms: None,
+            refused: Vec::new(),
+            is_history_held: false,
+            history_error: None,
+            minutes_left_out: 0,
+            stalls: 0,
+            stalled_at_ms: i64::MIN,
+            uses_proven: false,
             failures: 0,
             #[cfg(feature = "discover")]
             home: None,
@@ -288,6 +325,7 @@ impl<S: Source> Sender<S> {
         let Some(path) = &self.state_path else {
             return Ok(());
         };
+        let _lock = LinkState::lock(path)?;
         match LinkState::load(path)? {
             Some(mut saved) if saved.token == self.state.token => {
                 change(&mut saved);
@@ -317,11 +355,18 @@ impl<S: Source> Sender<S> {
     /// it, so it is not searched for.
     #[cfg(feature = "discover")]
     async fn look_elsewhere(&mut self, error: &LinkError) {
+        // The hub itself says this, so the address is right.
+        if matches!(error, LinkError::TooMany { .. }) {
+            return;
+        }
         if let Some((host, port)) = self.home.take() {
             (self.state.host, self.state.port) = (host, port);
             return;
         }
-        let is_gone = matches!(error, LinkError::Unreachable(_) | LinkError::NotTrusted(_));
+        let is_gone = matches!(
+            error,
+            LinkError::Unreachable(_) | LinkError::TooSlow(_) | LinkError::NotTrusted(_)
+        );
         if !is_gone
             || self.state.is_public()
             || self.failures < SEARCH_AFTER_FAILURES
@@ -330,7 +375,7 @@ impl<S: Source> Sender<S> {
             return;
         }
         self.search_after = Instant::now() + SEARCH_AGAIN;
-        let Some((host, port)) = crate::discover::find(&self.state.pins()).await else {
+        let Some((host, port)) = crate::discover::find(&self.pins()).await else {
             return;
         };
         if (&host, port) != (&self.state.host, self.state.port) {
@@ -345,7 +390,7 @@ impl<S: Source> Sender<S> {
     }
 
     fn finished_until(&self) -> i64 {
-        floor_minute(self.source.now_ms() - MINUTE_SETTLE_MS)
+        floor_minute(self.source.now_ms().saturating_sub(MINUTE_SETTLE_MS))
     }
 
     fn has_finished_minutes(&self) -> bool {
@@ -359,7 +404,9 @@ impl<S: Source> Sender<S> {
     async fn exchange(&mut self) -> Result<(), LinkError> {
         if self.client.is_none() {
             // A new client also looks the address up again.
-            self.client = Some(HubClient::connect(&self.state, &self.agent_version).await?);
+            let mut state = self.state.clone();
+            state.authorities = self.authorities().to_vec();
+            self.client = Some(HubClient::connect(&state, &self.agent_version).await?);
         }
         // Fixed before the work starts: a report that becomes due while history
         // is being sent must still go out next.
@@ -367,10 +414,11 @@ impl<S: Source> Sender<S> {
         let batch = self.next_batch(was_live).await;
         let sent_catalog = batch.slow.as_ref().map(|slow| slow.catalog_id.clone());
         let (batch, body) = pack_within_limit(batch)?;
-        let block = batch
-            .minutes
-            .as_ref()
-            .map(|block| (block.from_ms, block.minutes.len()));
+        let block = batch.minutes.as_ref().map(|block| SentBlock {
+            from_ms: block.from_ms,
+            first_ms: block.minutes.first().map(|minute| minute.start_ms),
+            minutes: block.minutes.len(),
+        });
         let had_live = batch.fast.is_some();
         let Some(client) = &self.client else {
             return Err(LinkError::Local("no connection was made".to_string()));
@@ -379,12 +427,11 @@ impl<S: Source> Sender<S> {
         let reply = match client.send(body).await {
             Ok(reply) => reply,
             Err(error) => {
-                let is_refused = matches!(&error, LinkError::Refused { code, .. }
-                        if code == error_code::BAD_REQUEST || code == error_code::TOO_LARGE);
-                if is_refused && let Some((from_ms, count)) = block {
-                    self.after_refused_block(from_ms, count, had_live);
-                }
-                return Err(error);
+                let is_held = block
+                    .as_ref()
+                    .is_some_and(|block| self.after_failed_block(block, had_live, &error));
+                // Then only the history has a problem, and the hub answered.
+                return if is_held { Ok(()) } else { Err(error) };
             }
         };
         if block.is_some() {
@@ -396,25 +443,73 @@ impl<S: Source> Sender<S> {
                 self.refill_minutes = (self.refill_minutes * 2).min(MAX_MINUTES_PER_BATCH);
             }
         }
-        self.accept(reply, sent_catalog, was_live);
+        self.accept(reply, sent_catalog, was_live, block.as_ref());
         Ok(())
     }
 
-    /// Looks for the minute that the hub refuses, so that one bad minute doesn't
-    /// hold up everything after it.
-    fn after_refused_block(&mut self, from_ms: i64, count: usize, had_live: bool) {
+    /// Makes the next block smaller, or finds out which minute the hub refuses, so
+    /// that one bad minute doesn't hold up everything after it. Returns whether the
+    /// history as a whole is held back now.
+    fn after_failed_block(&mut self, block: &SentBlock, had_live: bool, error: &LinkError) -> bool {
+        let (code, message) = match error {
+            LinkError::TooSlow(_) => {
+                self.shrink_refill(block);
+                return false;
+            }
+            LinkError::Refused { code, message } => (code.as_str(), message),
+            _ => return false,
+        };
+        if code == error_code::INTERNAL {
+            self.shrink_refill(block);
+            return false;
+        }
+        if code != error_code::BAD_REQUEST && code != error_code::TOO_LARGE {
+            return false;
+        }
         if had_live {
             self.history_goes_alone = true;
-        } else if count > 1 {
-            self.refill_minutes = count / 2;
-        } else {
-            self.refused_minute_ms = Some(from_ms);
+            return false;
         }
+        if block.minutes > 1 {
+            self.shrink_refill(block);
+            return false;
+        }
+        if !self.is_history_held
+            && let Some(start_ms) = block.first_ms
+        {
+            // The same fault can name another column or count in every minute.
+            let reason: String = message
+                .chars()
+                .filter(|char| !char.is_ascii_digit())
+                .collect();
+            self.refused.push(RefusedMinute { start_ms, reason });
+            let last = self.refused.iter().rev();
+            let alike = last
+                .take_while(|minute| Some(&minute.reason) == self.refused.last().map(|m| &m.reason))
+                .count();
+            if alike < ALIKE_REFUSALS && self.refused.len() < MOST_REFUSALS {
+                return false;
+            }
+        }
+        // Nothing was skipped: the hub's cursor still is in front of all of them.
+        self.refused.clear();
+        self.is_history_held = true;
+        self.history_after = Some(Instant::now() + HISTORY_RETRY);
+        self.history_error = Some(format!("the hub refuses this machine's history: {message}"));
+        let history_error = self.history_error.clone();
+        self.status
+            .send_modify(|status| status.history_error = history_error);
+        true
+    }
+
+    fn shrink_refill(&mut self, block: &SentBlock) {
+        self.refill_minutes = (self.refill_minutes.min(block.minutes) / 2).max(1);
     }
 
     fn is_refilling(&self) -> bool {
-        self.next_minute_ms
-            .is_some_and(|next| self.finished_until() - next > REFILLING_MINUTES * MINUTE_MS)
+        self.next_minute_ms.is_some_and(|next| {
+            self.finished_until().saturating_sub(next) > REFILLING_MINUTES * MINUTE_MS
+        })
     }
 
     async fn next_batch(&mut self, is_live_due: bool) -> Batch {
@@ -426,7 +521,7 @@ impl<S: Source> Sender<S> {
             slow: None,
             minutes: None,
             pace: Some(self.pace),
-            trusts: self.state.pins(),
+            trusts: self.pins(),
         };
         if is_live_due && let Some(reading) = self.source.reading().await {
             let mut keys = HashSet::new();
@@ -473,25 +568,59 @@ impl<S: Source> Sender<S> {
             && !live_goes_alone
             && let Some(from_ms) = self.next_minute_ms
         {
-            let to_ms = self.finished_until();
-            let block = if self.refused_minute_ms == Some(from_ms) {
-                Ok(MinuteBuilder::default().build(from_ms, from_ms + MINUTE_MS))
-            } else {
-                self.source.minutes(from_ms, to_ms).await
-            };
-            batch.minutes = match block {
-                Ok(mut block) if block.to_ms > from_ms && block.to_ms <= to_ms => {
-                    keep_first(&mut block, self.refill_minutes);
-                    Some(self.tidy_block(block))
-                }
-                Ok(_) | Err(_) => {
-                    self.history_after = Some(Instant::now() + HISTORY_RETRY);
-                    None
-                }
-            };
+            batch.minutes = self.next_block(from_ms).await;
         }
         batch.sent_at_ms = self.source.now_ms();
         batch
+    }
+
+    /// The minutes from `from_ms` on that fit in one request, or `None` when there
+    /// is nothing to send now.
+    async fn next_block(&mut self, from_ms: i64) -> Option<MinuteBlock> {
+        let to_ms = self.finished_until();
+        let most = if self.is_history_held {
+            1
+        } else {
+            self.refill_minutes
+        };
+        let read_from_ms = self
+            .refused
+            .last()
+            .map_or(from_ms, |minute| minute.start_ms.saturating_add(MINUTE_MS));
+        let block = if read_from_ms < to_ms {
+            self.source
+                .minutes_at_most(read_from_ms, to_ms, most)
+                .await
+                .map(Some)
+        } else {
+            Ok(None)
+        };
+        let problem = match block {
+            Ok(Some(mut block)) if block.to_ms > read_from_ms && block.to_ms <= to_ms => {
+                keep_first(&mut block, most);
+                // Refused minutes need a later one with data that is accepted.
+                if self.refused.is_empty() || !block.minutes.is_empty() {
+                    block.from_ms = from_ms;
+                    return Some(self.tidy_block(block));
+                }
+                None
+            }
+            Ok(Some(block)) if block.to_ms != read_from_ms => {
+                Some("the history that was read is not the one that was asked for".to_string())
+            }
+            Ok(_) => None,
+            Err(error) => Some(format!("the history can't be read: {error}")),
+        };
+        let wait = if problem.is_some() {
+            HISTORY_RETRY
+        } else {
+            NOT_READY_RETRY
+        };
+        self.history_after = Some(Instant::now() + wait);
+        if problem.is_some() {
+            self.history_error = problem;
+        }
+        None
     }
 
     async fn slow_sample(
@@ -559,7 +688,11 @@ impl<S: Source> Sender<S> {
     }
 
     fn tidy_block(&self, mut block: MinuteBlock) -> MinuteBlock {
-        for series in &mut block.series {
+        let mut keys = HashSet::new();
+        let mut kept: Vec<SeriesDef> = Vec::with_capacity(block.series.len());
+        // Where each series went. `None` when it is left out.
+        let mut places: Vec<Option<u32>> = Vec::with_capacity(block.series.len());
+        for mut series in block.series {
             if let Some(mount) = series.key.strip_prefix(DISK_KEY_PREFIX) {
                 let name = self.mount_name(mount);
                 series.key = format!("{DISK_KEY_PREFIX}{name}");
@@ -567,33 +700,48 @@ impl<S: Source> Sender<S> {
             }
             fit(&mut series.key);
             fit(&mut series.label);
-        }
-        if block.series.len() > MAX_SERIES {
-            block.series.truncate(MAX_SERIES);
-            for minute in &mut block.minutes {
-                minute.rows.retain(|row| row.series() < MAX_SERIES);
+            // Two hidden mounts can get the same neutral name, and the hub refuses
+            // a block that lists a series twice. The first one stays, as in a live
+            // report.
+            let place = u32::try_from(kept.len())
+                .ok()
+                .filter(|_| kept.len() < MAX_SERIES && keys.insert(series.key.clone()));
+            if place.is_some() {
+                kept.push(series);
             }
+            places.push(place);
         }
+        block.series = kept;
         for Minute { rows, .. } in &mut block.minutes {
-            for row in rows {
+            rows.retain_mut(|row| {
+                let Some(place) = places.get(row.series()) else {
+                    // Names no series at all. Not something to hide from the hub.
+                    return true;
+                };
+                let Some(place) = *place else {
+                    return false;
+                };
+                row.0 = place;
                 let unit = block
                     .series
                     .get(row.series())
                     .map_or(Unit::Unknown, |series| series.unit);
-                let Summary(series, min, average, max, count) = *row;
-                *row = Summary(
-                    series,
-                    rounded(min, unit),
-                    rounded(average, unit),
-                    rounded(max, unit),
-                    count,
-                );
-            }
+                for value in [&mut row.1, &mut row.2, &mut row.3] {
+                    *value = rounded(*value, unit);
+                }
+                true
+            });
         }
         block
     }
 
-    fn accept(&mut self, reply: BatchReply, sent_catalog: Option<String>, was_live: bool) {
+    fn accept(
+        &mut self,
+        reply: BatchReply,
+        sent_catalog: Option<String>,
+        was_live: bool,
+        sent: Option<&SentBlock>,
+    ) {
         let now = Instant::now();
         self.pace = reply.pace.at_least(self.state.floor);
         let next_fast = now + Duration::from_secs(self.pace.fast_seconds.into());
@@ -611,51 +759,160 @@ impl<S: Source> Sender<S> {
         if reply.want_slow {
             self.known_catalog = None;
         }
-        self.next_minute_ms = Some(reply.next_minute_ms);
-        let not_saved = self.trust(reply.authorities).err();
-        let behind = (self.finished_until() - reply.next_minute_ms).max(0) / MINUTE_MS;
+        self.continue_at(reply.next_minute_ms, sent);
+        let trust_problem = self
+            .confirm_trust()
+            .and_then(|()| self.trust(reply.authorities))
+            .err();
+        let behind = self.next_minute_ms.map_or(0, |next| {
+            self.finished_until().saturating_sub(next).max(0) / MINUTE_MS
+        });
         let now_ms = self.source.now_ms();
         self.status.send_modify(|status| {
             *status = LinkStatus {
                 connected: true,
                 last_success_ms: Some(now_ms),
-                last_error: not_saved,
+                last_error: trust_problem,
                 revoked: false,
                 pace: self.pace,
                 minutes_behind: behind,
+                history_error: self.history_error.clone(),
+                minutes_left_out: self.minutes_left_out,
             };
         });
     }
 
-    /// Replaces the accepted authorities. The list came over a connection that
-    /// the current ones verified, so it is as trustworthy as they are.
-    fn trust(&mut self, authorities: Vec<String>) -> Result<(), String> {
-        let usable = !authorities.is_empty()
-            && authorities.len() <= MAX_PINS
-            && authorities.iter().all(|authority| {
-                from_hex(authority).is_some_and(|der| Certificate::from_der(&der).is_ok())
-            });
-        // A hub with a public certificate has no authority to hand out.
-        if !usable || self.state.is_public() || authorities == self.state.authorities {
+    /// Follows the hub to the minute it wants next, unless that makes no sense.
+    fn continue_at(&mut self, next_ms: i64, sent: Option<&SentBlock>) {
+        let is_possible = next_ms >= 0
+            && next_ms % MINUTE_MS == 0
+            && next_ms <= floor_minute(self.source.now_ms());
+        if !is_possible {
+            self.refused.clear();
+            self.next_minute_ms = None;
+            self.history_error =
+                Some("the hub asks for a minute that can't be, so no history is sent".to_string());
+            return;
+        }
+        if self.next_minute_ms.replace(next_ms) != Some(next_ms)
+            && let Some(last) = self.refused.last()
+        {
+            if next_ms > last.start_ms {
+                let left_out = u64::try_from(self.refused.len()).unwrap_or(u64::MAX);
+                self.minutes_left_out = self.minutes_left_out.saturating_add(left_out);
+            }
+            self.refused.clear();
+        }
+        let Some(sent) = sent else {
+            return;
+        };
+        self.is_history_held = false;
+        if next_ms > self.stalled_at_ms {
+            self.stalls = 0;
+        }
+        if next_ms > sent.from_ms {
+            self.history_error = None;
+            return;
+        }
+        // Right after a hub was restored from a backup, and otherwise a fault that
+        // must not turn into sending the same minutes for ever.
+        self.stalls = self.stalls.saturating_add(1);
+        self.stalled_at_ms = self.stalled_at_ms.max(sent.from_ms);
+        self.history_after = Some(Instant::now() + doubled(self.stalls, HISTORY_RETRY));
+        if self.stalls >= STALLS_BEFORE_A_FAULT {
+            self.history_error =
+                Some("the hub takes the history but keeps asking for the same minutes".to_string());
+        }
+    }
+
+    /// SHA-256 of every authority in use, for [`Batch::trusts`].
+    fn pins(&self) -> Vec<String> {
+        pins_of(self.authorities())
+    }
+
+    /// The authorities that a connection is checked against now.
+    fn authorities(&self) -> &[String] {
+        if self.uses_proven {
+            &self.state.proven_authorities
+        } else {
+            &self.state.authorities
+        }
+    }
+
+    /// The hub proved itself with its newest authorities, so the ones before are no
+    /// longer needed.
+    fn confirm_trust(&mut self) -> Result<(), String> {
+        if self.uses_proven || self.state.proven_authorities.is_empty() {
             return Ok(());
         }
-        let previous = std::mem::replace(&mut self.state.authorities, authorities);
-        let accepted = self.state.authorities.clone();
-        if let Err(error) = self.save(|saved| saved.authorities = accepted) {
-            // Not saved means not trusted, so that the hub keeps waiting for
-            // this machine instead of locking it out after a restart.
-            self.state.authorities = previous;
-            return Err(format!("the hub's new certificate was not saved: {error}"));
+        self.save(|saved| saved.proven_authorities.clear())
+            .map_err(|error| format!("the hub's old certificate was not removed: {error}"))?;
+        self.state.proven_authorities.clear();
+        Ok(())
+    }
+
+    /// Replaces the accepted authorities. The list came over a connection that
+    /// the current ones verified, so it is as trustworthy as they are. The current
+    /// ones stay until a connection has worked with the new ones, or one wrong
+    /// reply would lock this machine out for good.
+    fn trust(&mut self, authorities: Vec<String>) -> Result<(), String> {
+        // A hub with a public certificate has no authority to hand out.
+        if self.state.is_public() {
+            return Ok(());
         }
+        if authorities.is_empty() || authorities == self.authorities() {
+            // The hub agrees with what is in use.
+            return if self.uses_proven {
+                self.replace_authorities(self.state.proven_authorities.clone(), Vec::new())
+            } else {
+                Ok(())
+            };
+        }
+        if self.uses_proven && authorities == self.state.authorities {
+            return Err(
+                "the hub doesn't match the new certificate it announced, so the old one stays"
+                    .to_string(),
+            );
+        }
+        if authorities.len() > MAX_PINS || check_authorities(&authorities).is_err() {
+            return Err(
+                "the hub announced a new certificate that can't be used, so the old one stays"
+                    .to_string(),
+            );
+        }
+        self.replace_authorities(authorities, self.authorities().to_vec())?;
         self.client = None;
         Ok(())
     }
 
+    /// Not saved means not trusted, so that the hub keeps waiting for this machine
+    /// instead of locking it out after a restart.
+    fn replace_authorities(
+        &mut self,
+        authorities: Vec<String>,
+        proven: Vec<String>,
+    ) -> Result<(), String> {
+        self.save(|saved| {
+            saved.authorities.clone_from(&authorities);
+            saved.proven_authorities.clone_from(&proven);
+        })
+        .map_err(|error| format!("the hub's new certificate was not saved: {error}"))?;
+        self.state.authorities = authorities;
+        self.state.proven_authorities = proven;
+        self.uses_proven = false;
+        Ok(())
+    }
+
     fn after_failure(&mut self, error: &LinkError) -> Duration {
-        // Start over with a new connection and a fresh address look-up.
-        self.client = None;
         self.next_fast = Instant::now();
-        self.failures = self.failures.saturating_add(1);
+        if !matches!(error, LinkError::TooMany { .. }) {
+            // Start over with a new connection and a fresh address look-up.
+            self.client = None;
+            self.failures = self.failures.saturating_add(1);
+        }
+        if matches!(error, LinkError::NotTrusted(_)) && !self.state.proven_authorities.is_empty() {
+            self.uses_proven = !self.uses_proven;
+        }
         let revoked = matches!(error, LinkError::Refused { code, .. }
             if code == error_code::NOT_AUTHORIZED);
         self.status.send_modify(|status| {
@@ -665,19 +922,25 @@ impl<S: Source> Sender<S> {
         });
         match error {
             _ if revoked => REVOKED_RETRY,
-            LinkError::TooMany { retry_after } => {
-                retry_after.unwrap_or(TOO_MANY_RETRY).min(REVOKED_RETRY)
-            }
+            LinkError::TooMany { retry_after } => retry_after
+                .unwrap_or(TOO_MANY_RETRY)
+                .clamp(FIRST_RETRY, REVOKED_RETRY),
             _ => retry_wait(self.failures),
         }
     }
 }
 
+/// One second, then two, then four, up to `longest`.
+fn doubled(times: u32, longest: Duration) -> Duration {
+    FIRST_RETRY
+        .saturating_mul(2_u32.saturating_pow(times.saturating_sub(1)))
+        .min(longest)
+}
+
 /// Doubles up to a minute, then takes between half and all of that, so machines
 /// that lost the hub together don't return together.
 fn retry_wait(failures: u32) -> Duration {
-    let exponent = failures.saturating_sub(1).min(6);
-    let full = (FIRST_RETRY * 2_u32.pow(exponent)).min(LONGEST_RETRY);
+    let full = doubled(failures, LONGEST_RETRY);
     let mut random = [0_u8; 1];
     // Without randomness the wait is simply the full one.
     if getrandom::fill(&mut random).is_err() {
@@ -863,6 +1126,26 @@ mod tests {
             assert!(wait <= LONGEST_RETRY);
         }
         assert!(retry_wait(40) >= LONGEST_RETRY / 2);
+    }
+
+    #[test]
+    fn a_full_disk_is_never_the_one_that_is_dropped() {
+        let disk = |number: usize, used_percent| FilesystemFacts {
+            mount: format!("/{number}"),
+            fs_type: "ext4".to_string(),
+            size_bytes: 100,
+            used_bytes: 0,
+            available_bytes: 100,
+            used_percent,
+            inode_used_percent: None,
+        };
+        // Many that are equally empty come before the only one that matters.
+        let mut all: Vec<_> = (0..150).map(|number| disk(number, 0.0)).collect();
+        all.push(disk(150, 80.0));
+        let kept = fullest(all);
+        assert_eq!(kept.len(), MAX_FILESYSTEMS);
+        assert_eq!(kept[0].mount, "/0");
+        assert_eq!(kept.last().expect("a disk").mount, "/150");
     }
 
     #[test]

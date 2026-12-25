@@ -53,6 +53,28 @@ pub fn to_hex(bytes: &[u8]) -> String {
     text
 }
 
+/// Digits of the hash that marks a shortened text.
+#[cfg(feature = "client")]
+const FITTING_MARK_CHARS: usize = 12;
+
+/// The text itself, or a shorter one that is still different for every long text.
+/// The hub refuses a whole report over one text that is too long.
+#[cfg(feature = "client")]
+pub(crate) fn fitting(text: String, most_bytes: usize) -> String {
+    if text.len() <= most_bytes && !text.chars().any(is_deceptive) {
+        return text;
+    }
+    let mut mark = to_hex(&sha256(text.as_bytes()));
+    mark.truncate(FITTING_MARK_CHARS);
+    let mut short: String = text.chars().filter(|char| !is_deceptive(*char)).collect();
+    let mut end = short.len().min(most_bytes.saturating_sub(mark.len() + 1));
+    while !short.is_char_boundary(end) {
+        end -= 1;
+    }
+    short.truncate(end);
+    format!("{short}~{mark}")
+}
+
 /// Bytes from hexadecimal digits, or `None` if the text is anything else.
 pub fn from_hex(text: &str) -> Option<Vec<u8>> {
     let digits = text.as_bytes();

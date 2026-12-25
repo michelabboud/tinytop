@@ -14,6 +14,11 @@ use serde::{Deserialize, Serialize};
 use crate::{Pace, from_hex, limits, sha256, to_hex};
 
 const RANDOM_SUFFIX_BYTES: usize = 8;
+#[cfg(unix)]
+const PRIVATE_MODE: u32 = 0o600;
+/// Everybody but the owner.
+#[cfg(unix)]
+const OTHERS_MODE: u32 = 0o077;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +28,10 @@ pub struct LinkState {
     /// Hub authorities to accept, as hexadecimal DER. Empty means an ordinary
     /// public certificate.
     pub authorities: Vec<String>,
+    /// The authorities before `authorities`, kept until a connection has worked
+    /// with the new ones. Empty the rest of the time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proven_authorities: Vec<String>,
     pub machine_id: String,
     pub machine_name: String,
     pub token: String,
@@ -37,6 +46,14 @@ pub struct LinkState {
     /// The fastest this machine will send, whatever the hub suggests.
     #[serde(default = "protocol_floor")]
     pub floor: Pace,
+}
+
+pub(crate) fn pins_of(authorities: &[String]) -> Vec<String> {
+    authorities
+        .iter()
+        .filter_map(|authority| from_hex(authority))
+        .map(|der| to_hex(&sha256(&der)))
+        .collect()
 }
 
 pub(crate) fn protocol_floor() -> Pace {
@@ -65,15 +82,38 @@ impl LinkState {
 
     /// SHA-256 of every accepted authority, for [`crate::Batch::trusts`].
     pub fn pins(&self) -> Vec<String> {
-        self.authorities
-            .iter()
-            .filter_map(|authority| from_hex(authority))
-            .map(|der| to_hex(&sha256(&der)))
-            .collect()
+        pins_of(&self.authorities)
+    }
+
+    /// Waits until nobody else changes the file. Hold it from reading the file
+    /// until the change is written, so that the daemon and a command don't undo
+    /// what the other one did.
+    pub fn lock(path: &Path) -> io::Result<LinkLock> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Whoever can open it could hold it forever.
+            options.mode(PRIVATE_MODE);
+        }
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".lock");
+        let file = options.open(path.with_file_name(name))?;
+        match file.lock() {
+            // Some network file systems have no locks. Two changes in the same
+            // moment are rare, so that is no reason to refuse to work.
+            Err(error) if error.kind() != io::ErrorKind::Unsupported => Err(error),
+            _ => Ok(LinkLock { _file: file }),
+        }
     }
 
     /// `None` when this machine has not joined a hub.
     pub fn load(path: &Path) -> io::Result<Option<Self>> {
+        match check_and_tighten(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            checked => checked?,
+        }
         let text = match fs::read_to_string(path) {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -85,22 +125,80 @@ impl LinkState {
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the hub link file is damaged"))
     }
 
-    /// Writes a new file next to the old one and swaps them, so a crash leaves
-    /// one or the other and never half a file.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let text = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
-        let mut suffix = [0_u8; RANDOM_SUFFIX_BYTES];
-        getrandom::fill(&mut suffix).map_err(io::Error::other)?;
-        let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".{}", to_hex(&suffix)));
-        let temporary: PathBuf = path.with_file_name(name);
-        let result = write_private(&temporary, &text).and_then(|()| fs::rename(&temporary, path));
-        if result.is_err() {
-            // Best effort: the first error is the one worth reporting.
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        replace_file(
+            path,
+            &serde_json::to_vec_pretty(self).map_err(io::Error::other)?,
+        )
     }
+}
+
+/// See [`LinkState::lock`]. Ends when it is dropped.
+#[derive(Debug)]
+pub struct LinkLock {
+    _file: fs::File,
+}
+
+/// Writes a new file next to the old one and swaps them, so a crash leaves one or
+/// the other and never half a file. Only its owner can read it.
+pub fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut suffix = [0_u8; RANDOM_SUFFIX_BYTES];
+    getrandom::fill(&mut suffix).map_err(io::Error::other)?;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}", to_hex(&suffix)));
+    let temporary: PathBuf = path.with_file_name(name);
+    let result = write_private(&temporary, bytes).and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        // Best effort: the first error is the one worth reporting.
+        let _ = fs::remove_file(&temporary);
+    }
+    result?;
+    keep_name(path);
+    Ok(())
+}
+
+/// Without this a power cut can undo the swap, and a join line works only once.
+/// Best effort: the file is already in place, and not every file system can do it.
+#[cfg(unix)]
+fn keep_name(path: &Path) {
+    let folder = match path.parent() {
+        Some(folder) if !folder.as_os_str().is_empty() => folder,
+        _ => Path::new("."),
+    };
+    let _ = fs::File::open(folder).and_then(|folder| folder.sync_all());
+}
+
+#[cfg(not(unix))]
+fn keep_name(_path: &Path) {}
+
+/// Refuses a file that is not a plain one, and closes one that others can read.
+/// Closing somebody else's file fails, so that one is refused too. On Windows the
+/// file inherits the access rules of its folder.
+fn check_and_tighten(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the hub link file is not a regular file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & OTHERS_MODE != 0 {
+            fs::set_permissions(path, fs::Permissions::from_mode(PRIVATE_MODE)).map_err(
+                |error| {
+                    io::Error::new(
+                        error.kind(),
+                        format!(
+                            "the hub link file is open to other users and can't be closed: {error}"
+                        ),
+                    )
+                },
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -109,7 +207,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(PRIVATE_MODE);
     }
     let mut file = options.open(path)?;
     file.write_all(bytes)?;
@@ -125,6 +223,7 @@ mod tests {
             host: "192.168.1.10".to_string(),
             port: 4280,
             authorities: vec!["3082".to_string()],
+            proven_authorities: Vec::new(),
             machine_id: "m-1".to_string(),
             machine_name: "nas".to_string(),
             token: "secret-token".to_string(),
@@ -158,6 +257,56 @@ mod tests {
         example().save(&path).expect("save");
         let mode = fs::metadata(&path).expect("metadata").permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_others_can_read_is_closed_and_a_link_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("hub-link.json");
+        example().save(&path).expect("save");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("open it");
+        assert!(LinkState::load(&path).expect("load").is_some());
+        let mode = fs::metadata(&path).expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+
+        let link = folder.path().join("elsewhere.json");
+        std::os::unix::fs::symlink(&path, &link).expect("symlink");
+        LinkState::load(&link).expect_err("not a regular file");
+    }
+
+    #[test]
+    fn two_changes_at_once_wait_for_each_other() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("hub-link.json");
+        example().save(&path).expect("save");
+        let count = |state: &LinkState| state.floor.fast_seconds;
+        let before = count(&example());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..25 {
+                        let _lock = LinkState::lock(&path).expect("lock");
+                        let mut state = LinkState::load(&path).expect("load").expect("a state");
+                        state.floor.fast_seconds += 1;
+                        state.save(&path).expect("save");
+                    }
+                });
+            }
+        });
+        let after = LinkState::load(&path).expect("load").expect("a state");
+        assert_eq!(count(&after), before + 100);
+    }
+
+    #[test]
+    fn a_file_from_before_the_kept_authorities_still_loads() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("hub-link.json");
+        example().save(&path).expect("save");
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("provenAuthorities"));
+        assert_eq!(LinkState::load(&path).expect("load"), Some(example()));
     }
 
     #[test]

@@ -33,5 +33,11 @@ sha2 = "0.11.0"
 tokio = { version = "1.54.1", features = ["macros", "net", "sync", "time"], optional = true }
 
 [dev-dependencies]
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tempfile = "3.27.0"
-tokio = { version = "1.54.1", features = ["rt"] }
+tokio = { version = "1.54.1", features = ["io-util", "rt", "test-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false }
+
+[[test]]
+name = "with_a_hub"
+required-features = ["client"]
