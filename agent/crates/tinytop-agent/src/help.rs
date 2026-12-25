@@ -491,7 +491,7 @@ const NOTES: &[Note] = &[
         lines: &[
             "DEFAULTS: Loopback only (127.0.0.1:4274 on Linux/macOS, 127.0.0.1:4275 on Windows).",
             "Non-loopback binds require --allow-remote (or TINYTOP_ALLOW_REMOTE=1).",
-            "Behind a reverse proxy that forwards its own Host, list that name with --allowed-host",
+            "Behind a reverse proxy, list the name people open with --allowed-host",
             "(or TINYTOP_ALLOWED_HOSTS=name1,name2).",
         ],
         hang: 12,

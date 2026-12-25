@@ -12,7 +12,7 @@ This guide documents the local HTTP APIs used by TinyTop.
 
 Most TinyTop APIs are `GET` requests. `PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`, and `POST /mcp` are the supported write/RPC endpoints. Unsupported methods return JSON errors with HTTP `405`.
 
-Every route checks `Host`: it must be `localhost`, a `127.x` address, `[::1]`, or a name listed with `--allowed-host` / `TINYTOP_ALLOWED_HOSTS`. A write that carries an `Origin` must come from one of those too. Anything else returns HTTP `403`. `--allow-remote` skips both checks (ADR 0044).
+Every route checks `Host`: it must be `localhost`, a `127.x` address, `[::1]`, or a name listed with `--allowed-host` / `TINYTOP_ALLOWED_HOSTS`. A write that carries an `Origin` must come from one of those too. Anything else returns HTTP `403`, and the message says which of the two was refused. A browser behind a reverse proxy sends the public name as `Origin`, so changing settings there needs that name listed whatever `Host` the proxy sends. `--allow-remote` skips both checks (ADR 0044).
 
 The four routes that change settings or make the daemon send something (`PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`) need the settings token in an `X-TinyTop-Token` header. `tinytop token` prints it on the machine that runs the daemon. Without it they return HTTP `401`:
 

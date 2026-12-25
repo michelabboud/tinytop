@@ -917,18 +917,15 @@ async fn enforce_host_guard(
     request: Request,
     next: Next,
 ) -> Response {
-    if state
-        .host_guard
-        .permits(request.method(), request.headers())
-    {
-        return next.run(request).await;
+    match state.host_guard.check(request.method(), request.headers()) {
+        Ok(()) => next.run(request).await,
+        Err(refusal) => no_store((
+            StatusCode::FORBIDDEN,
+            Json(ErrorResponse {
+                error: refusal.to_string(),
+            }),
+        )),
     }
-    no_store((
-        StatusCode::FORBIDDEN,
-        Json(ErrorResponse {
-            error: "This host name is not allowed. Open TinyTop on localhost or 127.0.0.1, or list the name with --allowed-host or TINYTOP_ALLOWED_HOSTS.".to_string(),
-        }),
-    ))
 }
 
 /// Guards the routes that change settings or make the daemon send data to a
@@ -3886,6 +3883,47 @@ pub(crate) mod tests {
             .await
             .expect("router request should complete");
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_rewrites_host_still_needs_its_public_name_listed_to_save() {
+        // Break caught: behind nginx's default configuration `Host` is loopback
+        // and `Origin` is the public name, and the refusal blamed the host name.
+        let (_fixture, mut state) = test_state("proxy-origin").await;
+        let settings = serde_json::to_string(&state.store.get_settings().await.expect("settings"))
+            .expect("settings JSON");
+        let save = |state: &AppState, origin: &str| {
+            let request = Request::builder()
+                .method("PUT")
+                .uri("/api/settings")
+                .header(header::HOST, "127.0.0.1:4274")
+                .header(header::ORIGIN, origin)
+                .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(settings.clone()))
+                .expect("request should build");
+            let app = router(state.clone());
+            async move {
+                let response = app.oneshot(request).await.expect("response");
+                let status = response.status();
+                let bytes = response.into_body().collect().await.expect("body");
+                let body: JsonValue = serde_json::from_slice(&bytes.to_bytes()).expect("JSON");
+                (status, body)
+            }
+        };
+
+        let (status, body) = save(&state, "https://mon.example").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        let error = body["error"].as_str().expect("message");
+        assert!(error.contains("https://mon.example"), "{error}");
+        assert!(error.contains("--allowed-host"), "{error}");
+        assert!(!error.contains("This host name"), "{error}");
+
+        state.host_guard = Arc::new(HostGuard::new(false, vec!["mon.example".to_string()]));
+        let (status, body) = save(&state, "https://mon.example").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, _) = save(&state, "https://other.example").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]
