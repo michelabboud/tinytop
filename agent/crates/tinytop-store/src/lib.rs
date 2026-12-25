@@ -19,7 +19,10 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     str::FromStr,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll, Waker},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -676,8 +679,16 @@ pub struct HistoryAlertCoverage {
 pub struct HistoryThermalCoverage {
     pub enabled: bool,
     pub sensor_count: i64,
+    /// Sensors that history leaves out because this version does not know
+    /// their kind.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unknown_kind_sensors: i64,
     pub oldest_captured_at_ms: Option<i64>,
     pub newest_captured_at_ms: Option<i64>,
+}
+
+fn is_zero(count: &i64) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -986,6 +997,7 @@ pub struct SqliteHistoryStore {
     filesystem_warning_last_ms: Arc<Mutex<Option<i64>>>,
     process_warning_last_ms: Arc<Mutex<Option<i64>>>,
     started_at_warning_last_ms: Arc<Mutex<Option<i64>>>,
+    sensor_kinds_checked: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1502,16 +1514,26 @@ fn sensor_kind_storage(kind: SensorKind) -> &'static str {
     }
 }
 
+const SENSOR_KINDS: [SensorKind; 4] = [
+    SensorKind::Temp,
+    SensorKind::Fan,
+    SensorKind::Pwm,
+    SensorKind::Power,
+];
+
+/// The kinds this version knows, as an SQL list. A newer version may have
+/// stored others; history leaves those out instead of failing.
+fn known_sensor_kinds_sql() -> String {
+    SENSOR_KINDS
+        .map(|kind| format!("'{}'", sensor_kind_storage(kind)))
+        .join(", ")
+}
+
 fn sensor_kind_from_storage(value: &str) -> Result<SensorKind, StoreError> {
-    [
-        SensorKind::Temp,
-        SensorKind::Fan,
-        SensorKind::Pwm,
-        SensorKind::Power,
-    ]
-    .into_iter()
-    .find(|kind| sensor_kind_storage(*kind) == value)
-    .ok_or_else(|| StoreError::Validation(format!("unknown stored sensor kind {value:?}")))
+    SENSOR_KINDS
+        .into_iter()
+        .find(|kind| sensor_kind_storage(*kind) == value)
+        .ok_or_else(|| StoreError::Validation(format!("unknown stored sensor kind {value:?}")))
 }
 
 fn history_sensor_from_row(
@@ -1696,6 +1718,7 @@ impl SqliteHistoryStore {
             filesystem_warning_last_ms: Arc::new(Mutex::new(None)),
             process_warning_last_ms: Arc::new(Mutex::new(None)),
             started_at_warning_last_ms: Arc::new(Mutex::new(None)),
+            sensor_kinds_checked: Arc::new(AtomicBool::new(false)),
         };
         store.apply_pragmas().await?;
         let _migration_report = migration::ensure_schema(&store.pool, &db_path, now_ms()).await?;
@@ -1761,6 +1784,7 @@ impl SqliteHistoryStore {
             filesystem_warning_last_ms: Arc::new(Mutex::new(None)),
             process_warning_last_ms: Arc::new(Mutex::new(None)),
             started_at_warning_last_ms: Arc::new(Mutex::new(None)),
+            sensor_kinds_checked: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -3256,16 +3280,19 @@ impl SqliteHistoryStore {
 
         let mut sensors_by_capture = HashMap::<i64, Vec<SensorReading>>::new();
         if optional_tables.sensor_dim && optional_tables.sensor_samples {
-            for row in sqlx::query(
+            self.warn_about_unknown_sensor_kinds().await?;
+            for row in sqlx::query(AssertSqlSafe(format!(
                 r#"
                 SELECT s.captured_at_ms, d.stable_id, d.chip, d.kind, d.label,
                        s.value, d.max_c, d.crit_c
                 FROM sensor_samples s
                 JOIN sensor_dim d ON d.sensor_id = s.sensor_id
                 WHERE s.captured_at_ms >= ? AND s.captured_at_ms <= ?
+                  AND d.kind IN ({})
                 ORDER BY s.captured_at_ms, d.sensor_id
                 "#,
-            )
+                known_sensor_kinds_sql()
+            )))
             .bind(first_ms)
             .bind(last_ms)
             .fetch_all(&self.read_pool)
@@ -3695,6 +3722,31 @@ impl SqliteHistoryStore {
         Ok(samples)
     }
 
+    /// How many stored sensors are of a kind that this version does not know.
+    /// Needs the `sensor_dim` table.
+    async fn unknown_kind_sensor_count(&self) -> Result<i64, StoreError> {
+        Ok(sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM sensor_dim WHERE kind NOT IN ({})",
+            known_sensor_kinds_sql()
+        )))
+        .fetch_one(&self.read_pool)
+        .await?)
+    }
+
+    /// Looks once per process: only another version can have written such a row.
+    async fn warn_about_unknown_sensor_kinds(&self) -> Result<(), StoreError> {
+        if self.sensor_kinds_checked.swap(true, Ordering::Relaxed) {
+            return Ok(());
+        }
+        let count = self.unknown_kind_sensor_count().await?;
+        if count > 0 {
+            eprintln!(
+                "history info: leaving out {count} stored sensor(s) of a kind that this version does not know; a newer TinyTop probably wrote them"
+            );
+        }
+        Ok(())
+    }
+
     /// Stored sensor readings, oldest first, optionally for one `stable_id`.
     /// `limit` counts readings, and the newest ones are kept.
     pub async fn read_history_sensors(
@@ -3706,8 +3758,9 @@ impl SqliteHistoryStore {
         if !(tables.sensor_dim && tables.sensor_samples) {
             return Ok(Vec::new());
         }
+        self.warn_about_unknown_sensor_kinds().await?;
         let limit = query.limit.unwrap_or(120).clamp(1, 10_000);
-        let rows = sqlx::query(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             r#"
             SELECT s.captured_at_ms, d.stable_id, d.chip, d.kind, d.label,
                    s.value, d.max_c, d.crit_c
@@ -3716,10 +3769,12 @@ impl SqliteHistoryStore {
             WHERE (?1 IS NULL OR s.captured_at_ms >= ?1)
               AND (?2 IS NULL OR s.captured_at_ms <= ?2)
               AND (?3 IS NULL OR d.stable_id = ?3)
+              AND d.kind IN ({})
             ORDER BY s.captured_at_ms DESC, d.stable_id DESC
             LIMIT ?4
             "#,
-        )
+            known_sensor_kinds_sql()
+        )))
         .bind(query.since_ms)
         .bind(query.until_ms)
         .bind(sensor)
@@ -3992,6 +4047,11 @@ impl SqliteHistoryStore {
             Some(HistoryThermalCoverage {
                 enabled: settings.thermal.enabled,
                 sensor_count: stats.sensor_count,
+                unknown_kind_sensors: if stats.sensor_count > 0 {
+                    self.unknown_kind_sensor_count().await?
+                } else {
+                    0
+                },
                 oldest_captured_at_ms: row.try_get("oldest_captured_at_ms")?,
                 newest_captured_at_ms: row.try_get("newest_captured_at_ms")?,
             })
@@ -6137,6 +6197,46 @@ mod thermal_store_tests {
         assert_eq!(samples.len(), 2);
         assert_eq!(samples[0].snapshot.sensors, [package, fan]);
         assert!(samples[1].snapshot.sensors.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_sensor_kind_from_a_newer_version_is_left_out_of_history() {
+        // Break caught: one unknown kind makes every history read fail.
+        let store = SqliteHistoryStore::connect("sqlite::memory:")
+            .await
+            .expect("store");
+        let known = sensor("a-temp", "Package id 0", 55.5);
+        let newer = sensor("b-humidity", "Case", 40.0);
+        store
+            .insert_snapshot(1_000, &snapshot(vec![known.clone(), newer]))
+            .await
+            .expect("thermal tick");
+        sqlx::query("UPDATE sensor_dim SET kind = 'humidity' WHERE stable_id = 'b-humidity'")
+            .execute(&store.pool)
+            .await
+            .expect("a row from a newer version");
+
+        let query = HistoryQuery {
+            since_ms: None,
+            until_ms: None,
+            limit: Some(1),
+        };
+        let samples = store.read_history(query).await.expect("history");
+        assert_eq!(samples[0].snapshot.sensors, std::slice::from_ref(&known));
+        // The limit counts readings that can be returned.
+        let sensors = store
+            .read_history_sensors(query, None)
+            .await
+            .expect("sensor history");
+        assert_eq!(sensors.len(), 1);
+        assert_eq!(sensors[0].reading, known);
+
+        let coverage = store
+            .history_coverage(&DashboardSettings::default())
+            .await
+            .expect("coverage");
+        let thermal = serde_json::to_value(coverage.thermal.expect("thermal")).expect("JSON");
+        assert_eq!(thermal["unknownKindSensors"], 1);
     }
 
     #[tokio::test]
