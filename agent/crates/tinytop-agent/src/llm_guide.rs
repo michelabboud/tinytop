@@ -123,7 +123,7 @@ curl -fsS http://127.0.0.1:4274/mcp \
 
 - `tinytop serve [--host <h>] [--port <p>] [--auto-port] [--headless] [--sqlite <url>] [--poll-ms <ms>] [--public-dir <dir>] [--allowed-host <name>] [--allow-remote]`
 - `tinytop mode [full|dashboard-only|api-only|headless] [--no-restart] [--sqlite <url>] [--json]`
-- `tinytop token [--sqlite <url>] [--json]`
+- `tinytop token [--header] [--sqlite <url>] [--json]` (`tinytop token --header | curl -H @- …` keeps the token out of the process list)
 - `tinytop service render|install|uninstall|start|stop|restart|status|logs [--now] [--no-start] [--headless]`
 - `tinytop status | doctor`
 - `tinytop mcp [--url <daemon-url>] [--sqlite <url>] [--standalone]`

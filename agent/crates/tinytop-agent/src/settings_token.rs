@@ -15,7 +15,7 @@ use std::{
 use axum::http::HeaderMap;
 use tinytop_store::{database_path_from_url, inspect_database_path};
 
-pub(crate) const SETTINGS_TOKEN_HEADER: &str = "x-tinytop-token";
+pub(crate) const SETTINGS_TOKEN_HEADER: &str = "X-TinyTop-Token";
 const FILE_SUFFIX: &str = ".token";
 const TOKEN_BYTES: usize = 32;
 const MIN_TOKEN_CHARS: usize = 32;

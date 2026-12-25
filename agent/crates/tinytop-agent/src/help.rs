@@ -346,8 +346,8 @@ const SECTIONS: &[Section] = &[
                 description: "Show or switch the persisted TinyTop runtime mode in SQLite and restart the installed background service.",
             },
             Row {
-                usage: "tinytop token [--sqlite PATH] [--json]",
-                description: "Print the token that the dashboard and API need to change settings (created when the daemon first starts).",
+                usage: "tinytop token [--header] [--sqlite PATH] [--json]",
+                description: "Print the token that the dashboard and API need to change settings (created when the daemon first starts); --header prints the header line for `curl -H @-`.",
             },
             Row {
                 usage: "tinytop serve-writer [--host HOST] [--port PORT] [--sqlite PATH] [--poll-ms MS]",

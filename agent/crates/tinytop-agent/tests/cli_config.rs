@@ -486,6 +486,21 @@ fn token_command_refuses_before_the_daemon_has_created_one() {
         String::from_utf8_lossy(&output.stdout),
         format!("{token}\n")
     );
+
+    // The whole header line, so that a script never puts the token in arguments.
+    let output = fixture.run(&["token", "--header"]);
+    assert_success(&output);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("X-TinyTop-Token: {token}\n")
+    );
+    assert!(
+        !fixture
+            .run(&["token", "--header", "--json"])
+            .status
+            .success(),
+        "two output formats at once should be refused"
+    );
 }
 
 #[test]

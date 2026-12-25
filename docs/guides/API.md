@@ -20,6 +20,12 @@ The four routes that change settings or make the daemon send something (`PUT /ap
 { "error": "This request needs the settings token. …", "code": "settings_token_required" }
 ```
 
+Never put the token in a command's arguments: every account on the machine can read them in the process list while the command runs. `tinytop token --header` prints the whole header line, and `curl -H @-` (curl 7.55 or newer) reads it from standard input:
+
+```bash
+tinytop token --header | curl -fsS -X POST http://127.0.0.1:4274/api/export/test -H @-
+```
+
 The token is stored in `<database>.token`, for example `~/.local/share/tinytop/history.sqlite.token`, readable only by its owner, and stays the same across restarts. Delete the file and restart the daemon to get a new one. With `--sqlite sqlite::memory:` the daemon prints a token for that run instead (ADR 0046).
 
 ## Dashboard-Only Mode & Interface Controls
@@ -500,8 +506,8 @@ Persists daemon dashboard defaults. The payload must use the same shape returned
 Example:
 
 ```bash
-curl -fsS -X PUT http://127.0.0.1:4274/api/settings \
-  -H "X-TinyTop-Token: $(tinytop token)" \
+tinytop token --header | curl -fsS -X PUT http://127.0.0.1:4274/api/settings \
+  -H @- \
   -H 'content-type: application/json' \
   --data '{"defaultTheme":"aurora","defaultGraphMode":"line","pollIntervalMs":3000,"defaultHistoryWindow":"7d","retentionHours":96,"rollupRetentionDays":45,"targetDatabaseBytes":268435456,"topProcessCount":12,"redactionDefault":false,"thresholds":{"cpuWarn":80,"cpuCritical":95,"memoryWarn":85,"memoryCritical":95,"diskWarn":85,"diskCritical":95,"loadWarn":80,"loadCritical":100,"pressureWarn":10,"pressureCritical":25},"enabledSections":{"overview":true,"history":true,"filesystem":true,"pressure":true,"processes":true}}'
 ```
@@ -810,8 +816,7 @@ Response:
 Rust daemon endpoint (since 0.22.0, ADR 0041). Sends one test message (`"kind": "test"`) to the **saved** `alerts.webhookUrl`, even while `alerts.enabled` is `false`, so a receiver can be verified before alerts are switched on. The request has no body and never accepts a URL. Headers named by `alerts.headersEnvVar` (read from the daemon's environment, format `key=value,key2=value2`, values percent-decoded) are attached; their values are never logged or returned.
 
 ```bash
-curl -fsS -X POST http://127.0.0.1:4274/api/alerts/test \
-  -H "X-TinyTop-Token: $(tinytop token)"
+tinytop token --header | curl -fsS -X POST http://127.0.0.1:4274/api/alerts/test -H @-
 ```
 
 | Status | Body |
