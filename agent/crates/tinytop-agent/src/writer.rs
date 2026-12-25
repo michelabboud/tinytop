@@ -788,6 +788,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
     ];
 
     let store_for_shutdown = state.store.clone();
+    let stopped = shutdown_signal();
     let serve_result = if let Some((listener, local_address)) = bound_listener {
         let mcp_on = state.is_mcp_enabled();
         let api_on = state.is_external_api_enabled();
@@ -813,7 +814,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         }
 
         axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
+            .with_graceful_shutdown(stopped)
             .await
     } else {
         println!("TinyTop Rust daemon running in headless mode (no TCP listener bound)");
@@ -827,7 +828,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
                 settings.export.interval_sec
             );
         }
-        shutdown_signal().await;
+        stopped.await;
         Ok(())
     };
 
@@ -2703,32 +2704,40 @@ fn now_ms() -> Result<i64, ServeError> {
     i64::try_from(duration.as_millis()).map_err(|_| ServeError::TimeOverflow)
 }
 
+/// Listens from the moment it is called, not from the first `await`. Call it before
+/// anything tells the outside that the daemon runs, or a stop that comes right
+/// after that ends the process without a clean shutdown.
+#[cfg(unix)]
+fn shutdown_signal() -> impl Future<Output = ()> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let listen = |kind, name| match signal(kind) {
+        Ok(signal) => Some(signal),
+        Err(error) => {
+            eprintln!("failed to listen for {name} shutdown signal: {error}");
+            None
+        }
+    };
+    let interrupt = listen(SignalKind::interrupt(), "Ctrl+C");
+    let terminate = listen(SignalKind::terminate(), "SIGTERM");
+    let wait = async |signal: Option<tokio::signal::unix::Signal>| match signal {
+        Some(mut signal) => {
+            signal.recv().await;
+        }
+        None => std::future::pending().await,
+    };
+    async move {
+        tokio::select! {
+            () = wait(interrupt) => {}
+            () = wait(terminate) => {}
+        }
+    }
+}
+
+#[cfg(not(unix))]
 async fn shutdown_signal() {
-    let ctrl_c = async {
-        if let Err(error) = tokio::signal::ctrl_c().await {
-            eprintln!("failed to listen for Ctrl+C shutdown signal: {error}");
-        }
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(error) => {
-                eprintln!("failed to listen for SIGTERM shutdown signal: {error}");
-                std::future::pending::<()>().await;
-            }
-        }
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {}
-        _ = terminate => {}
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        eprintln!("failed to listen for Ctrl+C shutdown signal: {error}");
     }
 }
 

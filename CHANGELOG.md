@@ -9,6 +9,7 @@
 - **Fixed: saved temperatures can be read back.** With thermals on, every reading was stored but history always returned an empty list. `/api/history` samples and `jsonl`/`json`/`toml` exports now carry `sensors`, and there is a new `GET /api/history/sensors` route and `get_history_sensors` MCP tool. Readings already in the database show up as well. The CSV export keeps its columns.
 - **Fixed: "Redact by default" now redacts (ADR 0045).** The setting was saved but had no effect. While it is on, passwords, tokens, API keys, `Authorization` values and URL logins in process command lines are replaced with `[redacted]` in the API, MCP results and exports, including for history that was stored earlier. It is still off by default, and the database keeps the original command lines. Redaction works on patterns, so treat it as a safety net.
 - **Report to a hub (`tinytop hub join|status|set|leave`, `tinytop-link`, `hub_link.rs`).** A machine can send its telemetry to a hub that collects from several machines. Off until you join with a line from the hub. Live numbers every few seconds, finished minutes from SQLite, and the missing ones after a break. Program names are off by default, command lines are never sent. No new port, no schema change. See `docs/guides/HUB.md` and ADR 0048.
+- **Fixed: a stop right after the start is clean.** The daemon said that it runs a moment before it listened for `SIGTERM` and Ctrl+C. A stop in that moment ended it without the clean shutdown.
 
 ## 0.32.2 - 2026-12-13
 
