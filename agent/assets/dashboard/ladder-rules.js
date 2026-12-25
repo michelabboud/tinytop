@@ -1072,6 +1072,7 @@ export function describeAlertStatus(alerts) {
   if (Number.isFinite(lastFailure) && (!Number.isFinite(lastSent) || lastFailure > lastSent) && alerts.lastError) {
     text += ` · last error: ${alerts.lastError}`;
   }
+  if (typeof alerts.headersNote === "string") text += ` · ${alerts.headersNote}`;
   return text;
 }
 
@@ -1322,6 +1323,7 @@ export function describeOtelCoverage(otel) {
   if (Number.isFinite(lastFailure) && (!Number.isFinite(lastSuccess) || lastFailure > lastSuccess) && otel.lastError) {
     description += ` · last error: ${otel.lastError}`;
   }
+  if (typeof otel.headersNote === "string") description += ` · ${otel.headersNote}`;
   return description;
 }
 

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   alertsCapabilityFrom,
   describeAlertStatus,
+  describeOtelCoverage,
   settingsPutPayload,
   validateAlertSettings,
 } from "../agent/assets/dashboard/ladder-rules.js";
@@ -95,6 +96,12 @@ describe("webhook alert settings (Track 3C, ADR 0041)", () => {
     expect(text).toContain("failures 1");
     expect(text).toContain("last error: webhook returned HTTP 500");
     expect(text).not.toContain("/tinytop");
+    expect(
+      describeAlertStatus({ enabled: true, headersNote: "TINYTOP_ALERT_WEBHOOK_HEADERS is not set" }),
+    ).toContain("TINYTOP_ALERT_WEBHOOK_HEADERS is not set");
+    expect(
+      describeOtelCoverage({ enabled: true, headersNote: "TINYTOP_OTEL_HEADERS is not set" }),
+    ).toContain("TINYTOP_OTEL_HEADERS is not set");
   });
 
   test("the Thresholds panel carries every alert control, help text and a test button", () => {

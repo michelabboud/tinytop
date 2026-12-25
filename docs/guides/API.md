@@ -811,7 +811,7 @@ Response:
 
 `detailIntervalSec` is the filesystem check interval in seconds (`15`–`3,600`); cached filesystem rows are served between checks. `thermal` is absent until thermals have been enabled or sensor rows exist; it reports only enablement, counts, and time bounds, never sensor values.
 
-`alerts` (Rust daemon, since 0.22.0) reports webhook-alert health: `enabled`, `webhookTarget` (only `scheme://host[:port]` — the path and query of the saved URL may carry a secret and are never returned here), `consecutiveTicks`, `cooldownSec`, `sentCount`, `failureCount`, `lastSentMs`, `lastFailureMs` and a sanitized `lastError`.
+`alerts` (Rust daemon, since 0.22.0) reports webhook-alert health: `enabled`, `webhookTarget` (only `scheme://host[:port]` — the path and query of the saved URL may carry a secret and are never returned here), `consecutiveTicks`, `cooldownSec`, `sentCount`, `failureCount`, `lastSentMs`, `lastFailureMs` and a sanitized `lastError`. `alerts` and `otel` also carry `headersNote` when the saved headers variable was replaced on upgrade (ADR 0044) and its replacement is not set, which means that messages go out without headers.
 
 ### POST /api/alerts/test
 

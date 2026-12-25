@@ -36,7 +36,7 @@ use tinytop_store::{
 };
 
 use crate::redact::redact_snapshot;
-use crate::writer::{AppState, product_version};
+use crate::writer::{AppState, add_delivery_coverage, product_version};
 
 pub const LATEST_PROTOCOL_VERSION: &str = "2026-07-28";
 pub const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
@@ -987,17 +987,9 @@ async fn current_health(backend: &McpBackend) -> Result<JsonValue, String> {
                 .history_coverage(&settings)
                 .await
                 .map_err(|e| format!("failed to read coverage: {e}"))?;
-            let otel = state.otel.lock().await.clone();
-            coverage.otel = Some(tinytop_store::HistoryOtelCoverage {
-                enabled: otel.enabled,
-                endpoint: otel.endpoint,
-                interval_sec: otel.interval_sec,
-                last_success_ms: otel.last_success_ms,
-                last_failure_ms: otel.last_failure_ms,
-                failures: otel.failures,
-                last_error: otel.last_error,
-            });
-            coverage.alerts = Some(state.alerts.coverage(&settings.alerts));
+            add_delivery_coverage(state, &settings, &mut coverage)
+                .await
+                .map_err(|e| format!("failed to read coverage: {e}"))?;
             Ok(json!({
                 "status": "ok",
                 "version": product_version(),

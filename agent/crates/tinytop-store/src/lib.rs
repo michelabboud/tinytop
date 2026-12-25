@@ -647,6 +647,10 @@ pub struct HistoryOtelCoverage {
     pub last_failure_ms: Option<i64>,
     pub failures: u64,
     pub last_error: Option<String>,
+    /// Set while the saved headers variable was replaced and its replacement
+    /// is not set, so nothing carries the headers that used to be sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -662,6 +666,9 @@ pub struct HistoryAlertCoverage {
     pub sent_count: u64,
     pub failure_count: u64,
     pub last_error: Option<String>,
+    /// As [`HistoryOtelCoverage::headers_note`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers_note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

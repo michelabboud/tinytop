@@ -25,8 +25,8 @@ use serde_json::{Value as JsonValue, json};
 use tinytop_collectors::{Collector, CollectorConfig, NativeCollector};
 use tinytop_store::{
     DashboardSettings, DiskTransition, FreeBytesProvider, HistoryFilesystemSample,
-    HistoryGpuSample, HistoryMarker, HistoryMarkerType, HistoryOtelCoverage, HistoryPoint,
-    HistoryPointMode, HistoryPointsQuery, HistoryProcessCapture, HistoryQuery, HistorySample,
+    HistoryAlertCoverage, HistoryCoverage, HistoryGpuSample, HistoryMarker, HistoryMarkerType, HistoryOtelCoverage, HistoryPoint,
+    HistoryPointMode, HistoryPointsQuery, HistoryProcessCapture, HistoryQuery, ReplacedEnvVarName, HistorySample,
     HistorySensorSample, ProcessHistorySource, SqliteHistoryStore, SysinfoFreeBytes,
     SystemSnapshot, apply_disk_measurement,
     otel_settings::{OTEL_INTERVAL_SEC_RANGE, OtelSettings},
@@ -1203,6 +1203,19 @@ async fn history(
 async fn history_coverage(State(state): State<AppState>) -> Result<Response, ServeError> {
     let settings = state.store.get_settings().await?;
     let mut coverage = state.store.history_coverage(&settings).await?;
+    add_delivery_coverage(&state, &settings, &mut coverage).await?;
+    Ok(no_store(Json(coverage)).into_response())
+}
+
+/// What the daemon knows about its own deliveries, which the store does not.
+pub(crate) async fn add_delivery_coverage(
+    state: &AppState,
+    settings: &DashboardSettings,
+    coverage: &mut HistoryCoverage,
+) -> Result<(), tinytop_store::StoreError> {
+    let replaced = state.store.replaced_env_var_names().await?;
+    let headers_note =
+        |field| replaced_headers_note(&replaced, field, |name| std::env::var_os(name).is_some());
     let status = state.otel.lock().await.clone();
     coverage.otel = Some(HistoryOtelCoverage {
         enabled: status.enabled,
@@ -1212,9 +1225,30 @@ async fn history_coverage(State(state): State<AppState>) -> Result<Response, Ser
         last_failure_ms: status.last_failure_ms,
         failures: status.failures,
         last_error: status.last_error,
+        headers_note: headers_note("otel.headersEnvVar"),
     });
-    coverage.alerts = Some(state.alerts.coverage(&settings.alerts));
-    Ok(no_store(Json(coverage)).into_response())
+    coverage.alerts = Some(HistoryAlertCoverage {
+        headers_note: headers_note("alerts.headersEnvVar"),
+        ..state.alerts.coverage(&settings.alerts)
+    });
+    Ok(())
+}
+
+/// Alerts and metrics are sent without headers when their variable is not set.
+/// That is normal for a receiver that needs none, but not when an upgrade
+/// replaced the variable's name (ADR 0044).
+fn replaced_headers_note(
+    replaced: &[ReplacedEnvVarName],
+    field: &str,
+    is_set: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let entry = replaced.iter().find(|entry| entry.field == field)?;
+    (!is_set(&entry.used)).then(|| {
+        format!(
+            "sent without headers: the variable {} is no longer accepted and {} is not set",
+            entry.stored, entry.used
+        )
+    })
 }
 
 /// Sends one test alert to the SAVED webhook configuration, even while alerts
@@ -3974,6 +4008,49 @@ pub(crate) mod tests {
         payload["alerts"]["temperature"] = json!("yes");
         let (status, body) = put_json(router(state), "/api/settings", payload).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    #[tokio::test]
+    async fn coverage_says_when_a_replaced_headers_variable_is_not_set() {
+        // Break caught: after an upgrade, alerts and metrics go out without
+        // their headers and nothing but the startup log says so.
+        let (fixture, state) = test_state("replaced-headers").await;
+        save_alert_settings(&state, "http://127.0.0.1:1/hook", true).await;
+        let (_, body) = request_json(router(state.clone()), "/api/history/coverage").await;
+        assert!(body["alerts"].get("headersNote").is_none(), "{body}");
+        assert!(body["otel"].get("headersNote").is_none(), "{body}");
+
+        let pool = sqlx::SqlitePool::connect(&fixture.url).await.expect("pool");
+        sqlx::query(
+            "UPDATE app_settings SET value_json = json_set(value_json, '$.alerts.headersEnvVar', 'MY_HOOK_HEADERS', '$.otel.headersEnvVar', 'MY_OTEL_HEADERS') WHERE setting_key = 'dashboard'",
+        )
+        .execute(&pool)
+        .await
+        .expect("older document should be written");
+        pool.close().await;
+
+        let (status, body) = request_json(router(state.clone()), "/api/history/coverage").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for (block, stored, used) in [
+            ("alerts", "MY_HOOK_HEADERS", "TINYTOP_ALERT_WEBHOOK_HEADERS"),
+            ("otel", "MY_OTEL_HEADERS", "TINYTOP_OTEL_HEADERS"),
+        ] {
+            let note = body[block]["headersNote"].as_str().expect("a note");
+            assert!(note.contains(stored) && note.contains(used), "{note}");
+        }
+    }
+
+    #[test]
+    fn a_replaced_variable_that_is_set_needs_no_note() {
+        let replaced = [ReplacedEnvVarName {
+            field: "alerts.headersEnvVar",
+            stored: "MY_HOOK_HEADERS".to_string(),
+            used: "TINYTOP_ALERT_WEBHOOK_HEADERS".to_string(),
+        }];
+        let note = |field, set| replaced_headers_note(&replaced, field, |_| set);
+        assert!(note("alerts.headersEnvVar", false).is_some());
+        assert_eq!(note("alerts.headersEnvVar", true), None);
+        assert_eq!(note("otel.headersEnvVar", false), None);
     }
 
     #[tokio::test]

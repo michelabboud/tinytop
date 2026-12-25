@@ -202,6 +202,7 @@ impl AlertRuntime {
             sent_count: status.sent_count,
             failure_count: status.failure_count,
             last_error: status.last_error,
+            headers_note: None,
         }
     }
 

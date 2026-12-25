@@ -28,6 +28,6 @@ The daemon listens on loopback and answers without a login, so two of its inputs
 
 ## Consequences
 
-- Anyone who saved a custom variable name has to move the value to a `TINYTOP_` variable. Until then, exports and authenticated alerts fail with a message that names the variable that is not set.
+- Anyone who saved a custom variable name has to move the value to a `TINYTOP_` variable. Until then, S3 and Azure exports fail with a message that names the variable that is not set. Alerts and OpenTelemetry metrics are still sent, but without their headers, because a receiver that needs none is a normal setup; a receiver that does need them refuses them. While a stored name is replaced and the replacement is not set, the `alerts` and `otel` blocks of `/api/history/coverage` say so in `headersNote`, and Settings shows it. The note ends with the next save, which stores the accepted name.
 - A reverse proxy in front of a dashboard that changes settings needs its public name listed, whatever `Host` it sends, because the browser's `Origin` carries that name. A proxy that sends the upstream address as `Host`, which is nginx's default, works without the list for reading only.
 - No new dependency.
