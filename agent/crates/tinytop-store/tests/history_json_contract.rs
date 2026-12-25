@@ -36,6 +36,7 @@ fn history_sample_with_a_gpu_serializes_with_dashboard_field_names() {
     });
     snapshot.processes.push(ProcessSnapshot {
         pid: 42,
+        name: None,
         command: "fixture".to_string(),
         cpu_percent: 1.0,
         memory_percent: 2.0,

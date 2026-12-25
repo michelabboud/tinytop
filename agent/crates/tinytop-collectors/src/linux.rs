@@ -33,6 +33,7 @@ use crate::{
     container_mounts::is_container_runtime_mount,
     gpu::{GpuAdapter, GpuBackend, GpuScanStats, attach_gpu, detect_backend},
     process_rank::rank_processes,
+    sysinfo_helpers::{executable_name, may_be_cut},
     thermal::{self, ThermalSensor},
 };
 
@@ -1294,11 +1295,11 @@ fn is_df_percent(value: &str) -> bool {
 
 /// Parse the process lines a sample keeps. Two line formats are understood:
 ///
-/// - **Tab-separated, ten columns** — what [`sysinfo_process_text`] writes and
+/// - **Tab-separated, eleven columns** — what [`sysinfo_process_text`] writes and
 ///   the only thing the live collector produces:
 ///   `pid`, `cpu %`, `memory %`, `rss KiB`, `parent pid`, `started at`,
-///   `swap KiB`, `cpu rank`, `memory rank`, `command`. An unknown optional
-///   value is `-`. The command is last because it is the one column that may
+///   `swap KiB`, `cpu rank`, `memory rank`, `name`, `command`. An unknown
+///   optional value is `-`. The command is last because it is the one column that may
 ///   itself contain a tab.
 /// - **Whitespace-separated, five or more columns** — the `ps` shape of the Bun
 ///   collector, kept for fixtures: `pid`, `cpu %`, `memory %`, `rss KiB`,
@@ -1328,7 +1329,8 @@ fn parse_processes(text: &str) -> Vec<ProcessSnapshot> {
                     swap_bytes: parse_optional_u64(parts[6]).map(|kib| kib.saturating_mul(1024)),
                     cpu_rank: parse_optional_u32(parts[7]),
                     memory_rank: parse_optional_u32(parts[8]),
-                    command: parts[9].to_string(),
+                    name: parse_optional_string(parts[9]),
+                    command: parts[10].to_string(),
                 });
             }
 
@@ -1348,6 +1350,7 @@ fn parse_processes(text: &str) -> Vec<ProcessSnapshot> {
                 swap_bytes: None,
                 cpu_rank: None,
                 memory_rank: None,
+                name: None,
                 command: parts[4..].join(" "),
             })
         })
@@ -1558,7 +1561,7 @@ fn sanitize_command_line(value: &str) -> String {
 }
 
 /// Columns of a tab-separated process line; see [`parse_processes`].
-const PROCESS_TEXT_COLUMNS: usize = 10;
+const PROCESS_TEXT_COLUMNS: usize = 11;
 
 fn is_likely_kernel_thread(process: &sysinfo::Process) -> bool {
     process.memory() == 0 && process.virtual_memory() == 0 && process.cmd().is_empty()
@@ -1707,6 +1710,8 @@ fn sysinfo_process_text(
             let pid = process.pid().as_u32();
             ProcessSnapshot {
                 pid,
+                // Read below, for the processes that are kept.
+                name: None,
                 command: process_command(process),
                 cpu_percent: process.cpu_usage() as f64,
                 memory_percent,
@@ -1724,8 +1729,11 @@ fn sysinfo_process_text(
     let text = rank_processes(candidates, top_process_count)
         .into_iter()
         .map(|process| {
+            let name = system
+                .process(sysinfo::Pid::from_u32(process.pid))
+                .and_then(|process| process_name(Path::new(PROC_ROOT), process));
             format!(
-                "{}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 process.pid,
                 process.cpu_percent,
                 process.memory_percent,
@@ -1735,6 +1743,7 @@ fn sysinfo_process_text(
                 optional_text(process.swap_bytes.map(|bytes| bytes / 1024)),
                 optional_text(process.cpu_rank),
                 optional_text(process.memory_rank),
+                optional_text(name),
                 process.command,
             )
         })
@@ -1842,6 +1851,16 @@ fn parse_vm_swap_value(value: &[u8]) -> Option<u64> {
         return None;
     }
     kibibytes.checked_mul(1024)
+}
+
+/// The link to the executable is read only when it can add something, because it
+/// costs a system call for each process.
+fn process_name(proc_root: &Path, process: &sysinfo::Process) -> Option<String> {
+    let name = process.name();
+    let path = may_be_cut(name)
+        .then(|| std::fs::read_link(proc_root.join(format!("{}/exe", process.pid()))).ok())
+        .flatten();
+    executable_name(name, path.as_deref())
 }
 
 fn process_command(process: &sysinfo::Process) -> String {
@@ -2629,7 +2648,7 @@ C:\\My Disk 9p 1000 600 400 60% /mnt/My Drive\n";
         assert!(!cmd.contains('\n'));
         assert!(!cmd.contains('\r'));
         let ps_text = format!(
-            "101\t5.0\t1.0\t1024\t1\t-\t0\t1\t1\t{cmd}\n102\t2.0\t0.5\t512\t1\t-\t0\t2\t2\tsleep 10"
+            "101\t5.0\t1.0\t1024\t1\t-\t0\t1\t1\tpython3\t{cmd}\n102\t2.0\t0.5\t512\t1\t-\t0\t2\t2\tsleep\tsleep 10"
         );
         let parsed = parse_processes(&ps_text);
         assert_eq!(parsed.len(), 2);

@@ -132,6 +132,7 @@ mod tests {
     fn process(pid: u32, cpu_percent: f64, rss_mib: u64, swap_mib: Option<u64>) -> ProcessSnapshot {
         ProcessSnapshot {
             pid,
+            name: None,
             command: format!("fixture-{pid}"),
             cpu_percent,
             memory_percent: 0.0,

@@ -440,7 +440,37 @@ fn top_process_count_is_honoured() {
     }
 }
 
-fn tab_line(columns: [&str; 10]) -> String {
+/// The real collector on a real process, whose folder and arguments hold spaces.
+#[test]
+fn a_running_program_is_named_after_its_file() {
+    let folder = std::env::temp_dir().join(format!("tinytop name {}", std::process::id()));
+    std::fs::create_dir_all(&folder).expect("folder");
+    let program = folder.join("a program with a long name");
+    std::fs::copy("/bin/sleep", &program).expect("copy");
+    let mut child = std::process::Command::new(&program)
+        .arg("30")
+        .spawn()
+        .expect("start");
+    let mut collector = LinuxCollector::default();
+    collector.configure(CollectorConfig {
+        // Every process, or this idle one is not in the sample.
+        top_process_count: 100_000,
+        ..CollectorConfig::default()
+    });
+    let sample = collector.collect();
+    child.kill().expect("stop");
+    child.wait().expect("end");
+    std::fs::remove_file(&program).expect("remove");
+    std::fs::remove_dir(&folder).expect("remove");
+    let processes = sample.expect("sample").processes;
+    let found = processes
+        .iter()
+        .find(|process| process.pid == child.id())
+        .expect("the program is in the sample");
+    assert_eq!(found.name.as_deref(), Some("a program with a long name"));
+}
+
+fn tab_line(columns: [&str; 11]) -> String {
     columns.join("\t")
 }
 
@@ -459,11 +489,12 @@ fn process_text_carries_swap_and_both_ranks_into_the_snapshot() {
             "0",
             "0",
             "1",
+            "bun",
             "bun run dev",
         ]),
         // CPU only; swap unknown.
         tab_line([
-            "202", "3.1", "0.1", "512", "-", "-", "-", "1", "-", "kworker",
+            "202", "3.1", "0.1", "512", "-", "-", "-", "1", "-", "-", "kworker",
         ]),
         // Memory only: swapped out, tiny resident set. A command may hold a tab.
         tab_line([
@@ -476,6 +507,7 @@ fn process_text_carries_swap_and_both_ranks_into_the_snapshot() {
             "2726297",
             "-",
             "0",
+            "mai core",
             "mai-core\t--serve",
         ]),
     ]
@@ -488,6 +520,9 @@ fn process_text_carries_swap_and_both_ranks_into_the_snapshot() {
 
     assert_eq!(processes[0].pid, 101);
     assert_eq!(processes[0].command, "bun run dev");
+    assert_eq!(processes[0].name.as_deref(), Some("bun"));
+    assert_eq!(processes[1].name, None);
+    assert_eq!(processes[2].name.as_deref(), Some("mai core"));
     assert_eq!(processes[0].rss_bytes, 120_117 * 1024);
     assert_eq!(processes[0].parent_pid, Some(1));
     assert_eq!(
@@ -514,6 +549,8 @@ fn process_text_carries_swap_and_both_ranks_into_the_snapshot() {
     assert_sample_shape(&processes, 2);
 
     let json = serde_json::to_value(&processes).expect("json");
+    assert_eq!(json[0]["name"], "bun");
+    assert!(json[1].get("name").is_none());
     assert_eq!(json[0]["swapBytes"], 0);
     assert_eq!(json[0]["cpuRank"], 0);
     assert_eq!(json[0]["memoryRank"], 1);
@@ -549,15 +586,17 @@ fn whitespace_process_lines_carry_no_swap_and_no_ranks() {
 fn a_malformed_process_line_is_dropped_and_a_malformed_column_is_unknown() {
     let mut sources = linux_fixture();
     sources.ps_text = [
-        // Nine columns (a line cut short): dropped, never shifted.
+        // Nine columns of eleven (a line cut short): dropped, never shifted.
         ["1", "1.0", "0.1", "10", "-", "-", "0", "0", "0"].join("\t"),
         // The seven-column shape this text had before swap and ranks: dropped.
         ["2", "1.0", "0.1", "10", "-", "-", "old-format"].join("\t"),
         // A pid that is not a number: dropped.
-        tab_line(["x", "1.0", "0.1", "10", "-", "-", "0", "0", "0", "bad-pid"]),
+        tab_line([
+            "x", "1.0", "0.1", "10", "-", "-", "0", "0", "0", "-", "bad-pid",
+        ]),
         // Unparsable optional columns: the row survives, the values are unknown.
         tab_line([
-            "4", "1.0", "0.1", "10", "?", "-", "lots", "-1", "1.5", "kept",
+            "4", "1.0", "0.1", "10", "?", "-", "lots", "-1", "1.5", "-", "kept",
         ]),
         // A swap figure too large for bytes saturates instead of wrapping.
         tab_line([
@@ -570,6 +609,7 @@ fn a_malformed_process_line_is_dropped_and_a_malformed_column_is_unknown() {
             "18446744073709551615",
             "-",
             "0",
+            "-",
             "huge",
         ]),
     ]

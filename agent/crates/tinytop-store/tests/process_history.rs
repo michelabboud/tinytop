@@ -255,6 +255,7 @@ async fn every_collected_process_is_written_to_both_tables_whatever_the_count() 
         collected.processes = (0..process_count)
             .map(|index| ProcessSnapshot {
                 pid: 1_000 + u32::try_from(index).expect("fixture index fits u32"),
+                name: None,
                 command: format!("fixture-process-{index}"),
                 cpu_percent: 0.0,
                 memory_percent: 1.0,
@@ -425,6 +426,7 @@ fn ranked(
 ) -> ProcessSnapshot {
     ProcessSnapshot {
         pid,
+        name: None,
         command: format!("ranked-{pid}"),
         cpu_percent: f64::from(pid) / 7.0,
         memory_percent: 1.5,
@@ -1198,6 +1200,7 @@ fn snapshot(captured_at_ms: i64) -> SystemSnapshot {
         processes: (0..4)
             .map(|index| ProcessSnapshot {
                 pid: 40 + index,
+                name: None,
                 command: if index % 2 == 0 {
                     "shared-command".to_string()
                 } else {

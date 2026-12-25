@@ -5189,6 +5189,7 @@ fn process_snapshot_from_row(row: &sqlx::sqlite::SqliteRow) -> Result<ProcessSna
     Ok(ProcessSnapshot {
         pid: u32::try_from(row.try_get::<i64, _>("pid")?)
             .map_err(|_| StoreError::Validation("process pid is outside u32".to_string()))?,
+        name: None,
         command: row.try_get("command")?,
         cpu_percent: row.try_get("cpu_percent")?,
         memory_percent: row.try_get("memory_percent")?,

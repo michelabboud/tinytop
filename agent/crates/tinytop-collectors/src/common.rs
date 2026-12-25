@@ -17,7 +17,7 @@ use crate::{
     gpu::{self, GpuAdapter, GpuBackend},
     process_rank::rank_processes,
     sysinfo_helpers::{
-        compute_rate_per_sec, is_loopback_interface, normalize_component_sensor,
+        compute_rate_per_sec, executable_name, is_loopback_interface, normalize_component_sensor,
         sanitize_command_line,
     },
 };
@@ -362,6 +362,7 @@ fn native_processes(system: &System, top_process_count: usize) -> Vec<ProcessSna
             };
             ProcessSnapshot {
                 pid: process.pid().as_u32(),
+                name: executable_name(process.name(), process.exe()),
                 command: process_command(process),
                 cpu_percent: round_percent(process.cpu_usage() as f64),
                 memory_percent,
