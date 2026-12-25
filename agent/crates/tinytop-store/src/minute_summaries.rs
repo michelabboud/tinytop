@@ -7,7 +7,7 @@
 
 use sqlx::{AssertSqlSafe, Row};
 
-use crate::{SqliteHistoryStore, StoreError};
+use crate::{SqliteHistoryStore, StoreError, known_sensor_kinds_sql};
 
 /// What a row measures. `Sensor` and the `Gpu` ones have a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,11 +174,14 @@ impl SqliteHistoryStore {
         Ok(all)
     }
 
-    /// Every sensor that history mentions, also one that is gone.
+    /// Every sensor that history mentions, also one that is gone. Leaves out kinds
+    /// that this version doesn't know, as the other history reads do.
     pub async fn read_sensor_descriptions(&self) -> Result<Vec<SensorDescription>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT stable_id, chip, kind, label, max_c, crit_c FROM sensor_dim ORDER BY sensor_id",
-        )
+        let rows = sqlx::query(AssertSqlSafe(format!(
+            "SELECT stable_id, chip, kind, label, max_c, crit_c FROM sensor_dim
+             WHERE kind IN ({}) ORDER BY sensor_id",
+            known_sensor_kinds_sql()
+        )))
         .fetch_all(&self.read_pool)
         .await?;
         rows.iter()

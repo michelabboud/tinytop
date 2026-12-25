@@ -6242,6 +6242,28 @@ mod thermal_store_tests {
     }
 
     #[tokio::test]
+    async fn a_hub_does_not_get_a_sensor_kind_that_history_leaves_out() {
+        let store = SqliteHistoryStore::connect("sqlite::memory:")
+            .await
+            .expect("store");
+        let sensors = vec![
+            sensor("a-temp", "Package id 0", 55.5),
+            sensor("b-humidity", "Case", 40.0),
+        ];
+        store
+            .insert_snapshot(1_000, &snapshot(sensors))
+            .await
+            .expect("thermal tick");
+        sqlx::query("UPDATE sensor_dim SET kind = 'humidity' WHERE stable_id = 'b-humidity'")
+            .execute(&store.pool)
+            .await
+            .expect("a row from a newer version");
+        let described = store.read_sensor_descriptions().await.expect("sensors");
+        assert_eq!(described.len(), 1);
+        assert_eq!(described[0].stable_id, "a-temp");
+    }
+
+    #[tokio::test]
     async fn sensor_history_filters_by_sensor_and_time_and_keeps_the_newest() {
         // Break caught: the sensor route ignores a bound, or drops the newest rows.
         let store = SqliteHistoryStore::connect("sqlite::memory:")
