@@ -85,11 +85,13 @@ impl Pace {
         let fast = self
             .fast_seconds
             .clamp(MIN_FAST_SECONDS, MAX_FAST_SECONDS)
-            .max(floor.fast_seconds);
+            .max(floor.fast_seconds)
+            .min(MAX_FAST_SECONDS);
         let slow = self
             .slow_seconds
             .clamp(MIN_SLOW_SECONDS, MAX_SLOW_SECONDS)
-            .max(floor.slow_seconds);
+            .max(floor.slow_seconds)
+            .min(MAX_SLOW_SECONDS);
         Self {
             fast_seconds: fast,
             slow_seconds: slow.max(fast),
@@ -190,7 +192,8 @@ pub struct GpuFacts {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FilesystemFacts {
-    /// The mount path, or `disk 1`, `disk 2`… when the owner hides paths.
+    /// The mount path, or a neutral name like `disk 3fa9c1` when the owner hides
+    /// paths.
     pub mount: String,
     pub fs_type: String,
     pub size_bytes: u64,
@@ -202,6 +205,9 @@ pub struct FilesystemFacts {
 }
 
 /// One series over one minute, written as `[series, min, average, max, count]`.
+///
+/// Unlike everything else here it can't grow: a reader refuses a list that is
+/// longer than it knows. A sixth number needs a new protocol version.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Summary(pub u32, pub f64, pub f64, pub f64, pub u32);
 
@@ -278,12 +284,21 @@ pub struct ErrorReply {
     pub message: String,
 }
 
+/// Characters that change how the text around them looks: control characters,
+/// and the ones that reverse the reading direction, which can make a name look
+/// like another one.
+pub fn is_deceptive(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 fn check_text(what: &str, text: &str) -> Result<(), String> {
     if text.len() > MAX_TEXT_BYTES {
         return Err(format!("{what} is longer than {MAX_TEXT_BYTES} bytes"));
     }
-    if text.chars().any(char::is_control) {
-        return Err(format!("{what} holds a control character"));
+    if text.chars().any(is_deceptive) {
+        return Err(format!(
+            "{what} holds a control character or changes the reading direction"
+        ));
     }
     Ok(())
 }
@@ -309,6 +324,17 @@ fn check_series(series: &[SeriesDef]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+impl Pace {
+    fn validate(self) -> Result<(), String> {
+        if !(MIN_FAST_SECONDS..=MAX_FAST_SECONDS).contains(&self.fast_seconds)
+            || !(MIN_SLOW_SECONDS..=MAX_SLOW_SECONDS).contains(&self.slow_seconds)
+        {
+            return Err("the pace is outside the allowed range".to_string());
+        }
+        Ok(())
+    }
 }
 
 impl SlowSample {
@@ -414,6 +440,9 @@ impl Batch {
         if self.sent_at_ms <= 0 {
             return Err("sentAtMs must be a time".to_string());
         }
+        if let Some(pace) = self.pace {
+            pace.validate()?;
+        }
         if let Some(fast) = &self.fast {
             fast.validate()?;
         }
@@ -470,6 +499,26 @@ mod tests {
         assert_eq!(batch.slow.expect("slow").catalog[0].unit, Unit::Unknown);
     }
 
+    /// Every other type accepts more fields. This one doesn't, so an added number
+    /// would make every older hub refuse the whole history.
+    #[test]
+    fn a_summary_has_exactly_five_numbers() {
+        let read = |text: &str| serde_json::from_str::<Summary>(text);
+        assert!(read("[0, 1.0, 2.0, 3.0, 4]").is_ok());
+        assert!(read("[0, 1.0, 2.0, 3.0, 4, 5.0]").is_err());
+        assert!(read("[0, 1.0, 2.0, 3.0]").is_err());
+    }
+
+    #[test]
+    fn a_minimum_from_a_changed_file_stays_within_the_limits() {
+        let floor = Pace {
+            fast_seconds: u32::MAX,
+            slow_seconds: u32::MAX,
+        };
+        let pace = Pace::default().at_least(floor);
+        pace.validate().expect("a pace that a hub accepts");
+    }
+
     #[test]
     fn a_command_line_has_nowhere_to_go() {
         let mut value: serde_json::Value = serde_json::from_str(SAMPLE_BATCH).expect("json");
@@ -502,6 +551,21 @@ mod tests {
             }),
             ("a control character", |batch| {
                 batch.slow.as_mut().expect("slow").hostname = "a\u{1b}[31mb".to_string();
+            }),
+            ("a changed reading direction", |batch| {
+                batch.slow.as_mut().expect("slow").catalog[0].label = "a\u{202e}b".to_string();
+            }),
+            ("a pace in the wrong unit", |batch| {
+                batch.pace = Some(Pace {
+                    fast_seconds: 5_000,
+                    slow_seconds: 300,
+                });
+            }),
+            ("a pace that never ends", |batch| {
+                batch.pace = Some(Pace {
+                    fast_seconds: 5,
+                    slow_seconds: u32::MAX,
+                });
             }),
             ("an unfinished minute", |batch| {
                 batch.minutes.as_mut().expect("minutes").to_ms =
