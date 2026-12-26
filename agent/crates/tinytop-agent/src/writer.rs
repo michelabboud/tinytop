@@ -186,17 +186,7 @@ impl InterfaceRuntime {
 
 fn generate_ui_session_token() -> String {
     let mut bytes = [0u8; 16];
-    let mut filled = false;
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        if let Ok(mut urandom) = std::fs::File::open("/dev/urandom")
-            && urandom.read_exact(&mut bytes).is_ok()
-        {
-            filled = true;
-        }
-    }
-    if !filled {
+    if getrandom::fill(&mut bytes).is_err() {
         let now_nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
