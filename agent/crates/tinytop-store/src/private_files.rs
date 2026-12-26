@@ -16,11 +16,16 @@ const OWNER_DIRECTORY_MODE: u32 = 0o700;
 #[cfg(unix)]
 const OWNER_FILE_MODE: u32 = 0o600;
 
+#[cfg(unix)]
 fn directory_builder() -> DirBuilder {
     let mut builder = DirBuilder::new();
-    #[cfg(unix)]
     builder.mode(OWNER_DIRECTORY_MODE);
     builder
+}
+
+#[cfg(not(unix))]
+fn directory_builder() -> DirBuilder {
+    DirBuilder::new()
 }
 
 /// Create a directory tree with owner-only Unix access on each new component.
