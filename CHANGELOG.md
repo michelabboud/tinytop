@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.34.0 - 2026-12-26
+
+- **HTTP change** — Immediate collection now requires the settings token. The dashboard asks again after a reload.
+- Navigate the cockpit on small screens, omit sensor details from history on request and skip disk alerts on read-only mounts.
+- New Unix data files are private. Verified backups require hard-link support. Existing permissions stay unchanged.
+- Hub links now follow the history database. Pending clock corrections survive sender restarts. See the hub guide before adopting an older shared link.
+
 ## 0.33.2 - Development checkpoint
 
 - Keep pending clock corrections across daemon restarts and reporting preference changes. The private hub link records outstanding minutes until acknowledged.
