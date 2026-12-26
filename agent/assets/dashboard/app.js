@@ -5169,7 +5169,7 @@ async function saveDaemonSettings() {
         return;
       }
       if (!isValidImportPlan(plan)) {
-        renderSettingsStatus("Could not preview the retention change: invalid dry-run response");
+        renderSettingsStatus("Nothing was saved: the daemon sent an invalid preview.");
         return;
       }
       historyChanges = describeImportPlan(plan, settings.retentionLadder, state.settingsBaseline, {
@@ -5178,7 +5178,7 @@ async function saveDaemonSettings() {
       hasDeletions = planHasDeletions(plan);
     } catch (error) {
       const reason = error instanceof Error ? error.message : "request failed";
-      renderSettingsStatus(`Could not preview the retention change: ${reason}`);
+      renderSettingsStatus(`Nothing was saved: ${reason}`);
       return;
     }
   }

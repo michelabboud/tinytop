@@ -2094,18 +2094,21 @@ export function paginateStatusAlerts(alerts, columns = 3, speedPreset = "priorit
 }
 
 export const SETTINGS_TOKEN_HEADER = "X-TinyTop-Token";
+export const SETTINGS_TOKEN_CANCELLED = "The settings token was not entered.";
+const SETTINGS_TOKEN_REQUIRED_CODE = "settings_token_required";
 
 // `code` separates the daemon's refusal from the 401 of a proxy in front of it.
 async function isSettingsTokenRefusal(response) {
   if (response.status !== 401) return false;
   const body = await response.clone().json().catch(() => null);
-  return body?.code === "settings_token_required";
+  return body?.code === SETTINGS_TOKEN_REQUIRED_CODE;
 }
 
 // Sends a settings request with the saved token (ADR 0046). When the daemon
 // refuses it, asks for a token and sends the request again until one is
-// accepted, and saves that one. Cancelling returns the refusal, so the caller
-// shows the daemon's own message. A 503 (no usable token on the daemon's side)
+// accepted, and saves that one. Cancelling returns the refusal with a message
+// for the person at the dashboard, because the daemon's own one tells API
+// clients to send a header. A 503 (no usable token on the daemon's side)
 // is returned as it is, because no answer to the question could help.
 export function createSettingsFetch({ send, readToken, saveToken, askToken }) {
   return async (url, init = {}) => {
@@ -2120,7 +2123,12 @@ export function createSettingsFetch({ send, readToken, saveToken, askToken }) {
         return response;
       }
       const next = await askToken({ rejected: Boolean(token) });
-      if (!next) return response;
+      if (!next) {
+        return Response.json(
+          { error: SETTINGS_TOKEN_CANCELLED, code: SETTINGS_TOKEN_REQUIRED_CODE },
+          { status: response.status },
+        );
+      }
       token = next;
       entered = true;
     }

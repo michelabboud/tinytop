@@ -1,6 +1,6 @@
 import { describe, expect, test } from "./harness.ts";
 import { readFileSync } from "node:fs";
-import { SETTINGS_TOKEN_HEADER, createSettingsFetch } from "../agent/assets/dashboard/ladder-rules.js";
+import { SETTINGS_TOKEN_CANCELLED, SETTINGS_TOKEN_HEADER, createSettingsFetch } from "../agent/assets/dashboard/ladder-rules.js";
 
 const html = readFileSync("agent/assets/dashboard/index.html", "utf8");
 const app = readFileSync("agent/assets/dashboard/app.js", "utf8");
@@ -92,12 +92,19 @@ describe("settings token in the dashboard", () => {
     expect(store.token).toBe(VALID);
   });
 
-  test("cancelling returns the refusal with its message still readable and saves nothing", async () => {
+  test("cancelling answers for a person at the dashboard, not for an API client, and saves nothing", async () => {
     const { settingsFetch, store } = setup({ saved: "old", answers: [""] });
     const response = await settingsFetch("/api/settings", { method: "PUT" });
     expect(response.status).toBe(401);
-    expect((await response.json()).error).toBe("needs the token");
+    expect(await response.json()).toEqual({ error: SETTINGS_TOKEN_CANCELLED, code: "settings_token_required" });
+    expect(SETTINGS_TOKEN_CANCELLED).not.toContain(SETTINGS_TOKEN_HEADER);
     expect(store.token).toBe("old");
+  });
+
+  test("a save that stops at the preview does not blame history retention", () => {
+    const save = app.slice(app.indexOf("async function saveDaemonSettings()"), app.indexOf("async function exportSettings()"));
+    expect(save).toContain("Nothing was saved: ${reason}");
+    expect(save).not.toContain("Could not preview the retention change");
   });
 
   test("a 401 from a proxy does not ask for the settings token", async () => {

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.33.0 - 2026-12-26
+
+A security and alerting release: settings changes over HTTP need a token, the listener checks who is calling, and credentials can only come from `TINYTOP_*` variables. Alerts now cover every disk and, if you want, heat. A machine can also report to a TinyTop hub. Read the three **Breaking** entries before you update.
 
 - **Breaking: credential settings only accept `TINYTOP_*` variable names (ADR 0044).** `alerts.headersEnvVar`, `otel.headersEnvVar`, `export.s3AccessKeyEnv`, `export.s3SigningKeyEnv` and `export.azureSasEnv` must match `^TINYTOP_[A-Z0-9_]+$`. If you saved another name, the daemon starts with the default name instead and says so once in its log. Until the variable with the new name is set, S3 and Azure exports fail and name it, while alerts and OpenTelemetry metrics are sent without their headers; the alert and OpenTelemetry status lines in Settings say so. Copy the value to a `TINYTOP_` variable in the daemon's environment and save that name in Settings.
 - **Breaking behind a reverse proxy: the loopback listener checks `Host` (ADR 0044).** Requests must name `localhost`, a `127.x` address or `[::1]`, and a write that carries an `Origin` must come from one of those too. If you open the dashboard through a proxy, list its public name with the new `--allowed-host NAME` or `TINYTOP_ALLOWED_HOSTS=name1,name2`. Without that, saving settings is refused whatever `Host` the proxy sends, because the browser's `Origin` carries the public name; reading keeps working if the proxy sends the upstream address as `Host`. `--allow-remote` skips the check, as before.
