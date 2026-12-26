@@ -710,7 +710,7 @@ async fn stored_legacy_document_loads_derived_ladder_without_rewriting() {
     let store = SqliteHistoryStore::connect(&database_url)
         .await
         .expect("store should initialize schema");
-    drop(store);
+    store.close().await.expect("store should close");
 
     let mut document = serde_json::to_value(DashboardSettings::default())
         .expect("default settings should serialize");
@@ -743,7 +743,7 @@ async fn stored_legacy_document_loads_derived_ladder_without_rewriting() {
         .expect("legacy settings should load");
     assert_eq!(loaded.retention_ladder.l1.keep_days, 4);
     assert_eq!(loaded.retention_ladder.l2.keep_days, 14);
-    drop(store);
+    store.close().await.expect("store should close");
 
     let pool = sqlx::SqlitePool::connect(&database_url)
         .await
@@ -766,7 +766,7 @@ async fn stored_legacy_long_rollup_horizon_raises_enabled_ancestor_defaults() {
     let store = SqliteHistoryStore::connect(&database_url)
         .await
         .expect("store should initialize schema");
-    drop(store);
+    store.close().await.expect("store should close");
 
     let mut document = serde_json::to_value(DashboardSettings::default())
         .expect("default settings should serialize");
@@ -799,7 +799,7 @@ async fn stored_legacy_long_rollup_horizon_raises_enabled_ancestor_defaults() {
     assert_eq!(loaded.retention_ladder.l2.keep_days, 366);
     assert_eq!(loaded.retention_ladder.l3.keep_days, 366);
     assert_eq!(loaded.retention_ladder.l4.keep_days, 730);
-    drop(store);
+    store.close().await.expect("store should close");
 
     let pool = sqlx::SqlitePool::connect(&database_url)
         .await
