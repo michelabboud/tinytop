@@ -165,6 +165,10 @@ tinytop db backup /path/to/history-backup.sqlite --json
 
 `tinytop db backup` uses SQLite's online `VACUUM INTO`, verifies the written copy with `PRAGMA integrity_check`, and refuses to overwrite an existing file.
 
+New Unix data directories request mode `0700`. New databases, backups and local exports request `0600`. Review existing permissions separately. Upgrading leaves existing files, parent directories and database sidecars under their current access policy.
+
+Manual backups and migration pre-images need hard links on their destination filesystem. TinyTop stages each copy privately on that filesystem and verifies it before linking it into place. For a manual backup to a volume without hard links, choose a local destination that supports them and transfer the verified file separately. For a migration failure, keep the original database and any verified pre-image intact. If directory sync fails after publication, the verified file may already exist and its durability is uncertain. Check storage health and preserve that file under a separate name before retrying. Never remove an existing backup just to make a retry pass.
+
 ## Reset History
 
 Stop the daemon, dashboard, or collector first. Move current files aside:

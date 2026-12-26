@@ -10,6 +10,12 @@ use sqlx::{Connection, SqliteConnection, SqlitePool, sqlite::SqliteConnectOption
 
 use crate::private_files::{create_private_dir, create_private_file, temporary_name};
 
+#[derive(Debug)]
+pub(crate) enum Publication {
+    Complete(u64),
+    DirectorySyncFailed(io::Error),
+}
+
 pub(crate) struct StagedBackup {
     directory: PathBuf,
     database: PathBuf,
@@ -56,7 +62,26 @@ impl StagedBackup {
         .await
     }
 
-    pub(crate) fn publish(self, destination: &Path) -> io::Result<u64> {
+    pub(crate) fn publish(self, destination: &Path) -> io::Result<Publication> {
+        #[cfg(unix)]
+        let parent = fs::File::open(
+            self.directory
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )?;
+        self.publish_with(destination, || {
+            #[cfg(unix)]
+            parent.sync_all()?;
+            Ok(())
+        })
+    }
+
+    fn publish_with(
+        self,
+        destination: &Path,
+        sync: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Publication> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -68,15 +93,10 @@ impl StagedBackup {
         // A hard link publishes the already-verified inode in one operation.
         // In particular, an existing name (including a symlink) wins the race.
         fs::hard_link(&self.database, destination)?;
-        #[cfg(unix)]
-        if let Some(parent) = destination.parent() {
-            fs::File::open(parent).and_then(|directory| directory.sync_all()).map_err(|error| {
-                io::Error::other(
-                    format!("verified backup was published, but its directory could not be synced: {error}"),
-                )
-            })?;
-        }
-        Ok(bytes)
+        Ok(match sync() {
+            Ok(()) => Publication::Complete(bytes),
+            Err(error) => Publication::DirectorySyncFailed(error),
+        })
     }
 }
 
@@ -98,6 +118,22 @@ impl Drop for StagedBackup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_failure_reports_a_published_copy_and_preserves_it() {
+        let directory = std::env::temp_dir().join(temporary_name());
+        create_private_dir(&directory).unwrap();
+        let destination = directory.join("backup.sqlite");
+        let stage = StagedBackup::create(&destination).unwrap();
+        fs::write(&stage.database, b"verified").unwrap();
+        let outcome = stage
+            .publish_with(&destination, || Err(io::Error::other("sync failed")))
+            .unwrap();
+        assert!(matches!(outcome, Publication::DirectorySyncFailed(_)));
+        assert_eq!(fs::read(&destination).unwrap(), b"verified");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn publication_preserves_a_destination_created_after_staging() {

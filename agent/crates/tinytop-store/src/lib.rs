@@ -4841,7 +4841,7 @@ impl SqliteHistoryStore {
                 integrity.join("; ")
             )));
         }
-        stage.publish(&destination).map_err(|error| {
+        let publication = stage.publish(&destination).map_err(|error| {
             if error.kind() == std::io::ErrorKind::AlreadyExists {
                 already_exists()
             } else {
@@ -4850,7 +4850,14 @@ impl SqliteHistoryStore {
                     destination.display()
                 ))
             }
-        })
+        })?;
+        match publication {
+            backup::Publication::Complete(bytes) => Ok(bytes),
+            backup::Publication::DirectorySyncFailed(error) => Err(StoreError::Validation(format!(
+                "verified backup {} was published but its directory could not be synced: {error}. Check storage health and preserve the copy",
+                destination.display()
+            ))),
+        }
     }
 
     async fn database_bytes(&self) -> Result<i64, StoreError> {

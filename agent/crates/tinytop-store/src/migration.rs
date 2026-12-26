@@ -3209,13 +3209,19 @@ async fn create_pre_image(
     result.map_err(failure)?;
     close.map_err(|error| failure(error.to_string()))?;
 
-    stage.publish(destination).map_err(|error| {
+    let publication = stage.publish(destination).map_err(|error| {
         if error.kind() == io::ErrorKind::AlreadyExists {
             existing_pre_image_error(destination)
         } else {
             failure(error.to_string())
         }
     })?;
+    if let crate::backup::Publication::DirectorySyncFailed(error) = publication {
+        return Err(StoreError::Migration {
+            reason: format!("verified pre-image {} was published but its directory could not be synced: {error}", destination.display()),
+            remedy: "no migration was attempted. Check storage health, preserve the verified copy under a separate name and retry".to_string(),
+        });
+    }
     Ok(())
 }
 
