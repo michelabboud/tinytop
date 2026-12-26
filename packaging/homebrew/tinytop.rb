@@ -1,30 +1,30 @@
 class Tinytop < Formula
   desc "Standalone local workstation monitoring dashboard and Rust telemetry daemon"
   homepage "https://github.com/michelabboud/tinytop"
-  version "0.33.0"
+  version "0.34.0"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-macos-aarch64"
-      sha256 "4ae7289f9ac50cdf97020fb211ad4ec0495f4e0919d6dec93007edfdcd3a6920"
+      sha256 "9f3708e4051c88fb969e308fc1f741c020df20a2568993de3c0cf750dbd4579f"
     end
 
     on_intel do
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-macos-x86_64"
-      sha256 "689a3809618b801899ffcf8ef472afd3c199f0fa5cfc8aa4dcb2ff5c4c4a6057"
+      sha256 "f02165828fba7a54815bfff14a1e32c3cb8326b25f8848776954bd12f8e6bc43"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-linux-aarch64"
-      sha256 "c440290db2677441cfd5f02e8f9ac643ee0a1c09f4036115ca264bff8f5d7fe7"
+      sha256 "32adcf84c97c41194ab84acdb630d83e7e2dc2e958453ce4dab7e6aae675c0d7"
     end
 
     on_intel do
       url "https://github.com/michelabboud/tinytop/releases/download/v#{version}/tinytop-linux-x86_64"
-      sha256 "be8776485558f944e1280118dd80a84fe311e4b7e365d444e05f8b389093462e"
+      sha256 "1a4d9888c2b9cb16e997322030ccc3d4a65332869d32f122c323947cb880be30"
     end
   end
 
