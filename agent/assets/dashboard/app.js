@@ -6528,6 +6528,18 @@ function buildCockpitCardHead(titleText, drillSection, rightEl) {
   return head;
 }
 
+// Keep the layout query identical to the mobile CSS breakpoint, including landscape phones.
+const COCKPIT_MOBILE_QUERY = "(max-width: 760px), (max-width: 1120px) and (max-height: 600px) and (pointer: coarse)";
+let cockpitTouchActive = false;
+const COCKPIT_SWIPE_MIN_PX = 44;
+const COCKPIT_SWIPE_AXIS_RATIO = 1.5;
+function cockpitIsMobile() {
+  return window.matchMedia(COCKPIT_MOBILE_QUERY).matches;
+}
+function cockpitViewportWidth() {
+  return cockpitIsMobile() ? Math.min(window.innerWidth, 760) : window.innerWidth;
+}
+
 function buildCockpitStatusCard(snapshot) {
   const staleMsg =
     elements.stalenessBanner && !elements.stalenessBanner.hidden ? elements.stalenessBanner.textContent?.trim() : "";
@@ -6535,13 +6547,13 @@ function buildCockpitStatusCard(snapshot) {
     thermalHistory: state.thermalHistory,
     staleMessage: staleMsg || undefined,
   });
-  const cols = effectiveAlertColumns(state.alertColumns, window.innerWidth);
+  const cols = effectiveAlertColumns(state.alertColumns, cockpitViewportWidth());
 
   const card = document.createElement("section");
   card.className = "cockpit-card cockpit-status-card";
   card.id = "cockpit-status-card";
   card.onmouseenter = () => {
-    state.cockpitAlertHover = true;
+    state.cockpitAlertHover = window.matchMedia("(hover: hover)").matches;
   };
   card.onmouseleave = () => {
     state.cockpitAlertHover = false;
@@ -6914,7 +6926,7 @@ function buildCockpitThermalsPanel(snapshot) {
   card.className = "cockpit-card";
   card.id = "cockpit-thermals-card";
   card.onmouseenter = () => {
-    state.cockpitThermalHover = true;
+    state.cockpitThermalHover = window.matchMedia("(hover: hover)").matches;
   };
   card.onmouseleave = () => {
     state.cockpitThermalHover = false;
@@ -7152,7 +7164,7 @@ function buildCockpitSecondaryCard(snapshot) {
   card.className = "cockpit-card";
   card.id = "cockpit-secondary-card";
   card.onmouseenter = () => {
-    state.cockpitSecondaryHover = true;
+    state.cockpitSecondaryHover = window.matchMedia("(hover: hover)").matches;
   };
   card.onmouseleave = () => {
     state.cockpitSecondaryHover = false;
@@ -7327,6 +7339,8 @@ function buildCockpitSecondaryCard(snapshot) {
 }
 
 function renderCockpit(snapshot) {
+  // Keep the native touch target attached until the gesture ends.
+  if (cockpitTouchActive) return;
   if (!elements.cockpitWorkspace || !isCockpitLayout(state.layout)) return;
   const sec = {
     ...DEFAULT_DAEMON_SETTINGS.enabledSections,
@@ -7502,7 +7516,21 @@ function renderCockpit(snapshot) {
 
   const root = document.createElement("div");
 
-  if (state.layout === "mission") {
+  if (cockpitIsMobile()) {
+    root.className = "cockpit-layout-mobile";
+    if (showStatus) root.append(buildCockpitStatusCard(snapshot));
+    const kpis = makeKpiNodes(false);
+    if (kpis.length > 0) {
+      const row = document.createElement("section");
+      row.className = "cockpit-mobile-kpis";
+      row.append(...kpis);
+      root.append(row);
+    }
+    if (showThermals) root.append(buildCockpitThermalsPanel(snapshot));
+    if (showHistory) root.append(buildCockpitHistoryCard(snapshot));
+    if (showProcesses) root.append(buildCockpitProcessesCard(snapshot, 12));
+    if (showSecondary) root.append(buildCockpitSecondaryCard(snapshot));
+  } else if (state.layout === "mission") {
     root.className = "cockpit-layout-mission";
     if (showStatus) root.append(buildCockpitStatusCard(snapshot));
 
@@ -7659,14 +7687,14 @@ function renderCockpit(snapshot) {
 }
 
 function tickCockpitCarousels() {
-  if (!isCockpitLayout(state.layout)) return;
+  if (!isCockpitLayout(state.layout) || cockpitTouchActive) return;
   const staleMsg =
     elements.stalenessBanner && !elements.stalenessBanner.hidden ? elements.stalenessBanner.textContent?.trim() : "";
   const alerts = deriveStatusAlerts(state.lastSnapshot, state.daemonSettings.thresholds, {
     thermalHistory: state.thermalHistory,
     staleMessage: staleMsg || undefined,
   });
-  const cols = effectiveAlertColumns(state.alertColumns, window.innerWidth);
+  const cols = effectiveAlertColumns(state.alertColumns, cockpitViewportWidth());
   const pages = paginateStatusAlerts(alerts, cols, state.alertSpeed);
 
   if (pages.length > 1 && state.alertSpeed !== "manual" && !state.cockpitAlertPaused && !state.cockpitAlertHover) {
@@ -7744,6 +7772,43 @@ elements.cockpitPauseButton?.addEventListener("click", () => {
   setPaused(!state.paused);
 });
 
+// Delegate gestures to the stable workspace: telemetry replaces the cards regularly.
+function bindCockpitSwipes(workspace) {
+  let gesture = null;
+  const selector = "#cockpit-status-card, #cockpit-thermals-card, #cockpit-secondary-card";
+  workspace.addEventListener("touchstart", (event) => {
+    gesture = null;
+    cockpitTouchActive = false;
+    if (!cockpitIsMobile() || event.touches.length !== 1) return;
+    const card = event.target.closest?.(selector);
+    if (!card) return;
+    const touch = event.touches[0];
+    cockpitTouchActive = true;
+    gesture = { id: card.id, identifier: touch.identifier, x: touch.clientX, y: touch.clientY };
+  }, { passive: true });
+  workspace.addEventListener("touchmove", (event) => {
+    if (event.touches.length !== 1) { gesture = null; cockpitTouchActive = false; }
+  }, { passive: true });
+  workspace.addEventListener("touchcancel", () => { gesture = null; cockpitTouchActive = false; }, { passive: true });
+  workspace.addEventListener("touchend", (event) => {
+    const start = gesture;
+    gesture = null;
+    cockpitTouchActive = false;
+    if (!start || !cockpitIsMobile() || event.touches.length > 0) return;
+    const touch = Array.from(event.changedTouches).find((item) => item.identifier === start.identifier);
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) < COCKPIT_SWIPE_MIN_PX || Math.abs(dx) <= Math.abs(dy) * COCKPIT_SWIPE_AXIS_RATIO) return;
+    const nav = start.id === "cockpit-status-card" ? "alert" : start.id === "cockpit-thermals-card" ? "thermal" : "sec";
+    const button = workspace.querySelector(`[data-cockpit-${nav}-nav="${dx < 0 ? 1 : -1}"]`);
+    if (!button) return;
+    event.preventDefault(); // Suppress the synthesized drill-down click after a swipe.
+    button.click();
+  }, { passive: false });
+}
+if (elements.cockpitWorkspace) bindCockpitSwipes(elements.cockpitWorkspace);
+
 elements.cockpitWorkspace?.addEventListener("click", (event) => {
   const target = event.target instanceof Element ? event.target : null;
   if (!target) return;
@@ -7761,7 +7826,7 @@ elements.cockpitWorkspace?.addEventListener("click", (event) => {
       thermalHistory: state.thermalHistory,
       staleMessage: staleMsg || undefined,
     });
-    const pages = paginateStatusAlerts(alerts, effectiveAlertColumns(state.alertColumns, window.innerWidth), state.alertSpeed);
+    const pages = paginateStatusAlerts(alerts, effectiveAlertColumns(state.alertColumns, cockpitViewportWidth()), state.alertSpeed);
     if (pages.length > 0) {
       state.cockpitAlertPage = (state.cockpitAlertPage + Number(alertNav.dataset.cockpitAlertNav) + pages.length) % pages.length;
       state.cockpitAlertElapsedMs = 0;
@@ -7777,7 +7842,7 @@ elements.cockpitWorkspace?.addEventListener("click", (event) => {
   }
   const alertPick = target.closest("[data-cockpit-alert-pick]");
   if (alertPick) {
-    const effCols = effectiveAlertColumns(state.alertColumns, window.innerWidth);
+    const effCols = effectiveAlertColumns(state.alertColumns, cockpitViewportWidth());
     state.cockpitAlertPage = Math.floor(Number(alertPick.dataset.cockpitAlertPick) / effCols);
     state.cockpitAlertElapsedMs = 0;
     renderCockpit(state.lastSnapshot);
