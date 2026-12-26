@@ -7,13 +7,10 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
-use sqlx::{
-    Sqlite, SqliteConnection, SqlitePool, Transaction, sqlite::SqliteConnectOptions,
-    sqlite::SqlitePoolOptions,
-};
+use sqlx::{Connection, Sqlite, SqliteConnection, SqlitePool, Transaction};
 use tinytop_types::SystemSnapshot;
 
-use crate::{MAX_TOP_PROCESS_COUNT, StoreError, disk};
+use crate::{MAX_TOP_PROCESS_COUNT, StoreError, backup::StagedBackup, disk};
 
 pub const SCHEMA_VERSION: i64 = 8;
 
@@ -1622,11 +1619,11 @@ async fn create_and_verify_v6_backup(
         let latest_version: i64 = sqlx::query_scalar("PRAGMA user_version")
             .fetch_one(pool)
             .await?;
-        if latest_version == 7 {
+        if (7..=SCHEMA_VERSION).contains(&latest_version) {
             return Ok(None);
         }
-        refuse_existing_pre_image(&backup_path)?;
     }
+    refuse_existing_pre_image(&backup_path)?;
 
     let database_bytes = database_bytes_with_wal(&canonical_db_path)?;
     let required_bytes = disk::required_pre_image_bytes(database_bytes);
@@ -1665,75 +1662,8 @@ async fn create_and_verify_v6_backup(
         });
     }
 
-    create_pre_image(pool, &backup_path).await?;
-    verify_v6_backup(&backup_path, legacy_fs_rows).await?;
+    create_pre_image(pool, &backup_path, PreImageRows::V6(legacy_fs_rows)).await?;
     Ok(Some(backup_path))
-}
-
-async fn verify_v6_backup(backup_path: &Path, expected_fs_rows: i64) -> Result<(), StoreError> {
-    let options = SqliteConnectOptions::new()
-        .filename(backup_path)
-        .read_only(true);
-    let backup_pool = SqlitePoolOptions::new()
-        .max_connections(1)
-        .connect_with(options)
-        .await
-        .map_err(|error| StoreError::Migration {
-            reason: format!(
-                "could not open pre-v6 backup {} for verification: {error}",
-                backup_path.display()
-            ),
-            remedy: "inspect or move the partial backup aside and retry; the live database was not modified"
-                .to_string(),
-        })?;
-
-    let verify_result: Result<(), StoreError> = async {
-        let integrity: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
-            .fetch_all(&backup_pool)
-            .await?;
-        if integrity != ["ok"] {
-            return Err(StoreError::Migration {
-                reason: format!(
-                    "pre-v6 backup {} failed SQLite integrity_check: {}",
-                    backup_path.display(),
-                    integrity.join("; ")
-                ),
-                remedy: "inspect or move the failed backup aside and retry; the live database was not modified"
-                    .to_string(),
-            });
-        }
-        let version: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(&backup_pool)
-            .await?;
-        if version != 6 {
-            return Err(StoreError::Migration {
-                reason: format!(
-                    "pre-v6 backup {} reported user_version {version}, expected 6",
-                    backup_path.display()
-                ),
-                remedy: "inspect or move the backup aside and retry; the live database was not modified"
-                    .to_string(),
-            });
-        }
-        let backup_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_samples")
-            .fetch_one(&backup_pool)
-            .await?;
-        if backup_rows != expected_fs_rows {
-            return Err(StoreError::Migration {
-                reason: format!(
-                    "pre-v6 backup {} has {backup_rows} fs_samples rows, expected {expected_fs_rows}",
-                    backup_path.display()
-                ),
-                remedy: "inspect or move the backup aside and retry; the live database was not modified"
-                    .to_string(),
-            });
-        }
-        Ok(())
-    }
-    .await;
-
-    backup_pool.close().await;
-    verify_result
 }
 
 /// Schema v6 → v7 (ADR 0039): replace per-mount `fs_samples` with normalized
@@ -3105,8 +3035,6 @@ async fn migrate_populated_v0_schema_phase_inner(
         });
     }
 
-    create_pre_image(pool, &pre_image_path).await?;
-
     let cutoff_ms = now_ms.saturating_sub(v0_json_keep_ms);
     let json_rows_kept: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM metric_samples WHERE captured_at_ms >= ? AND snapshot_json IS NOT NULL",
@@ -3114,6 +3042,8 @@ async fn migrate_populated_v0_schema_phase_inner(
     .bind(cutoff_ms)
     .fetch_one(pool)
     .await?;
+    let bytes_before = bytes_to_i64(database_bytes, "pre-migration database")?;
+    create_pre_image(pool, &pre_image_path, PreImageRows::V0(sample_count)).await?;
     let audit = MigrationAudit {
         report: MigrationReport {
             from: 0,
@@ -3121,7 +3051,7 @@ async fn migrate_populated_v0_schema_phase_inner(
             pre_image_path: Some(pre_image_path),
             samples_kept: sample_count,
             json_rows_kept,
-            bytes_before: bytes_to_i64(database_bytes, "pre-migration database")?,
+            bytes_before,
             vacuumed_at_ms: None,
             bytes_after: None,
             duration_ms: None,
@@ -3223,14 +3153,7 @@ pub fn pre_image_path(db_path: &Path) -> PathBuf {
 
 fn refuse_existing_pre_image(pre_image_path: &Path) -> Result<(), StoreError> {
     match std::fs::symlink_metadata(pre_image_path) {
-        Ok(_) => Err(StoreError::Migration {
-            reason: format!(
-                "pre-image path already exists: {}",
-                pre_image_path.display()
-            ),
-            remedy: "move the existing pre-image to a safe location, then retry; it is never overwritten or deleted automatically"
-                .to_string(),
-        }),
+        Ok(_) => Err(existing_pre_image_error(pre_image_path)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(StoreError::Migration {
             reason: format!(
@@ -3243,40 +3166,100 @@ fn refuse_existing_pre_image(pre_image_path: &Path) -> Result<(), StoreError> {
     }
 }
 
-async fn create_pre_image(pool: &SqlitePool, pre_image_path: &Path) -> Result<(), StoreError> {
-    let Some(pre_image_sql_path) = pre_image_path.to_str() else {
-        return Err(StoreError::Migration {
-            reason: format!(
-                "pre-image path is not valid UTF-8: {}",
-                pre_image_path.display()
-            ),
-            remedy: "move the database to a UTF-8 path and retry; no migration was attempted"
-                .to_string(),
-        });
-    };
-    crate::private_files::create_private_file(pre_image_path).map_err(|error| {
+fn existing_pre_image_error(path: &Path) -> StoreError {
+    StoreError::Migration {
+        reason: format!("pre-image path already exists: {}", path.display()),
+        remedy: "move the existing pre-image to a safe location, then retry; it is never overwritten or deleted automatically"
+            .to_string(),
+    }
+}
+
+enum PreImageRows {
+    V0(i64),
+    V6(i64),
+}
+
+async fn create_pre_image(
+    pool: &SqlitePool,
+    destination: &Path,
+    rows: PreImageRows,
+) -> Result<(), StoreError> {
+    let failure = |error: String| {
         StoreError::Migration {
-            reason: format!(
-                "cannot create pre-image {}: {error}",
-                pre_image_path.display()
-            ),
-            remedy:
-                "choose a writable directory and preserve any existing pre-image before retrying"
-                    .to_string(),
+        reason: format!("cannot complete pre-image {}: {error}", destination.display()),
+        remedy: "check free space, source database integrity and destination filesystem support, then retry; no migration was attempted"
+            .to_string(),
+    }
+    };
+    if destination.to_str().is_none() {
+        return Err(failure("destination path is not valid UTF-8".to_string()));
+    }
+
+    let stage = StagedBackup::create(destination).map_err(|error| failure(error.to_string()))?;
+    stage
+        .copy_from(pool)
+        .await
+        .map_err(|error| failure(error.to_string()))?;
+    let mut verification = stage
+        .open()
+        .await
+        .map_err(|error| failure(error.to_string()))?;
+    let result = verify_pre_image(&mut verification, rows).await;
+    let close = verification.close().await;
+    result.map_err(failure)?;
+    close.map_err(|error| failure(error.to_string()))?;
+
+    stage.publish(destination).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            existing_pre_image_error(destination)
+        } else {
+            failure(error.to_string())
         }
     })?;
-    sqlx::query("VACUUM INTO ?")
-        .bind(pre_image_sql_path)
-        .execute(pool)
+    Ok(())
+}
+
+async fn verify_pre_image(
+    connection: &mut SqliteConnection,
+    rows: PreImageRows,
+) -> Result<(), String> {
+    let (expected_version, table, count_sql, expected_rows) = match rows {
+        PreImageRows::V0(count) => (
+            0,
+            "metric_samples",
+            "SELECT COUNT(*) FROM metric_samples",
+            count,
+        ),
+        PreImageRows::V6(count) => (6, "fs_samples", "SELECT COUNT(*) FROM fs_samples", count),
+    };
+    let integrity: Vec<String> = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_all(&mut *connection)
         .await
-        .map_err(|error| StoreError::Migration {
-            reason: format!(
-                "failed to create complete pre-image {}: {error}",
-                pre_image_path.display()
-            ),
-            remedy: "inspect and move any partial pre-image aside, make enough space available, and retry"
-                .to_string(),
-        })?;
+        .map_err(|error| error.to_string())?;
+    if integrity != ["ok"] {
+        return Err(format!(
+            "SQLite integrity_check failed: {}",
+            integrity.join("; ")
+        ));
+    }
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+    if version != expected_version {
+        return Err(format!(
+            "SQLite user_version is {version}, expected {expected_version}"
+        ));
+    }
+    let actual_rows: i64 = sqlx::query_scalar(count_sql)
+        .fetch_one(connection)
+        .await
+        .map_err(|error| error.to_string())?;
+    if actual_rows != expected_rows {
+        return Err(format!(
+            "{table} has {actual_rows} rows, expected {expected_rows}"
+        ));
+    }
     Ok(())
 }
 
@@ -3431,6 +3414,50 @@ fn database_bytes_with_wal(canonical_db_path: &Path) -> Result<u64, StoreError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pre_image_verification_failure_leaves_destination_available_for_retry() {
+        let pool = memory_pool().await;
+        sqlx::raw_sql(
+            "CREATE TABLE metric_samples (id INTEGER); INSERT INTO metric_samples VALUES (1);
+             CREATE TABLE fs_samples (id INTEGER); INSERT INTO fs_samples VALUES (1);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let directory = std::env::temp_dir().join(crate::private_files::temporary_name());
+        crate::private_files::create_private_dir(&directory).unwrap();
+
+        for (version_sql, filename, rejected, valid) in [
+            (
+                "PRAGMA user_version = 0",
+                "pre-v0.sqlite",
+                PreImageRows::V0(2),
+                PreImageRows::V0(1),
+            ),
+            (
+                "PRAGMA user_version = 6",
+                "pre-v6.sqlite",
+                PreImageRows::V6(2),
+                PreImageRows::V6(1),
+            ),
+        ] {
+            sqlx::query(version_sql).execute(&pool).await.unwrap();
+            let destination = directory.join(filename);
+            let error = create_pre_image(&pool, &destination, rejected)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, StoreError::Migration { reason, .. } if reason.contains("has 1 rows, expected 2"))
+            );
+            assert!(!destination.exists());
+
+            create_pre_image(&pool, &destination, valid).await.unwrap();
+            assert!(destination.is_file());
+        }
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn normalise_legacy_snapshot_nulls_negative_inode_fields_and_counts_fields() {

@@ -57,6 +57,17 @@ pub(crate) fn prepare_sqlite_file(path: &Path) -> io::Result<()> {
     }
 }
 
+pub(crate) fn temporary_name() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = std::process::id();
+    format!(".tinytop-{pid}-{timestamp}-{sequence}.tmp")
+}
+
 /// A staging file that is removed if publication fails.
 pub struct PrivateTempPath {
     path: PathBuf,
@@ -66,14 +77,7 @@ pub struct PrivateTempPath {
 impl PrivateTempPath {
     /// Create a new staging file in the destination directory for atomic rename.
     pub fn create(parent: &Path) -> io::Result<(Self, File)> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let pid = std::process::id();
-        let path = parent.join(format!(".tinytop-{pid}-{timestamp}-{sequence}.tmp"));
+        let path = parent.join(temporary_name());
         let file = create_private_file(&path)?;
         Ok((
             Self {

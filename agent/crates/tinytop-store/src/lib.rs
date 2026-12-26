@@ -1,5 +1,6 @@
 pub mod alert_settings;
 pub mod archive;
+mod backup;
 pub mod disk;
 mod env_names;
 pub mod export_settings;
@@ -4775,19 +4776,35 @@ impl SqliteHistoryStore {
         Ok(())
     }
 
-    /// Write a standalone, WAL-consistent SQLite backup to `destination` via
-    /// `VACUUM INTO`, refuse to overwrite an existing file, and verify the
-    /// created backup with `PRAGMA integrity_check`.
+    /// Stage a standalone, WAL-consistent SQLite backup via `VACUUM INTO`.
+    /// After `PRAGMA integrity_check`, publish it without replacing an existing
+    /// destination. The destination filesystem must support hard links.
     pub async fn backup_to(&self, destination: &Path) -> Result<u64, StoreError> {
         let destination = std::path::absolute(destination).map_err(|error| {
             StoreError::Validation(format!("cannot resolve backup destination: {error}"))
         })?;
-        let Some(destination_sql) = destination.to_str() else {
+        if destination.to_str().is_none() {
             return Err(StoreError::Validation(format!(
                 "backup destination is not valid UTF-8: {}",
                 destination.display()
             )));
+        }
+        let already_exists = || {
+            StoreError::Validation(format!(
+                "backup destination already exists: {}",
+                destination.display()
+            ))
         };
+        match std::fs::symlink_metadata(&destination) {
+            Ok(_) => return Err(already_exists()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(StoreError::Validation(format!(
+                    "cannot inspect backup destination {}: {error}",
+                    destination.display()
+                )));
+            }
+        }
         if let Some(parent) = destination.parent() {
             private_files::create_private_dir_all(parent).map_err(|error| {
                 StoreError::Validation(format!(
@@ -4796,37 +4813,20 @@ impl SqliteHistoryStore {
                 ))
             })?;
         }
-        private_files::create_private_file(&destination).map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                StoreError::Validation(format!(
-                    "backup destination already exists: {}",
-                    destination.display()
-                ))
-            } else {
-                StoreError::Validation(format!(
-                    "cannot create backup destination {}: {error}",
-                    destination.display()
-                ))
-            }
+        let stage = backup::StagedBackup::create(&destination).map_err(|error| {
+            StoreError::Validation(format!(
+                "cannot stage backup for {}: {error}",
+                destination.display()
+            ))
         })?;
-        sqlx::query("VACUUM INTO ?")
-            .bind(destination_sql)
-            .execute(&self.pool)
-            .await?;
-
-        let verify_options = SqliteConnectOptions::new()
-            .filename(&destination)
-            .read_only(true);
-        let verify_pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .acquire_timeout(READER_ACQUIRE_TIMEOUT)
-            .connect_with(verify_options)
-            .await?;
+        stage.copy_from(&self.pool).await?;
+        let mut verification = stage.open().await?;
         let integrity = sqlx::query_scalar::<_, String>("PRAGMA integrity_check")
-            .fetch_all(&verify_pool)
+            .fetch_all(&mut verification)
             .await;
-        verify_pool.close().await;
+        let close = sqlx::Connection::close(verification).await;
         let integrity = integrity?;
+        close?;
         if integrity != ["ok"] {
             return Err(StoreError::Validation(format!(
                 "backup {} failed SQLite integrity_check: {}",
@@ -4834,16 +4834,16 @@ impl SqliteHistoryStore {
                 integrity.join("; ")
             )));
         }
-
-        let bytes = std::fs::metadata(&destination)
-            .map_err(|error| {
+        stage.publish(&destination).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                already_exists()
+            } else {
                 StoreError::Validation(format!(
-                    "cannot stat created backup {}: {error}",
+                    "cannot publish backup {} without overwriting: {error}",
                     destination.display()
                 ))
-            })?
-            .len();
-        Ok(bytes)
+            }
+        })
     }
 
     async fn database_bytes(&self) -> Result<i64, StoreError> {
