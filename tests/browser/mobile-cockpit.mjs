@@ -117,6 +117,30 @@ try {
           return before === state.cockpitThermalSlide && card !== document.getElementById('cockpit-thermals-card');
         });
         assert.equal(multi,true,'multi-touch cancels navigation and releases refresh');
+        for (const first of ['carousel','hud']) {
+          for (const endType of ['touchend','touchcancel']) {
+            const result = await page.evaluate(({first,endType}) => {
+              const {state,renderCockpit}=window.mobileTest;
+              const card=document.getElementById('cockpit-thermals-card');
+              const hud=document.getElementById('cockpit-pause-button');
+              const before=state.cockpitThermalSlide;
+              const carouselTouch=new Touch({identifier:11,target:card,clientX:150,clientY:150});
+              const hudTouch=new Touch({identifier:22,target:hud,clientX:50,clientY:50});
+              card.dispatchEvent(new TouchEvent('touchstart',{bubbles:true,touches:[carouselTouch]}));
+              hud.dispatchEvent(new TouchEvent('touchstart',{bubbles:true,touches:[carouselTouch,hudTouch]}));
+              window.dispatchEvent(new Event('resize'));
+              const firstTarget=first==='carousel'?card:hud;
+              const firstTouch=first==='carousel'?carouselTouch:hudTouch;
+              const remainingTouch=first==='carousel'?hudTouch:carouselTouch;
+              firstTarget.dispatchEvent(new TouchEvent(endType,{bubbles:true,touches:[remainingTouch],changedTouches:[firstTouch]}));
+              const correctFirstRelease=first==='carousel'?!card.isConnected:card.isConnected;
+              (first==='carousel'?hud:card).dispatchEvent(new TouchEvent('touchend',{bubbles:true,touches:[],changedTouches:[remainingTouch]}));
+              renderCockpit(state.lastSnapshot);
+              return {correctFirstRelease, refreshes:!card.isConnected, noNavigation:before===state.cockpitThermalSlide};
+            }, {first,endType});
+            assert.deepEqual(result,{correctFirstRelease:true,refreshes:true,noNavigation:true},`mixed touch ${first} ${endType} releases only the tracked carousel touch`);
+          }
+        }
         await page.evaluate(() => {
           const {state,renderCockpit} = window.mobileTest;
           state.daemonSettings.enabledSections = {status:false, thermals:false, history:false, processes:false, filesystem:false, pressure:false};

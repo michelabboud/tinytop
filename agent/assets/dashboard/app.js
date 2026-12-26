@@ -7784,7 +7784,9 @@ elements.cockpitPauseButton?.addEventListener("click", () => {
 // Delegate gestures to the stable workspace: telemetry replaces the cards regularly.
 function bindCockpitSwipes(workspace) {
   let gesture = null;
+  let heldTouchIdentifier = null;
   const releaseTouch = () => {
+    heldTouchIdentifier = null;
     cockpitTouchActive = false;
     if (cockpitResizePending) {
       cockpitResizePending = false;
@@ -7794,22 +7796,32 @@ function bindCockpitSwipes(workspace) {
   const selector = "#cockpit-status-card, #cockpit-thermals-card, #cockpit-secondary-card";
   workspace.addEventListener("touchstart", (event) => {
     gesture = null;
-    cockpitTouchActive = false;
     if (!cockpitIsMobile() || event.touches.length !== 1) return;
     const card = event.target.closest?.(selector);
     if (!card) return;
     const touch = event.touches[0];
     cockpitTouchActive = true;
+    heldTouchIdentifier = touch.identifier;
     gesture = { id: card.id, identifier: touch.identifier, x: touch.clientX, y: touch.clientY };
   }, { passive: true });
-  workspace.addEventListener("touchmove", (event) => {
-    if (event.touches.length !== 1) { gesture = null; }
+  // Other fingers can land outside the workspace. Track the original contact globally
+  // so their release order cannot strand the render hold or trigger a swipe.
+  document.addEventListener("touchstart", (event) => {
+    if (event.touches.length !== 1) gesture = null;
   }, { passive: true });
-  workspace.addEventListener("touchcancel", () => { gesture = null; releaseTouch(); }, { passive: true });
-  workspace.addEventListener("touchend", (event) => {
+  document.addEventListener("touchmove", (event) => {
+    if (event.touches.length !== 1) gesture = null;
+  }, { passive: true });
+  const trackedTouchRemains = (event) =>
+    heldTouchIdentifier !== null && Array.from(event.touches).some((touch) => touch.identifier === heldTouchIdentifier);
+  document.addEventListener("touchcancel", (event) => {
+    gesture = null;
+    if (heldTouchIdentifier !== null && !trackedTouchRemains(event)) releaseTouch();
+  }, { passive: true });
+  document.addEventListener("touchend", (event) => {
+    if (heldTouchIdentifier === null || trackedTouchRemains(event)) return;
     const start = gesture;
     gesture = null;
-    if (event.touches.length > 0) return;
     releaseTouch();
     if (!start || !cockpitIsMobile() || event.touches.length > 0) return;
     const touch = Array.from(event.changedTouches).find((item) => item.identifier === start.identifier);
