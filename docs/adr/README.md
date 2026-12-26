@@ -52,3 +52,12 @@ This directory tracks architectural decisions that are expensive to reverse or l
 | [0046](0046-settings-token.md) | Accepted (2026-12-24) | Changing settings over HTTP (`PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`) needs the `X-TinyTop-Token` header; the token lives in `<database>.token` (owner-only), `tinytop token` prints it, and the dashboard asks once per browser; reads, `/mcp` and the command line are unchanged. |
 | [0047](0047-alert-on-every-disk-and-on-heat.md) | Accepted (2026-12-24) | Webhook alerts watch every real volume (once each) and the hottest sensor of each chip plus GPU adapters, at the limits the dashboard already uses; state, cooldown and recovery are per resource; payload gains `resource`, `sensor` and `unit`; one delivery task per tick; `alerts.disks` (default on) and `alerts.temperature` (default off) switch them; amends 0041. |
 | [0048](0048-a-machine-can-report-to-a-hub.md) | Proposed (2026-12-24) | A machine can report to a hub over HTTPS (`tinytop hub join`), off until joined. The protocol is a crate of its own, `tinytop-link`, whose types have no field for command lines, settings or paths of TinyTop. Gaps are filled from the existing tiers, with no schema change. |
+| [0049](0049-local-http-write-credentials.md) | Accepted (2026-12-26) | Local HTTP write credentials. |
+| [0050](0050-hub-recovery.md) | Accepted (2026-12-26) | Hub recovery. |
+| [0051](0051-private-unix-history.md) | Accepted (2026-12-26) | Private Unix history. |
+| [0052](0052-exclude-read-only-mounts-from-disk-alerts.md) | Accepted (2026-12-26) | Exclude read-only mounts from disk alerts. |
+| [0053](0053-explicit-sensor-omission-from-history-responses.md) | Accepted (2026-12-26) | Explicit sensor omission from history responses. |
+| [0054](0054-release-manifest-version.md) | Accepted (2026-12-26) | Release manifest version. |
+| [0055](0055-history-reads-never-trigger-collection.md) | Accepted (2026-12-26) | History reads never trigger collection. |
+| [0056](0056-atomic-legacy-hub-ownership.md) | Accepted (2026-12-26) | Atomic legacy hub ownership. |
+| [0057](0057-commit-ordered-history-watermark.md) | Accepted (2026-12-26) | Wait for committed samples before replaying corrected minutes. |
