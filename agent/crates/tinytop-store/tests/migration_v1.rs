@@ -17,8 +17,9 @@ use tinytop_types::{
     RuntimeKind, SwapSnapshot, SystemSnapshot,
 };
 
-const TEN_MINUTES_MS: i64 = 10 * 60 * 1_000;
-const SNAPSHOT_JSON_KEEP_MS: i64 = 60 * 60 * 1_000;
+const MINUTE_MS: i64 = 60 * 1_000;
+const TEN_MINUTES_MS: i64 = 10 * MINUTE_MS;
+const SNAPSHOT_JSON_KEEP_MS: i64 = 60 * MINUTE_MS;
 
 // Copied verbatim from the v0 Rust store schema.
 const RUST_V0_METRIC_SAMPLES_DDL: &str = r#"
@@ -203,6 +204,29 @@ async fn fresh_database_is_created_at_schema_version_4() {
     assert!(!column_exists(&pool, "metric_samples", "snapshot_json").await);
     assert!(column_exists(&pool, "metric_samples", "identity_id").await);
     pool.close().await;
+}
+
+// Align legacy rollups to whole minutes. The next minute alone can be just
+// 1 ms away, so allow another full minute for seeding and opening the store.
+fn fixture_now_ms(wall_clock_ms: i64) -> i64 {
+    (wall_clock_ms.div_euclid(MINUTE_MS) + 2) * MINUTE_MS
+}
+
+#[test]
+fn v0_fixture_keeps_seven_recent_rows_across_a_minute_rollover() {
+    let boundary = 2 * SNAPSHOT_JSON_KEEP_MS;
+    for start in [boundary - 1, boundary, boundary + 1] {
+        let anchor = fixture_now_ms(start);
+        assert_eq!(anchor % MINUTE_MS, 0);
+        for elapsed in [0, MINUTE_MS] {
+            let cutoff = start + elapsed - SNAPSHOT_JSON_KEEP_MS;
+            let recent = (0..10)
+                .map(|offset| anchor - offset * TEN_MINUTES_MS)
+                .filter(|&captured| captured >= cutoff)
+                .count();
+            assert_eq!(recent, 7, "start={start}, elapsed={elapsed}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -538,9 +562,7 @@ async fn seed_v0_database(fixture: &TempDatabase, metric_samples_ddl: &'static s
         .duration_since(UNIX_EPOCH)
         .expect("time should be after epoch")
         .as_millis() as i64;
-    // Use the next whole minute as fixture "now" so the row exactly at the
-    // inclusive 60-minute boundary cannot flake while connect obtains its clock.
-    let now_ms = (wall_clock_ms.div_euclid(60_000) + 1) * 60_000;
+    let now_ms = fixture_now_ms(wall_clock_ms);
     let snapshot_json =
         serde_json::to_string(&fixture_snapshot()).expect("fixture snapshot should serialize");
     for index in 0..10_i64 {

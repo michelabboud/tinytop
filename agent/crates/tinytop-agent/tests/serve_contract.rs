@@ -3,13 +3,14 @@ use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
     process::{Child, Command, Stdio},
+    sync::{Mutex, MutexGuard},
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[test]
 fn serve_exposes_dashboard_and_history_api() {
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let public_dir = temp_public_dir();
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
@@ -32,7 +33,7 @@ fn serve_exposes_dashboard_and_history_api() {
         .spawn()
         .expect("tinytop-agent serve should start");
 
-    let result = wait_for_server(port)
+    let result = wait_for_server(&mut child, port)
         .and_then(|_| http_get(port, "/health"))
         .map(|response| {
             assert!(response.contains(r#""status":"ok""#));
@@ -52,7 +53,7 @@ fn serve_exposes_dashboard_and_history_api() {
 
 #[test]
 fn serve_exposes_embedded_dashboard_without_public_dir() {
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let cwd = temp_empty_dir("tinytop-agent-empty-cwd");
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
@@ -72,7 +73,7 @@ fn serve_exposes_embedded_dashboard_without_public_dir() {
         .spawn()
         .expect("tinytop-agent serve should start from a cwd without dashboard files");
 
-    let result = wait_for_server(port)
+    let result = wait_for_server(&mut child, port)
         .and_then(|_| http_get(port, "/"))
         .map(|response| assert!(response.contains("<title>TinyTop</title>")))
         .and_then(|_| http_get(port, "/embed?theme=dark"))
@@ -99,7 +100,7 @@ fn serve_exposes_embedded_dashboard_without_public_dir() {
 
 #[test]
 fn serve_exposes_embed_dashboard_with_configurable_frame_ancestors() {
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .env(
             "TINYTOP_EMBED_FRAME_ANCESTORS",
@@ -121,7 +122,7 @@ fn serve_exposes_embed_dashboard_with_configurable_frame_ancestors() {
         .spawn()
         .expect("tinytop-agent serve should start");
 
-    let result = wait_for_server(port)
+    let result = wait_for_server(&mut child, port)
         .and_then(|_| http_get_raw(port, "/embed?theme=dark"))
         .map(|response| {
             assert!(response.contains("http/1.1 200 ok"));
@@ -146,7 +147,7 @@ fn serve_exposes_embed_dashboard_with_configurable_frame_ancestors() {
 
 #[test]
 fn serve_sets_frame_ancestors_on_dashboard_html_routes() {
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
@@ -164,7 +165,7 @@ fn serve_sets_frame_ancestors_on_dashboard_html_routes() {
         .spawn()
         .expect("tinytop-agent serve should start");
 
-    let result = wait_for_server(port)
+    let result = wait_for_server(&mut child, port)
         .and_then(|_| http_get_raw(port, "/"))
         .map(|response| {
             assert!(response.contains("http/1.1 200 ok"));
@@ -195,7 +196,7 @@ fn serve_sets_frame_ancestors_on_dashboard_html_routes() {
 
 #[test]
 fn serve_respects_empty_explicit_history_bounds() {
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
@@ -214,7 +215,7 @@ fn serve_respects_empty_explicit_history_bounds() {
         .spawn()
         .expect("tinytop-agent serve should start");
 
-    let result = wait_for_server(port)
+    let result = wait_for_server(&mut child, port)
         .and_then(|_| http_get(port, "/api/history?limit=5&since_ms=0&until_ms=1"))
         .map(|response| {
             assert!(
@@ -230,7 +231,7 @@ fn serve_respects_empty_explicit_history_bounds() {
 
 #[test]
 fn serve_exposes_version_identity() {
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
@@ -249,7 +250,7 @@ fn serve_exposes_version_identity() {
         .spawn()
         .expect("tinytop-agent serve should start");
 
-    let result = wait_for_server(port)
+    let result = wait_for_server(&mut child, port)
         .and_then(|_| http_get(port, "/api/version"))
         .map(|response| {
             let version = product_version();
@@ -281,7 +282,7 @@ fn serve_exposes_version_identity() {
 
 #[test]
 fn serve_persists_dashboard_settings_api() {
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let dir = temp_empty_dir("tinytop-agent-settings");
     let db_url = format!("sqlite://{}", dir.join("history.sqlite").display());
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
@@ -304,7 +305,7 @@ fn serve_persists_dashboard_settings_api() {
 
     let settings = r#"{"defaultTheme":"aurora","defaultGraphMode":"heatmap","pollIntervalMs":3000,"defaultHistoryWindow":"1h","retentionHours":96,"rollupRetentionDays":30,"topProcessCount":12,"redactionDefault":true,"thresholds":{"cpuWarn":75,"memoryWarn":82,"diskWarn":88},"enabledSections":{"overview":true,"history":true,"filesystem":true,"pressure":true,"processes":true}}"#;
 
-    let result = wait_for_server(port)
+    let result = wait_for_server(&mut child, port)
         .and_then(|_| http_get(port, "/api/settings"))
         .map(|response| {
             assert!(response.contains(r#""defaultTheme":"midnight""#));
@@ -340,7 +341,7 @@ fn serve_persists_dashboard_settings_api() {
 /// Starts the daemon, sends one settings write, and returns the answer and
 /// everything the daemon printed.
 fn write_settings_without_a_usable_token(db_url: &str) -> (String, String) {
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
@@ -358,7 +359,8 @@ fn write_settings_without_a_usable_token(db_url: &str) -> (String, String) {
         .stderr(Stdio::null())
         .spawn()
         .expect("tinytop serve should start");
-    let response = wait_for_server(port).and_then(|_| put_settings(port, "0123456789abcdef", "{}"));
+    let response = wait_for_server(&mut child, port)
+        .and_then(|_| put_settings(port, "0123456789abcdef", "{}"));
     child.kill().ok();
     let output = child.wait_with_output().expect("daemon output");
     (
@@ -399,7 +401,7 @@ fn serve_with_a_database_in_memory_prints_no_token() {
 
 #[test]
 fn serve_rejects_invalid_dashboard_settings_api() {
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let dir = temp_empty_dir("tinytop-agent-settings");
     let db_url = format!("sqlite://{}", dir.join("history.sqlite").display());
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
@@ -422,7 +424,7 @@ fn serve_rejects_invalid_dashboard_settings_api() {
 
     let settings = r#"{"defaultTheme":"midnight","defaultGraphMode":"line","pollIntervalMs":100,"defaultHistoryWindow":"live","retentionHours":72,"rollupRetentionDays":30,"topProcessCount":8,"redactionDefault":false,"thresholds":{"cpuWarn":80,"memoryWarn":85,"diskWarn":85},"enabledSections":{"overview":true,"history":true,"filesystem":true,"pressure":true,"processes":true}}"#;
 
-    let result = wait_for_server(port)
+    let result = wait_for_server(&mut child, port)
         .and_then(|_| put_settings(port, &settings_token(&db_url), settings))
         .map(|response| {
             assert!(
@@ -440,7 +442,7 @@ fn serve_rejects_invalid_dashboard_settings_api() {
 
 #[test]
 fn serve_exposes_history_coverage_api() {
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
@@ -459,7 +461,7 @@ fn serve_exposes_history_coverage_api() {
         .spawn()
         .expect("tinytop-agent serve should start");
 
-    let result = wait_for_server(port)
+    let result = wait_for_server(&mut child, port)
         .and_then(|_| http_get(port, "/api/history/coverage"))
         .map(|response| {
             assert!(
@@ -482,7 +484,7 @@ fn serve_exposes_history_coverage_api() {
 
 #[test]
 fn serve_exposes_rollup_history_points_and_markers_api() {
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let dir = temp_empty_dir("tinytop-agent-settings");
     let db_url = format!("sqlite://{}", dir.join("history.sqlite").display());
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
@@ -505,7 +507,7 @@ fn serve_exposes_rollup_history_points_and_markers_api() {
 
     let settings = r#"{"defaultTheme":"aurora","defaultGraphMode":"line","pollIntervalMs":3000,"defaultHistoryWindow":"7d","retentionHours":96,"rollupRetentionDays":45,"targetDatabaseBytes":268435456,"topProcessCount":12,"redactionDefault":true,"thresholds":{"cpuWarn":75,"memoryWarn":82,"diskWarn":88},"enabledSections":{"overview":true,"history":true,"filesystem":true,"pressure":true,"processes":true}}"#;
 
-    let result = wait_for_server(port)
+    let result = wait_for_server(&mut child, port)
         .and_then(|_| http_get(port, "/api/history/points?limit=5&source=rollup"))
         .map(|response| {
             assert!(
@@ -543,12 +545,20 @@ fn serve_exposes_rollup_history_points_and_markers_api() {
     result.expect("server should expose history points and markers");
 }
 
-fn reserve_port() -> u16 {
+// The child needs to bind after this listener closes. Keep sibling tests
+// from picking the same ephemeral port until the child has stopped.
+fn reserve_port() -> (MutexGuard<'static, ()>, u16) {
+    static SERVER: Mutex<()> = Mutex::new(());
+    // No state to recover if a previous test panicked.
+    let guard = SERVER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let listener = TcpListener::bind("127.0.0.1:0").expect("should reserve a local port");
-    listener
+    let port = listener
         .local_addr()
         .expect("reserved listener should have an address")
-        .port()
+        .port();
+    (guard, port)
 }
 
 fn temp_empty_dir(prefix: &str) -> std::path::PathBuf {
@@ -580,17 +590,40 @@ fn product_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-fn wait_for_server(port: u16) -> Result<(), String> {
+fn wait_for_server(child: &mut Child, port: u16) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(25);
     while Instant::now() < deadline {
-        if let Ok(response) = http_get(port, "/health")
-            && response.contains(r#""status":"ok""#)
-        {
+        let healthy =
+            http_get(port, "/health").is_ok_and(|response| response.contains(r#""status":"ok""#));
+        // Even a successful probe could come from an unrelated listener.
+        // Report only the exit status, never the daemon's output.
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            return Err(format!(
+                "server exited before readiness on port {port} ({status})"
+            ));
+        }
+        if healthy {
             return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
     }
-    Err("server did not become healthy".to_string())
+    Err(format!(
+        "server did not become healthy on port {port} within 25s"
+    ))
+}
+
+#[test]
+fn readiness_reports_a_child_that_exited_before_listening() {
+    let (_server_guard, port) = reserve_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("version command should start");
+    let status = child.wait().expect("version command should exit");
+    let error = wait_for_server(&mut child, port).expect_err("an exited child cannot be ready");
+    assert!(error.contains(&status.to_string()), "{error}");
 }
 
 fn http_get(port: u16, path: &str) -> Result<String, String> {
@@ -682,7 +715,7 @@ fn stop_child(child: &mut Child) {
 #[cfg(unix)]
 #[test]
 fn serve_handles_sigterm_gracefully_and_checkpoints_wal() {
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("time")
@@ -712,7 +745,7 @@ fn serve_handles_sigterm_gracefully_and_checkpoints_wal() {
         .spawn()
         .expect("tinytop-agent serve should start");
 
-    let ready = wait_for_server(port);
+    let ready = wait_for_server(&mut child, port);
     if let Err(err) = ready {
         stop_child(&mut child);
         fs::remove_dir_all(&dir).ok();
@@ -788,7 +821,7 @@ fn serve_headless_and_persisted_headless_mode_bind_zero_tcp_ports() {
     );
 
     // 2. Start `tinytop serve` WITHOUT --headless flag; persisted mode must enforce headless!
-    let port = reserve_port();
+    let (_server_guard, port) = reserve_port();
     let mut child = Command::new(env!("CARGO_BIN_EXE_tinytop"))
         .args([
             "serve",
