@@ -2,7 +2,6 @@ use std::{
     fs::{self, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    str::FromStr,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -33,8 +32,8 @@ impl TempDatabase {
     }
 
     async fn raw_pool(&self) -> SqlitePool {
-        let options = SqliteConnectOptions::from_str(&self.url)
-            .expect("fixture URL should parse")
+        let options = SqliteConnectOptions::new()
+            .filename(&self.path)
             .create_if_missing(true);
         SqlitePool::connect_with(options)
             .await

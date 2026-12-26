@@ -1,7 +1,6 @@
 use std::{
     fs,
     path::PathBuf,
-    str::FromStr,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -40,8 +39,8 @@ impl TempDatabase {
 
     async fn raw_pool(&self) -> SqlitePool {
         SqlitePool::connect_with(
-            SqliteConnectOptions::from_str(&self.url)
-                .expect("fixture URL")
+            SqliteConnectOptions::new()
+                .filename(self.dir.join("history.sqlite"))
                 .create_if_missing(false),
         )
         .await

@@ -1694,6 +1694,76 @@ async fn upsert_volume_sample(
     Ok(())
 }
 
+// Windows canonical paths contain a literal `?` in the verbatim prefix. It is
+// part of the filename, not the start of SQLite URL parameters. Parse any real
+// parameters separately, then give SQLx the original native filename directly.
+fn sqlite_connect_options(database_url: &str) -> Result<SqliteConnectOptions, sqlx::Error> {
+    let path = database_url
+        .strip_prefix("sqlite://")
+        .or_else(|| database_url.strip_prefix("sqlite:"));
+    if let Some(path) = path
+        && let Some(suffix) = path.strip_prefix(r"\\?\")
+    {
+        let (filename, options) = if let Some(query_offset) = suffix.find('?') {
+            let query_offset = query_offset + r"\\?\".len();
+            let query = &path[query_offset..];
+            let options = SqliteConnectOptions::from_str(&format!("sqlite:history.sqlite{query}"))?;
+            (&path[..query_offset], options)
+        } else {
+            (path, SqliteConnectOptions::new())
+        };
+        return Ok(options.filename(filename));
+    }
+    SqliteConnectOptions::from_str(database_url)
+}
+
+#[cfg(test)]
+mod sqlite_connect_options_tests {
+    use super::{database_path_from_url, sqlite_connect_options, sqlite_mode};
+    use std::path::Path;
+
+    #[test]
+    fn verbatim_windows_paths_keep_the_prefix_question_mark_in_the_filename() {
+        for path in [
+            r"\\?\C:\Users\fixture\history.sqlite",
+            r"\\?\UNC\server\share\history.sqlite",
+            r"\\?\C:\space and %literal\history.sqlite",
+        ] {
+            for prefix in ["sqlite://", "sqlite:"] {
+                let url = format!("{prefix}{path}");
+                assert_eq!(
+                    database_path_from_url(&url).expect("native path"),
+                    Path::new(path)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn verbatim_windows_paths_keep_real_query_parameters_and_validation() {
+        let path = r"\\?\C:\fixture\history.sqlite";
+        let options = sqlite_connect_options(&format!("sqlite://{path}?mode=ro&cache=private"))
+            .expect("native path with SQLite options");
+        assert_eq!(options.get_filename(), Path::new(path));
+        assert_eq!(sqlite_mode(&options), "ro");
+        assert!(sqlite_connect_options(&format!("sqlite://{path}?mode=invalid")).is_err());
+        assert!(sqlite_connect_options(&format!("sqlite://{path}?unknown=true")).is_err());
+    }
+
+    #[test]
+    fn ordinary_sqlite_urls_keep_percent_decoding_and_memory_mode() {
+        let options = sqlite_connect_options("sqlite://history%20with%3Fmark.sqlite?mode=ro")
+            .expect("encoded URL");
+        assert_eq!(
+            options.get_filename(),
+            Path::new("history with?mark.sqlite")
+        );
+        assert_eq!(sqlite_mode(&options), "ro");
+        let memory = sqlite_connect_options("sqlite::memory:").expect("memory URL");
+        assert_eq!(sqlite_mode(&memory), "memory");
+    }
+}
+
 fn sqlite_mode(options: &SqliteConnectOptions) -> String {
     // Ask SQLx for the parsed mode, including URI-encoded parameters. Use a
     // fixed filename so rendering the options as a URL cannot fail on a path.
@@ -1708,7 +1778,7 @@ fn sqlite_mode(options: &SqliteConnectOptions) -> String {
 
 impl SqliteHistoryStore {
     pub async fn connect(database_url: &str) -> Result<Self, StoreError> {
-        let options = SqliteConnectOptions::from_str(database_url)?;
+        let options = sqlite_connect_options(database_url)?;
         let db_path = options.get_filename().to_path_buf();
         let mode = sqlite_mode(&options);
         let in_memory = mode == "memory"
@@ -1764,7 +1834,7 @@ impl SqliteHistoryStore {
         store.migrate_runtime_kind_to_canonical().await?;
         store.prime_writer_state().await?;
         if !in_memory {
-            let read_options = SqliteConnectOptions::from_str(database_url)?
+            let read_options = sqlite_connect_options(database_url)?
                 .create_if_missing(false)
                 .read_only(true)
                 .busy_timeout(Duration::from_secs(5));
@@ -1804,7 +1874,7 @@ impl SqliteHistoryStore {
                 });
             }
         };
-        let options = SqliteConnectOptions::from_str(database_url)?.create_if_missing(false);
+        let options = sqlite_connect_options(database_url)?.create_if_missing(false);
 
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -4853,10 +4923,12 @@ impl SqliteHistoryStore {
         })?;
         match publication {
             backup::Publication::Complete(bytes) => Ok(bytes),
-            backup::Publication::DirectorySyncFailed(error) => Err(StoreError::Validation(format!(
-                "verified backup {} was published but its directory could not be synced: {error}. Check storage health and preserve the copy",
-                destination.display()
-            ))),
+            backup::Publication::DirectorySyncFailed(error) => {
+                Err(StoreError::Validation(format!(
+                    "verified backup {} was published but its directory could not be synced: {error}. Check storage health and preserve the copy",
+                    destination.display()
+                )))
+            }
         }
     }
 
@@ -5062,7 +5134,7 @@ impl SqliteHistoryStore {
 }
 
 pub fn database_path_from_url(database_url: &str) -> Result<PathBuf, StoreError> {
-    let options = SqliteConnectOptions::from_str(database_url)?;
+    let options = sqlite_connect_options(database_url)?;
     Ok(options.get_filename().to_path_buf())
 }
 

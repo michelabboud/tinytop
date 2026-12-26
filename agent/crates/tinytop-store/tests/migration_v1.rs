@@ -1,6 +1,5 @@
 use std::{
     path::PathBuf,
-    str::FromStr,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -174,7 +173,7 @@ async fn fresh_database_is_created_at_schema_version_4() {
         .expect("fresh database should connect");
     drop(store);
 
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     assert_eq!(schema_version(&pool).await, 8);
     for table in [
         "metric_rollups_5m",
@@ -265,7 +264,7 @@ async fn complete_v0_schema_preserves_rollup_data_and_recreates_indexes() {
         .expect("complete v0 database should migrate");
     drop(store);
 
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     assert_complete_v0_schema_survived(&pool, seeded.now_ms).await;
     pool.close().await;
 }
@@ -311,7 +310,7 @@ async fn reconnect_completes_an_interrupted_post_schema_vacuum() {
         .expect("v0 database should migrate");
     drop(store);
 
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     sqlx::query(
         r#"
         UPDATE history_state
@@ -344,7 +343,7 @@ async fn reconnect_completes_an_interrupted_post_schema_vacuum() {
         .expect("v1 reconnect should complete the interrupted migration");
     drop(reopened);
 
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     let migration_json: String = sqlx::query_scalar(
         "SELECT value_json FROM history_state WHERE state_key = 'schemaMigration'",
     )
@@ -375,7 +374,7 @@ async fn reconnect_completes_an_interrupted_post_schema_vacuum() {
 async fn crash_after_schema_commit_is_recovered_on_next_connect() {
     let fixture = TempDatabase::new("crash-after-schema-commit");
     let seeded = seed_v0_database(&fixture, RUST_V0_METRIC_SAMPLES_DDL).await;
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
 
     tinytop_store::migration::migrate_populated_v0_schema_phase(
         &pool,
@@ -410,7 +409,7 @@ async fn crash_after_schema_commit_is_recovered_on_next_connect() {
         .expect("next connect should finish the post-commit phase");
     drop(reopened);
 
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     let completed_json: String = sqlx::query_scalar(
         "SELECT value_json FROM history_state WHERE state_key = 'schemaMigration'",
     )
@@ -486,7 +485,7 @@ async fn migration_refuses_when_pre_image_exists() {
             .expect("pre-existing pre-image modification time after refusal"),
         pre_image_modified_before
     );
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     assert_eq!(schema_version(&pool).await, 0);
     pool.close().await;
 }
@@ -507,8 +506,8 @@ async fn bun_created_database_migrates_the_same_way() {
 }
 
 async fn seed_v0_database(fixture: &TempDatabase, metric_samples_ddl: &'static str) -> SeededV0 {
-    let options = SqliteConnectOptions::from_str(&fixture.url)
-        .expect("valid SQLite URL")
+    let options = SqliteConnectOptions::new()
+        .filename(&fixture.path)
         .create_if_missing(true);
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -711,8 +710,7 @@ async fn verify_successful_migration(fixture: &TempDatabase, seeded: &SeededV0) 
     let pre_image_path = fixture.pre_image_path();
     assert!(pre_image_path.exists(), "migration pre-image should exist");
 
-    let pre_image_url = format!("sqlite://{}", pre_image_path.display());
-    let pre_image_pool = verification_pool(&pre_image_url).await;
+    let pre_image_pool = verification_pool(&pre_image_path).await;
     let pre_image_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM metric_samples")
         .fetch_one(&pre_image_pool)
         .await
@@ -721,7 +719,7 @@ async fn verify_successful_migration(fixture: &TempDatabase, seeded: &SeededV0) 
     assert_eq!(schema_version(&pre_image_pool).await, 0);
     pre_image_pool.close().await;
 
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     assert_eq!(schema_version(&pool).await, 8);
     let cutoff_ms = seeded.now_ms - SNAPSHOT_JSON_KEEP_MS;
     let recent_assembleable_rows: i64 = sqlx::query_scalar(
@@ -873,8 +871,8 @@ async fn assert_complete_v0_schema_survived(pool: &SqlitePool, now_ms: i64) {
     }
 }
 
-async fn verification_pool(database_url: &str) -> SqlitePool {
-    SqlitePool::connect(database_url)
+async fn verification_pool(database_path: &std::path::Path) -> SqlitePool {
+    SqlitePool::connect_with(SqliteConnectOptions::new().filename(database_path))
         .await
         .expect("verification pool should connect")
 }
