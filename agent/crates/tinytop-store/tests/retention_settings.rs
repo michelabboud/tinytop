@@ -565,7 +565,7 @@ async fn settings_save_round_trip_writes_legacy_mirrors() {
         .expect("default settings should save");
     assert_eq!(default_saved.retention_hours, 72);
     assert_eq!(default_saved.rollup_retention_days, 30);
-    drop(store);
+    store.close().await.expect("store should close");
 
     let pool = sqlx::SqlitePool::connect(&database_url)
         .await
@@ -596,7 +596,7 @@ async fn settings_save_round_trip_writes_legacy_mirrors() {
         .expect("settings should save");
     assert_eq!(saved.retention_hours, 96);
     assert_eq!(saved.rollup_retention_days, 31);
-    drop(store);
+    store.close().await.expect("store should close");
 
     let pool = sqlx::SqlitePool::connect(&database_url)
         .await
@@ -618,7 +618,7 @@ async fn settings_save_round_trip_writes_legacy_mirrors() {
         .expect("store should reopen");
     let loaded = reopened.get_settings().await.expect("settings should load");
     assert_eq!(loaded, saved);
-    drop(reopened);
+    reopened.close().await.expect("reopened store should close");
     std::fs::remove_dir_all(dir).expect("owned temp fixture should be removable");
 }
 

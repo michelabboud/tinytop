@@ -2,7 +2,6 @@ use std::{
     fs::OpenOptions,
     io::{Read, Write},
     path::PathBuf,
-    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -1074,7 +1073,9 @@ async fn cold_export_writes_verified_month_files() {
     // Break caught: a pass omits an eligible month, publishes an unverifiable file, or advances twice.
     let mut fixture = TempDatabase::new("cold-verified-files");
     let store = fixture.store().await;
-    let ladder = cold_ladder();
+    let mut ladder = cold_ladder();
+    // Exercise creation, since the default directory already belongs to the fixture.
+    ladder.archive.directory = fixture.dir.join("cold").display().to_string();
     let paths = archive_paths(store.database_path(), &ladder.archive);
     let starts = [
         JAN_2023_MS,
@@ -1137,7 +1138,7 @@ async fn cold_export_writes_verified_month_files() {
                     0o600
                 );
             }
-            let status = Command::new("sha256sum")
+            let status = std::process::Command::new("sha256sum")
                 .current_dir(&paths.directory)
                 .args([
                     "-c",
