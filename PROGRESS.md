@@ -2,7 +2,7 @@
 
 ## Current work · 2026-12-26
 
-The [0.34.0 plan](docs/plans/2026-12-26-034.md) is running. The latest GitHub release is 0.33.0. Its Linux client passed the [hub exercise](docs/handoffs/2026-12-26-release-0.33.0.md). The local upgrade retained a sample from before the restart and recorded new samples afterward. Registry publication is separate.
+The [0.34.0 plan](docs/plans/2026-12-26-034.md) is running. The latest GitHub release is 0.33.0. Its Linux client passed the [hub exercise](docs/handoffs/2026-12-26-release-0.33.0.md). The local upgrade retained a sample from before the restart and recorded new samples afterward. Linux and Windows QA and five package dry runs passed at 465b8df. See the [candidate handoff](docs/handoffs/2026-12-26-034-readiness.md) for the tested revisions and open gates.
 
 ## Earlier work
 

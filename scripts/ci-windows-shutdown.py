@@ -157,6 +157,7 @@ def run_smoke(binary: Path) -> None:
                     f"isolated Ctrl+C sender failed: code {sender.returncode}; "
                     f"{sender.stderr.strip()}"
                 )
+            print("PASS: sender verified the private console and delivered native Ctrl+C", flush=True)
             code = daemon.wait(timeout=SHUTDOWN_TIMEOUT_SECONDS)
             if code != 0:
                 raise RuntimeError(f"Ctrl+C did not exit gracefully: code {code}")
