@@ -29,7 +29,7 @@ TinyTop runs as one Rust daemon binary (`tinytop` / `tinytop.exe`):
 Check listeners:
 
 ```bash
-ss -ltnp '( sport = :4274 or sport = :4276 )'
+ss -ltnp '( sport = :4274 or sport = :4275 )'
 ```
 
 Check health:
@@ -47,75 +47,11 @@ curl -fsS http://127.0.0.1:4274/api/version
 
 ## Start And Stop
 
-Start the foreground runtime. The command center auto-selects the Rust collector/dashboard daemon when a Rust binary or Cargo is available:
-
-```bash
-./tinytop start
-```
-
-Force Rust or legacy Bun explicitly:
-
-```bash
-TINYTOP_RUNTIME=rust ./tinytop start
-TINYTOP_RUNTIME=legacy ./tinytop start
-```
-
-Start Bun split mode:
-
-```bash
-./tinytop start:split
-```
-
-Stop foreground processes:
-
-```bash
-./tinytop stop
-```
-
-`Ctrl-C` in the foreground terminal still works for interactive runs.
-
-Stop systemd services when installed:
-
-```bash
-./tinytop systemd stop
-```
-
-On Windows:
-
-```powershell
-.\tinytop.cmd start
-.\tinytop.cmd status
-.\tinytop.cmd stop
-```
-
-Windows service commands:
-
-```powershell
-.\tinytop.cmd service install
-.\tinytop.cmd service start
-.\tinytop.cmd service status
-.\tinytop.cmd service stop
-```
-
-`service install` and `service uninstall` require PowerShell running as Administrator.
+Run `tinytop serve` in the foreground and press Ctrl+C to stop it. Use `tinytop serve --headless` to collect without binding a listener. For login services and post-reboot checks, follow the [runbook](../../RUNBOOK.md).
 
 ## Verification Commands
 
-```bash
-./tinytop check
-git diff --check
-```
-
-Expected `./tinytop check` behavior:
-
-1. Runs `bun run check`, which runs `bun run check:bun` and `bun run check:rust`.
-2. Builds the browser dashboard bundle.
-
-Runtime-specific setup verification:
-
-- `bun run check:bun` runs Bun tests plus `src/server.ts --check` and `legacy/bun-collector.ts --check`.
-- `bun run check:rust` runs Rust formatting and workspace tests through Cargo.
-- Rust release-binary setup uses `./tinytop rust collect` as a binary smoke check after installing the release asset.
+Check the installed program with `tinytop --version` and `tinytop doctor`. For source changes, follow the [build and test instructions](../../CONTRIBUTING.md).
 
 ## SQLite Path
 
@@ -135,7 +71,7 @@ history.sqlite-shm
 Override:
 
 ```bash
-TINYTOP_HISTORY_DB=/path/to/history.sqlite ./tinytop rust serve
+TINYTOP_HISTORY_DB=/path/to/history.sqlite tinytop serve
 ```
 
 ## Inspect SQLite
@@ -143,17 +79,14 @@ TINYTOP_HISTORY_DB=/path/to/history.sqlite ./tinytop rust serve
 Using the command center:
 
 ```bash
-./tinytop db stats
+tinytop db stats
 ```
 
 Integrity check:
 
 ```bash
-./tinytop db check
+tinytop db check
 ```
-
-`./tinytop db stats|check|vacuum` uses the Rust collector binary first, falls back to Cargo
-when a release binary is unavailable, and uses Bun only as the final fallback.
 
 ## Backup History
 
@@ -171,20 +104,7 @@ Manual backups and migration pre-images need hard links on their destination fil
 
 ## Reset History
 
-Stop the daemon, dashboard, or collector first. Move current files aside:
-
-```bash
-./tinytop db backup
-./tinytop db reset --yes
-```
-
-Start the app again:
-
-```bash
-./tinytop rust serve
-```
-
-The Rust daemon or legacy Bun collector will create a fresh database.
+To start a separate history, make a verified backup, stop the service and select a fresh path with `tinytop serve --sqlite /path/to/new.sqlite`. Keep the original database and its sidecars together. A new database has separate settings and credentials. Check [hub link ownership](HUB.md) before using an existing directory.
 
 ## Port Conflicts
 
@@ -197,7 +117,7 @@ Failed to start server
 Check:
 
 ```bash
-ss -ltnp '( sport = :4274 or sport = :4276 )'
+ss -ltnp '( sport = :4274 or sport = :4275 )'
 ```
 
 Fix:
@@ -206,10 +126,9 @@ Fix:
 - Or run with alternate ports:
 
 ```bash
-PORT=4284 ./tinytop rust serve
+tinytop serve --port 4284
 ```
 
-If changing standing ports, update `~/.config/fleet/ports/tinytop.toml` and README documentation.
 
 ## Dashboard Starts But History Is Empty
 
@@ -232,13 +151,13 @@ curl -fsS 'http://127.0.0.1:4274/api/history/markers?limit=5'
 Check the database:
 
 ```bash
-./tinytop db stats
+tinytop db stats
 ```
 
 If the daemon is healthy but the count is zero, wait a few seconds or call:
 
 ```bash
-./tinytop token --header | curl -fsS http://127.0.0.1:4274/snapshot/collect -H @-
+tinytop token --header | curl -fsS http://127.0.0.1:4274/snapshot/collect -H @-
 ```
 
 Forced collection writes history, so the Rust daemon requires the settings token even though this compatibility route uses GET. A supplied Origin must also pass the write Origin check. Read `/api/snapshot` or `/snapshot/latest` without a settings token when you only need the latest collected sample.
@@ -247,7 +166,7 @@ The dashboard asks for the settings token once per loaded page that performs a p
 
 ## Browser Shows Old UI
 
-The server sends `cache-control: no-store`, but browser state can still preserve settings. The Rust daemon embeds dashboard assets into the `tinytop` binary, so CSS or JavaScript changes require rebuilding (`cargo build --release --manifest-path agent/Cargo.toml -p tinytop-agent`) and restarting the daemon before the browser can receive those embedded assets.
+The server sends `cache-control: no-store`, but browser state can still preserve settings. The Rust daemon embeds dashboard assets into the `tinytop` binary, so CSS or JavaScript changes require rebuilding (`cargo build --release --manifest-path agent/Cargo.toml -p tinytop`) and restarting the daemon before the browser can receive those embedded assets.
 
 Try:
 
@@ -262,13 +181,13 @@ Try:
 Check:
 
 ```bash
-./tinytop check
+tinytop doctor
 ```
 
 Common causes:
 
 - port `4274` already in use
-- legacy split mode: port `4276` already in use
+- native Windows port `4275` already in use
 - SQLite directory not writable
 - invalid `TINYTOP_HISTORY_DB` path
 
@@ -278,12 +197,10 @@ The Rust daemon prunes raw SQLite rows according to `retentionHours` from `/api/
 
 The dashboard's selected timestamp range and browser rendering cap control what is loaded and drawn; those read windows are separate from database pruning.
 
-Legacy Bun split mode keeps raw SQLite rows until you manually archive or reset the database.
-
 Monitor database size:
 
 ```bash
-./tinytop db stats
+tinytop db stats
 curl -fsS http://127.0.0.1:4274/api/history/coverage
 ```
 
