@@ -20,7 +20,7 @@ const snapshot = {
 };
 const browser = await chromium.launch({ headless: true });
 try {
-  for (const viewport of [{width:320,height:640}, {width:390,height:844}, {width:760,height:900}, {width:844,height:390}, {width:1280,height:800}]) {
+  for (const viewport of [{width:280,height:640}, {width:320,height:640}, {width:390,height:844}, {width:760,height:900}, {width:844,height:390}, {width:1280,height:800}]) {
     const context = await browser.newContext({ viewport, hasTouch: true, isMobile: viewport.width < 1120 });
     const page = await context.newPage();
     const errors = [];
@@ -50,7 +50,7 @@ try {
       const mobile = viewport.width <= 760 || (viewport.width <= 1120 && viewport.height <= 600);
       const metrics = await page.evaluate(() => ({
         width: document.documentElement.scrollWidth,
-        viewport: innerWidth,
+        viewport: document.documentElement.clientWidth,
         height: document.documentElement.scrollHeight,
         overflow: getComputedStyle(document.body).overflowY,
         mobile: !!document.querySelector('.cockpit-layout-mobile'),
@@ -62,6 +62,16 @@ try {
       assert.ok(metrics.width <= metrics.viewport, `${layout}: horizontal overflow ${JSON.stringify(metrics)}`);
       if (mobile) {
         assert.equal(metrics.kpis, 2);
+        {
+          await page.evaluate(() => scrollTo(0,0));
+          const clipped = await page.evaluate(() => [...document.querySelectorAll('.cockpit-hud button')].flatMap(button => {
+            const r=button.getBoundingClientRect();
+            const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+            return r.left < 0 || r.right > document.documentElement.clientWidth || r.top < 0 || r.bottom > innerHeight || !button.contains(hit)
+              ? [{text:button.textContent, left:r.left,right:r.right,top:r.top,bottom:r.bottom,hit:hit?.tagName}] : [];
+          }));
+          assert.deepEqual(clipped, [], 'HUD actions fully visible and hit-testable');
+        }
         assert.ok(metrics.height > viewport.height, 'vertical document scroll available');
         assert.equal(metrics.overflow, 'auto');
         assert.deepEqual(metrics.smallTargets, [], 'touch targets');
@@ -120,6 +130,26 @@ try {
       console.log(`PASS ${viewport.width}x${viewport.height} ${layout}: layout, overflow, targets, gestures`);
     }
     if (viewport.width === 390) {
+      // Resize while native touch holds rendering, with both data polling and rolling paused.
+      for (const endType of ['touchcancel','touchend']) {
+      await page.setViewportSize(viewport);
+      await page.waitForFunction(() => !!document.querySelector('.cockpit-layout-mobile'));
+      await page.evaluate(() => {
+        const {state,renderCockpit}=window.mobileTest;
+        state.paused=true;
+        renderCockpit(state.lastSnapshot);
+        const card=document.getElementById('cockpit-thermals-card');
+        window.heldTouchCard=card;
+        const touch=new Touch({identifier:1,target:card,clientX:150,clientY:150});
+        card.dispatchEvent(new TouchEvent('touchstart',{bubbles:true,touches:[touch]}));
+      });
+      await page.setViewportSize({width:1280,height:800});
+      await page.evaluate((endType) => {
+        window.dispatchEvent(new Event('resize'));
+        window.heldTouchCard.dispatchEvent(new TouchEvent(endType,{bubbles:true,touches:[],changedTouches:[]}));
+      }, endType);
+      assert.equal(await page.locator('.cockpit-layout-mobile').count(),0,`${endType} flushes resize while polling and carousels paused`);
+      }
       await page.setViewportSize({width:1280,height:800});
       await page.waitForFunction(() => !document.querySelector('.cockpit-layout-mobile'));
       await page.setViewportSize(viewport);

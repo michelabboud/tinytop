@@ -6539,6 +6539,7 @@ function buildCockpitCardHead(titleText, drillSection, rightEl) {
 // Keep the layout query identical to the mobile CSS breakpoint, including landscape phones.
 const COCKPIT_MOBILE_QUERY = "(max-width: 760px), (max-width: 1120px) and (max-height: 600px) and (pointer: coarse)";
 let cockpitTouchActive = false;
+let cockpitResizePending = false;
 const COCKPIT_SWIPE_MIN_PX = 44;
 const COCKPIT_SWIPE_AXIS_RATIO = 1.5;
 function cockpitIsMobile() {
@@ -7783,6 +7784,13 @@ elements.cockpitPauseButton?.addEventListener("click", () => {
 // Delegate gestures to the stable workspace: telemetry replaces the cards regularly.
 function bindCockpitSwipes(workspace) {
   let gesture = null;
+  const releaseTouch = () => {
+    cockpitTouchActive = false;
+    if (cockpitResizePending) {
+      cockpitResizePending = false;
+      renderCockpit(state.lastSnapshot);
+    }
+  };
   const selector = "#cockpit-status-card, #cockpit-thermals-card, #cockpit-secondary-card";
   workspace.addEventListener("touchstart", (event) => {
     gesture = null;
@@ -7795,13 +7803,14 @@ function bindCockpitSwipes(workspace) {
     gesture = { id: card.id, identifier: touch.identifier, x: touch.clientX, y: touch.clientY };
   }, { passive: true });
   workspace.addEventListener("touchmove", (event) => {
-    if (event.touches.length !== 1) { gesture = null; cockpitTouchActive = false; }
+    if (event.touches.length !== 1) { gesture = null; }
   }, { passive: true });
-  workspace.addEventListener("touchcancel", () => { gesture = null; cockpitTouchActive = false; }, { passive: true });
+  workspace.addEventListener("touchcancel", () => { gesture = null; releaseTouch(); }, { passive: true });
   workspace.addEventListener("touchend", (event) => {
     const start = gesture;
     gesture = null;
-    cockpitTouchActive = false;
+    if (event.touches.length > 0) return;
+    releaseTouch();
     if (!start || !cockpitIsMobile() || event.touches.length > 0) return;
     const touch = Array.from(event.changedTouches).find((item) => item.identifier === start.identifier);
     if (!touch) return;
@@ -7922,7 +7931,10 @@ document.addEventListener("keydown", (event) => {
 window.addEventListener("resize", () => {
   state.historyChartInstance?.resize();
   redrawCharts();
-  if (isCockpitLayout(state.layout)) renderCockpit(state.lastSnapshot);
+  if (isCockpitLayout(state.layout)) {
+    if (cockpitTouchActive) cockpitResizePending = true;
+    else renderCockpit(state.lastSnapshot);
+  }
 });
 
 async function startDashboard() {
