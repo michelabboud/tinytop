@@ -6,7 +6,7 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/michelabboud/tinytop/releases/download/v0.33.0/tinytop-windows-x86_64.exe#/tinytop.exe",
-      "hash": "8b48bafbd027196a73c501b379cb9e3c29db0959b974edd47bf970e993e5a555"
+      "hash": "6ed75acc1758cd221bfb7adfba76463d377d719b795a4f99347893cb328f80a6"
     }
   },
   "bin": "tinytop.exe",

@@ -1,9 +1,9 @@
 # TinyTop Handoff
 
-Current seam tape: [`docs/handoffs/2026-12-26-release-0.33.0-running.md`](docs/handoffs/2026-12-26-release-0.33.0-running.md) (2026-12-26). The previous tape is `docs/handoffs/2026-12-25-release-0.33.0-prepared.md`.
+Current seam tape: [`docs/handoffs/2026-12-26-release-0.33.0.md`](docs/handoffs/2026-12-26-release-0.33.0.md) (2026-12-26). The previous tape is `docs/handoffs/2026-12-25-release-0.33.0-prepared.md`.
 
 Where we are:
 
-- The owner approved releasing 0.33.0 on GitHub (2026-12-26). It is on `release/0.33.0`; a test against a real hub comes before the tag. The live daemon is still 0.32.2.
-- Merge that branch only after the release binaries exist; the tape has the steps.
-- After that: the crates.io leftovers (binstall metadata, one test, dry-runs).
+- 0.33.0 is released on GitHub and tested against a real hub. The live daemon is still 0.32.2 and waits for the owner's word.
+- crates.io is not published. First the leftovers: binstall metadata, one test, dry-runs.
+- winget 0.31.2 waits for a Microsoft reviewer.
