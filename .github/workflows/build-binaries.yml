@@ -28,7 +28,7 @@ on:
         type: boolean
         default: true
       publish_crates:
-        description: "Publish all four workspace crates to crates.io (requires CARGO_REGISTRY_TOKEN secret)"
+        description: "Publish all five workspace crates to crates.io (requires CARGO_REGISTRY_TOKEN secret)"
         required: false
         type: boolean
         default: false
@@ -266,7 +266,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/tinytop.rb packaging/homebrew/tinytop.rb packaging/scoop/tinytop.json packaging/winget/
+          git add Formula/tinytop.rb packaging/homebrew/tinytop.rb packaging/scoop/tinytop.json packaging/winget/ packaging/RELEASE_VERSION
           if git diff --cached --quiet; then
             echo "Manifests already up to date."
           else

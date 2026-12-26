@@ -1,0 +1,50 @@
+name: Workspace QA
+
+on:
+  pull_request:
+    paths:
+      - "agent/**"
+      - "tests/**"
+      - ".github/workflows/workspace-qa.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workspace-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v7
+      - name: Select stable Rust
+        run: |
+          rustup update stable
+          rustup default stable
+          rustc --version
+          cargo --version
+      - name: Check formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+      - name: Check all targets
+        run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - name: Run native tests
+        if: success() || failure()
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Build packaged crates without uploading
+        if: runner.os == 'Linux' && (success() || failure())
+        run: cargo publish --workspace --locked --registry crates-io --dry-run

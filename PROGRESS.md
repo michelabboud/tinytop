@@ -1,6 +1,10 @@
 # Progress
 
-## Current Version
+## Current work · 2026-12-26
+
+The [0.34.0 plan](docs/plans/2026-12-26-034.md) is running. The latest GitHub release is 0.33.0. Its Linux client passed the [hub exercise](docs/handoffs/2026-12-26-release-0.33.0.md). The local upgrade retained a sample from before the restart and recorded new samples afterward. Registry publication is separate.
+
+## Earlier work
 
 - Version: `0.27.0`
 - Date: 2026-12-05

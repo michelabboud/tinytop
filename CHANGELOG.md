@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.33.1 - Development checkpoint
+
+- Map the five release binaries for cargo-binstall and isolate Windows path tests. Track verified binary versions separately from source checkpoints.
+- Add hub instructions to the embedded guide and skill.
+
 ## 0.33.0 - 2026-12-26
 
 A security and alerting release: settings changes over HTTP need a token, the listener checks who is calling, and credentials can only come from `TINYTOP_*` variables. Alerts now cover every disk and, if you want, heat. A machine can also report to a TinyTop hub. Read the three **Breaking** entries before you update.

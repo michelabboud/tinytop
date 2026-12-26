@@ -24,7 +24,7 @@ The workflow file is:
 | `release_tag` | No | Existing tag, for example `v0.30.0` | Release tag to attach assets to when release upload is enabled. |
 | `upload_to_release` | Yes | `true` or `false` | When true, uploads built assets to `release_tag` with overwrite behavior. |
 | `sync_manifests` | No | `true` (default) or `false` | When `upload_to_release=true` and `platform=all`, automatically updates and commits `Formula/tinytop.rb`, `packaging/homebrew/tinytop.rb`, and `packaging/scoop/tinytop.json` with the new SHA-256 hashes. |
-| `publish_crates` | No | `false` (default) or `true` | Publishes all four workspace crates to crates.io in dependency order (requires `CARGO_REGISTRY_TOKEN` repository secret). |
+| `publish_crates` | No | `false` (default) or `true` | Publishes all five workspace crates to crates.io in dependency order (requires `CARGO_REGISTRY_TOKEN` repository secret). |
 
 If `upload_to_release` is true, `release_tag` must be set and the release must already exist.
 
@@ -81,3 +81,9 @@ gh release upload "$release_tag" <asset> <asset>.sha256 --clobber
 - The workflow is manual only; it does not run on every push.
 - Windows and macOS binaries are built and verified on native GitHub-hosted runners rather than cross-compiled from Linux.
 - Every runner executes both `scripts/ci-runtime-qa.py` and native OS lifecycle QA (Linux `systemd` + `install.sh`, macOS `plutil`/`launchd` + `install.sh`, Windows per-user Scheduled Task + `status` + `--llm-guide`).
+
+## Check a candidate before publishing
+
+Run `cargo publish --manifest-path agent/Cargo.toml --workspace --registry crates-io --locked --dry-run` on a clean candidate. The workspace invocation lets Cargo resolve unpublished siblings together. A run with `--no-verify` checks packaging only. The Linux pull request job runs the build-verifying form without publication credentials. The Windows job exercises native paths and permissions.
+
+The source version advances at checkpoints. `packaging/RELEASE_VERSION` identifies the last release with verified binaries. Change it together with Homebrew, Scoop and winget when running the checksum sync. Do not point package managers at a source checkpoint. The separate link library keeps its own version.
