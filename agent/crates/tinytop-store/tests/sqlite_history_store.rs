@@ -83,7 +83,7 @@ async fn history_and_backup_create_private_paths_without_changing_existing_modes
 #[tokio::test]
 async fn backup_sql_failure_leaves_destination_available_for_retry() {
     let directory = std::env::temp_dir().join(format!(
-        "tinytop-backup-retry-{}-{}",
+        "tinytop-backup-#%23-retry-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -106,6 +106,19 @@ async fn backup_sql_failure_leaves_destination_available_for_retry() {
         .await
         .unwrap();
     assert!(retry.backup_to(&destination).await.unwrap() > 0);
+    let copy = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&destination)
+            .read_only(true),
+    )
+    .await
+    .unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&copy)
+        .await
+        .unwrap();
+    assert!(version > 0, "the copy must contain the migrated schema");
+    copy.close().await;
     assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
     retry.close().await.unwrap();
     std::fs::remove_dir_all(directory).unwrap();

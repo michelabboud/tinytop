@@ -46,8 +46,20 @@ impl StagedBackup {
                 "backup staging path is not valid UTF-8",
             ))
         })?;
+        // Without an explicit disk mode SQLite inherits SQLITE_OPEN_MEMORY
+        // from in-memory sources and leaves our pre-created file empty.
+        // Encode URI delimiters (including the Windows verbatim prefix) so
+        // they remain part of the filename. The stage must already exist.
+        let encoded = path
+            .replace('%', "%25")
+            .replace('?', "%3F")
+            .replace('#', "%23");
+        let encoded = encoded
+            .strip_prefix("//")
+            .map(|rest| format!("%2F/{rest}"))
+            .unwrap_or(encoded);
         sqlx::query("VACUUM INTO ?")
-            .bind(path)
+            .bind(format!("file:{encoded}?mode=rw"))
             .execute(pool)
             .await?;
         Ok(())
@@ -88,6 +100,12 @@ impl StagedBackup {
             .open(&self.database)?;
         file.sync_all()?;
         let bytes = file.metadata()?.len();
+        if bytes == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SQLite produced an empty backup",
+            ));
+        }
         drop(file);
 
         // A hard link publishes the already-verified inode in one operation.
@@ -118,6 +136,20 @@ impl Drop for StagedBackup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn never_publish_an_empty_stage_even_if_sqlite_accepts_it() {
+        let directory = std::env::temp_dir().join(temporary_name());
+        create_private_dir(&directory).unwrap();
+        let destination = directory.join("backup.sqlite");
+        let stage = StagedBackup::create(&destination).unwrap();
+        assert_eq!(
+            stage.publish(&destination).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(!destination.exists());
+        fs::remove_dir(directory).unwrap();
+    }
 
     #[test]
     fn sync_failure_reports_a_published_copy_and_preserves_it() {
