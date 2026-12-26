@@ -105,7 +105,8 @@ curl -fsS http://127.0.0.1:4274/mcp \
 | `/health` | `GET` | Liveness, version, capabilities, daemon bind/storage metadata |
 | `/api/version` | `GET` | Runtime identity, `dashboardAssetsSha256`, `sampler` health (`lastTickDurationMs`, `lagMs`) |
 | `/api/snapshot` | `GET` | Latest in-memory `SystemSnapshot` + `sampler` health (`503` only before first tick) |
-| `/api/history` | `GET` | Raw assembled snapshots (`sinceMs`, `untilMs`, `windowSeconds`, `limit` 1..10000) |
+| `/api/history` | `GET` | Read-only snapshots (`includeSensors=false` to omit sensors, `sinceMs`, `untilMs`, `windowSeconds`, `limit` 1..10000) |
+| `/snapshot/collect` | `GET` | Writes a sample. Requires explicit permission and `X-TinyTop-Token`. Use `/api/snapshot` to read. |
 | `/api/history/points` | `GET` | Tiered chart series (`source=auto|raw|rollup|5m|1h|archive`) |
 | `/api/history/coverage` | `GET` | L1–L4 retention tiers, disk-budget state, archive, alerts & OTel coverage |
 | `/api/history/markers` | `GET` | Persisted events (`daemonStart`, `settingsChange`, `diskPressure`, `diskRecovered`, gaps) |
