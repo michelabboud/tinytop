@@ -430,8 +430,7 @@ impl<S: Source> Sender<S> {
         })
     }
 
-    fn observe_clock(&mut self) {
-        let now_ms = self.source.now_ms();
+    fn observe_clock(&mut self, now_ms: i64) {
         if now_ms < self.last_clock_ms
             && let Some(until_ms) = self.next_minute_ms
         {
@@ -447,12 +446,19 @@ impl<S: Source> Sender<S> {
                         .as_ref()
                         .map_or(until_ms, |old| old.until_ms.max(until_ms)),
                 });
-                self.refused = None;
-                self.probe_later = false;
+                self.clear_refusals();
                 self.history_after = None;
             }
         }
         self.last_clock_ms = now_ms;
+    }
+
+    fn clear_refusals(&mut self) {
+        if self.refused.take().is_some() || self.is_history_held {
+            self.history_after = None;
+        }
+        self.is_history_held = false;
+        self.probe_later = false;
     }
 
     async fn exchange(&mut self) -> Result<(), LinkError> {
@@ -468,6 +474,8 @@ impl<S: Source> Sender<S> {
         let batch = self.next_batch(was_live).await;
         let sent_catalog = batch.slow.as_ref().map(|slow| slow.catalog_id.clone());
         let (batch, body) = pack_within_limit(batch)?;
+        // Keep the newest clock reading from building this request until the reply.
+        self.last_clock_ms = self.last_clock_ms.max(batch.sent_at_ms);
         let block = batch.minutes.as_ref().map(|block| SentBlock {
             from_ms: block.from_ms,
             to_ms: block.to_ms,
@@ -586,7 +594,7 @@ impl<S: Source> Sender<S> {
     }
 
     async fn next_batch(&mut self, is_live_due: bool) -> Batch {
-        self.observe_clock();
+        self.observe_clock(self.source.now_ms());
         let now = Instant::now();
         let mut batch = Batch {
             agent_version: self.agent_version.clone(),
@@ -686,7 +694,9 @@ impl<S: Source> Sender<S> {
             Ok(_) => None,
             Err(error) => Some(format!("the history can't be read: {error}")),
         };
-        let wait = if problem.is_some() {
+        // A held range gets one later probe. If it yielded no usable block,
+        // the next slow retry starts with the oldest minute again.
+        let wait = if std::mem::take(&mut self.probe_later) || problem.is_some() {
             HISTORY_RETRY
         } else {
             NOT_READY_RETRY
@@ -859,27 +869,30 @@ impl<S: Source> Sender<S> {
 
     /// Follows the hub to the minute it wants next, unless that makes no sense.
     fn continue_at(&mut self, next_ms: i64, sent: Option<&SentBlock>) {
+        let now_ms = self.source.now_ms();
+        let rolled_back = now_ms < self.last_clock_ms;
+        // The reply can acknowledge a minute that was complete when we sent it.
+        let latest_ms = floor_minute(now_ms.max(self.last_clock_ms));
         let is_possible = next_ms >= 0
             && next_ms % MINUTE_MS == 0
             && next_ms
                 <= self
                     .replay
                     .as_ref()
-                    .map_or(floor_minute(self.source.now_ms()), |replay| {
-                        replay.until_ms.max(floor_minute(self.source.now_ms()))
-                    });
+                    .map_or(latest_ms, |replay| replay.until_ms.max(latest_ms));
         if !is_possible {
-            self.refused = None;
+            self.observe_clock(now_ms);
+            self.clear_refusals();
             self.next_minute_ms = None;
             self.history_error =
                 Some("the hub asks for a minute that can't be, so no history is sent".to_string());
             return;
         }
+        let previous_cursor = self.history_cursor();
         self.next_minute_ms = Some(next_ms);
-        let Some(sent) = sent else {
-            return;
-        };
-        if let Some(replay) = &mut self.replay {
+        self.observe_clock(now_ms);
+        // Keep the new replay at its start when the request crossed a rollback.
+        if !rolled_back && let (Some(sent), Some(replay)) = (sent, &mut self.replay) {
             if next_ms >= sent.to_ms {
                 replay.next_ms = replay.next_ms.max(sent.to_ms);
             }
@@ -887,12 +900,23 @@ impl<S: Source> Sender<S> {
                 self.replay = None;
             }
         }
+        // Pending refusals belong to the range scanned from the previous cursor.
+        let cursor_changed = self.history_cursor() != previous_cursor;
+        let Some(sent) = sent else {
+            if cursor_changed {
+                self.clear_refusals();
+            }
+            return;
+        };
         if let Some(refused) = self.refused.take() {
-            if next_ms > refused.last_ms
-                && sent.first_ms.is_some_and(|first| first > refused.last_ms)
+            if sent
+                .first_ms
+                .is_some_and(|first| first > refused.last_ms && next_ms > first)
             {
                 self.minutes_left_out = self.minutes_left_out.saturating_add(refused.count);
-            } else if sent.first_ms != Some(refused.first_ms) || next_ms <= refused.first_ms {
+            } else if !cursor_changed
+                && (sent.first_ms != Some(refused.first_ms) || next_ms <= refused.first_ms)
+            {
                 self.refused = Some(refused);
             }
             // Acceptance of the oldest minute means the hub recovered. Read
