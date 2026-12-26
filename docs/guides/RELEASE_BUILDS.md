@@ -26,7 +26,7 @@ The workflow file is:
 | `sync_manifests` | No | `true` (default) or `false` | When `upload_to_release=true` and `platform=all`, automatically updates and commits `Formula/tinytop.rb`, `packaging/homebrew/tinytop.rb`, and `packaging/scoop/tinytop.json` with the new SHA-256 hashes. |
 | `publish_crates` | No | `false` (default) or `true` | Publishes all five workspace crates to crates.io in dependency order (requires `CARGO_REGISTRY_TOKEN` repository secret). |
 
-If `upload_to_release` is true, `release_tag` must be set and the release must already exist.
+For uploads or registry publication, dispatch from the exact version tag and set `release_tag` to that same tag. The release must already exist for uploads. Manifest sync requires the same source version on main.
 
 ## Assets
 
@@ -64,7 +64,7 @@ To attach assets to an existing release:
 
 1. Create or push the tag first.
 2. Create the GitHub release for that tag.
-3. Run `Build release binaries`.
+3. Run `Build release binaries` from that tag.
 4. Set `release_tag` to the tag, for example `v0.1.35`.
 5. Set `upload_to_release` to `true`.
 

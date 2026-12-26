@@ -43,16 +43,27 @@ jobs:
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
     steps:
+      - name: Check out the publication candidate
+        if: inputs.upload_to_release || inputs.publish_crates
+        uses: actions/checkout@v7
+      - name: Match the publication tag to the checked-out commit and version
+        if: inputs.upload_to_release || inputs.publish_crates
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="v$(cat VERSION)"
+          [[ "$RELEASE_TAG" == "$expected" && "$GITHUB_REF" == "refs/tags/$expected" ]] || {
+            echo "::error::Dispatch from the matching version tag and supply the same release_tag"
+            exit 1
+          }
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Build selected matrix
         id: matrix
         shell: bash
         run: |
           set -euo pipefail
-
-          if [[ "${{ inputs.upload_to_release }}" == "true" && -z "${{ inputs.release_tag }}" ]]; then
-            echo "::error::release_tag is required when upload_to_release is true"
-            exit 1
-          fi
 
           linux='{"platform":"linux-x86_64","runner":"ubuntu-24.04","asset_name":"tinytop-linux-x86_64","binary_path":"agent/target/release/tinytop","features":"linux-collector"}'
           linux_arm='{"platform":"linux-aarch64","runner":"ubuntu-24.04-arm","asset_name":"tinytop-linux-aarch64","binary_path":"agent/target/release/tinytop","features":"linux-collector"}'
@@ -232,11 +243,14 @@ jobs:
         if: ${{ inputs.upload_to_release == true && inputs.release_tag != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         shell: bash
-        run: gh release upload "${{ inputs.release_tag }}" "dist/${{ matrix.asset_name }}" "dist/${{ matrix.asset_name }}.sha256" --clobber
+        run: gh release upload "$RELEASE_TAG" "dist/${{ matrix.asset_name }}" "dist/${{ matrix.asset_name }}.sha256" --clobber
 
   sync-manifests:
     name: Sync Homebrew and Scoop SHA-256 checksums
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
     needs: build
     if: ${{ inputs.upload_to_release == true && inputs.sync_manifests == true && inputs.platform == 'all' && inputs.release_tag != '' }}
     runs-on: ubuntu-24.04
@@ -255,8 +269,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test "v$(cat VERSION)" = "$RELEASE_TAG"
           python3 scripts/sync-release-checksums.py \
-            --version "${{ inputs.release_tag }}" \
+            --version "$RELEASE_TAG" \
             --checksums-dir artifacts
           ruby -c Formula/tinytop.rb
 
@@ -270,7 +285,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "Manifests already up to date."
           else
-            git commit -m "Sync ${{ inputs.release_tag }} Homebrew, Scoop, and Winget SHA-256 checksums"
+            git commit -m "Sync $RELEASE_TAG Homebrew, Scoop, and Winget SHA-256 checksums"
             git push origin main
           fi
 

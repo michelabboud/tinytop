@@ -76,7 +76,7 @@ curl -fsS http://127.0.0.1:4274/mcp \
 
 With TinyTop 0.33.0 or newer, run `tinytop hub status --json` on the monitored machine. Use the same `--sqlite PATH` as the daemon. Check the link, last delivery and reported error before changing anything. A local dashboard can work while the hub is offline.
 
-Joining sends live telemetry and stored history when the daemon runs. Only join, change sharing or leave on explicit instruction. Use `tinytop hub join - --mounts hide --processes off` for private input and reduced disclosure. The operator enters only the one-time payload starting with `tth1,` on standard input, then signals end of input. Never ask for it in chat or put it in logs. See `tinytop hub --help` for sharing controls.
+Joining sends live telemetry and stored history when the daemon runs. Only join, change sharing or leave on explicit instruction. Use `tinytop hub join - --mounts hide --processes off` with a non-echoing, unrecorded input source. Standard input avoids shell history and process arguments but does not disable terminal echo. The operator enters only the one-time payload starting with `tth1,` on standard input, then signals end of input. Never ask for it in chat or put it in logs. See `tinytop hub --help` for sharing controls.
 
 ## 4. Safety & Reporting Rules
 

@@ -3283,7 +3283,13 @@ mod tests {
         xdg_only.insert("TINYTOP_HISTORY_DB", "");
         assert_eq!(
             default_sqlite_url_from_env(env_lookup(xdg_only), "linux").unwrap(),
-            "sqlite:///srv/xdg-data/tinytop/history.sqlite"
+            format!(
+                "sqlite://{}",
+                std::path::Path::new("/srv/xdg-data")
+                    .join("tinytop")
+                    .join("history.sqlite")
+                    .display()
+            )
         );
 
         let mut home_only = HashMap::new();
@@ -3291,7 +3297,15 @@ mod tests {
         home_only.insert("XDG_DATA_HOME", "");
         assert_eq!(
             default_sqlite_url_from_env(env_lookup(home_only), "linux").unwrap(),
-            "sqlite:///home/michel/.local/share/tinytop/history.sqlite"
+            format!(
+                "sqlite://{}",
+                std::path::Path::new("/home/michel")
+                    .join(".local")
+                    .join("share")
+                    .join("tinytop")
+                    .join("history.sqlite")
+                    .display()
+            )
         );
     }
 
