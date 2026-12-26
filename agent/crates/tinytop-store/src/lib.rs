@@ -5406,6 +5406,7 @@ fn volume_snapshot_from_row(
             )?,
             used_percent: row.try_get("used_percent")?,
             mount: String::new(),
+            read_only: false,
             inode_used_percent: row.try_get("inode_used_percent")?,
             inode_used: row
                 .try_get::<Option<i64>, _>("inode_used")?

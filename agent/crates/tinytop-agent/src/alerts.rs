@@ -743,6 +743,7 @@ mod tests {
                 size_bytes: 1_000,
                 used_percent: 100.0,
                 mount: format!("/data/{index}"),
+                read_only: false,
                 ..template.clone()
             })
             .collect();

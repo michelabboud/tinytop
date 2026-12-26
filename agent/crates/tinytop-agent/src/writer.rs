@@ -4778,6 +4778,7 @@ pub(crate) mod tests {
             let mut collector = state.collector.lock().await;
             let mut disks = vec![
                 tinytop_collectors::linux::DiskEntry {
+                    read_only: false,
                     name: "/dev/sdd".to_string(),
                     fs_type: "ext4".to_string(),
                     mount: std::path::PathBuf::from("/"),
@@ -4785,6 +4786,7 @@ pub(crate) mod tests {
                     available_bytes: 36_507_222_016,
                 },
                 tinytop_collectors::linux::DiskEntry {
+                    read_only: false,
                     name: "C:\\".to_string(),
                     fs_type: "9p".to_string(),
                     mount: std::path::PathBuf::from("/mnt/c"),
@@ -4794,6 +4796,7 @@ pub(crate) mod tests {
             ];
             disks.extend(
                 (0..3_000).map(|index| tinytop_collectors::linux::DiskEntry {
+                    read_only: false,
                     name: "/dev/sdd".to_string(),
                     fs_type: "ext4".to_string(),
                     mount: std::path::PathBuf::from(format!(
@@ -6020,6 +6023,7 @@ pub(crate) mod tests {
             *collector =
                 tinytop_collectors::linux::LinuxCollector::default().with_disk_source(|| {
                     vec![tinytop_collectors::linux::DiskEntry {
+                        read_only: false,
                         name: "/dev/sdd".to_string(),
                         fs_type: "ext4".to_string(),
                         mount: std::path::PathBuf::from("/"),

@@ -64,6 +64,7 @@ fn filesystem(mount: &str, used_bytes: u64) -> FilesystemSnapshot {
         available_bytes: 1_000 - used_bytes,
         used_percent: used_bytes as f64 / 10.0,
         mount: mount.to_string(),
+        read_only: false,
         inode_used_percent: Some(25.0),
         inode_used: Some(25),
         inode_total: Some(100),

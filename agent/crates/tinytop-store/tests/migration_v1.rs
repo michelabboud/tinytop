@@ -681,6 +681,7 @@ fn fixture_snapshot() -> SystemSnapshot {
             available_bytes: 600,
             used_percent: 40.0,
             mount: "/".to_string(),
+            read_only: false,
             inode_used_percent: Some(10.0),
             inode_used: Some(1),
             inode_total: Some(10),

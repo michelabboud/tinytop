@@ -146,6 +146,7 @@ fn make_fs(
         available_bytes,
         used_percent,
         mount: mount.to_string(),
+        read_only: false,
         inode_used_percent: Some(12.5),
         inode_used: Some(1_000),
         inode_total: Some(8_000),
