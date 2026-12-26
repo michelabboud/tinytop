@@ -1727,7 +1727,7 @@ mod sqlite_connect_options_tests {
         for path in [
             r"\\?\C:\Users\fixture\history.sqlite",
             r"\\?\UNC\server\share\history.sqlite",
-            r"\\?\C:\space and %literal\history.sqlite",
+            r"\\?\C:\space and %20literal\history.sqlite",
         ] {
             for prefix in ["sqlite://", "sqlite:"] {
                 let url = format!("{prefix}{path}");

@@ -68,7 +68,7 @@ impl TempDatabase {
     async fn pool(&self) -> SqlitePool {
         SqlitePoolOptions::new()
             .max_connections(2)
-            .connect(&self.url)
+            .connect_with(SqliteConnectOptions::new().filename(self.dir.join("history.sqlite")))
             .await
             .expect("fixture verification pool should connect")
     }
