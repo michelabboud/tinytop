@@ -295,7 +295,8 @@ pub struct SystemSnapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        LoadSnapshot, ProcessSnapshot, RuntimeKind, SensorKind, SensorReading, SystemSnapshot,
+        FilesystemSnapshot, LoadSnapshot, ProcessSnapshot, RuntimeKind, SensorKind, SensorReading,
+        SystemSnapshot,
     };
     use serde_json::json;
 
