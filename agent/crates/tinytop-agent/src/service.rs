@@ -270,11 +270,13 @@ fn run_linux_systemd(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn st
             Ok(())
         }
         "install" => {
-            if let Some(parent) = unit_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
+            // Create history's new ancestors privately before a unit directory
+            // can create an overlapping ancestor with the process umask.
             if let Some(db_parent) = Path::new(&cfg.sqlite_path).parent() {
                 tinytop_store::private_files::create_private_dir_all(db_parent)?;
+            }
+            if let Some(parent) = unit_path.parent() {
+                std::fs::create_dir_all(parent)?;
             }
             let content = render_systemd_unit(cfg)?;
             std::fs::write(&unit_path, content)?;
@@ -345,13 +347,15 @@ fn run_macos_launchd(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn st
             Ok(())
         }
         "install" => {
+            // Plist/log locations may share a new ancestor with history. Create
+            // that ancestor privately before either ordinary directory tree.
+            if let Some(db_parent) = Path::new(&cfg.sqlite_path).parent() {
+                tinytop_store::private_files::create_private_dir_all(db_parent)?;
+            }
             if let Some(parent) = plist_path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
             std::fs::create_dir_all(&log_dir)?;
-            if let Some(db_parent) = Path::new(&cfg.sqlite_path).parent() {
-                tinytop_store::private_files::create_private_dir_all(db_parent)?;
-            }
             let content = render_launchd_plist(cfg, &log_dir)?;
             std::fs::write(&plist_path, content)?;
             println!("Installed macOS LaunchAgent: {}", plist_path.display());

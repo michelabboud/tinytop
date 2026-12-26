@@ -68,6 +68,10 @@ name = "cli_db"
 path = "crates/tinytop-agent/tests/cli_db.rs"
 
 [[test]]
+name = "cli_service"
+path = "crates/tinytop-agent/tests/cli_service.rs"
+
+[[test]]
 name = "cli_hub"
 path = "crates/tinytop-agent/tests/cli_hub.rs"
 
