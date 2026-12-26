@@ -533,6 +533,8 @@ Validates and applies a versioned settings envelope. With `?dryRun=true`, the en
 
 Returns persisted recent history. The Rust daemon assembles each snapshot from typed tables; the legacy Bun collector remains a separate legacy runtime. The query parameters bound the read result only; they do not prune SQLite history.
 
+On the Rust daemon this route and its `/history` alias only read persisted samples, including when no time bounds are supplied. An empty database or requested window returns HTTP `200` with `{"samples":[]}` without collecting or storing a snapshot. HEAD has the same read-only behavior and returns no body. This replaces the older relative-window fallback that collected on an empty result. The sampler continues collecting on startup and its timer; clients that need an immediate stored observation can use the authorized `GET /snapshot/collect` route.
+
 The dashboard timeline uses explicit `since_ms` and `until_ms` bounds for its Live, 15m, and 1h raw-snapshot presets. The 6h, 24h, 7d, 30d, 90d, 1y, and All presets use one `/api/history/points?source=auto&limit=10000` request so the server selects the finest retained tier that fits the complete range.
 
 Query parameters:
@@ -964,6 +966,8 @@ tinytop token --header | curl -fsS http://127.0.0.1:4274/snapshot/collect -H @-
 ### GET /history
 
 Returns persisted samples from SQLite. Query parameters match dashboard `/api/history`.
+
+On the Rust daemon, an empty database or requested window returns `{"samples":[]}`. Default and relative-window requests do not trigger collection; HEAD is read-only as well. Use the authorized `/snapshot/collect` route for an immediate stored observation.
 
 On the Rust daemon, the `processes` of all three routes are the process objects described under `GET /api/snapshot` ("The process object"): between N and 2N rows with `swapBytes`, `cpuRank` and `memoryRank`. The legacy Bun collector's rows carry none of the three.
 

@@ -1211,7 +1211,7 @@ async fn history(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
 ) -> Result<Response, ServeError> {
-    let mut samples = read_history_with_backfill(&state, params).await?;
+    let mut samples = state.store.read_history(history_query(params)).await?;
     if params.include_sensors == Some(false) {
         for sample in &mut samples {
             sample.snapshot.sensors.clear();
@@ -1649,23 +1649,6 @@ fn bytes_response(bytes: impl Into<axum::body::Body>, content_type: &'static str
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
-}
-
-async fn read_history_with_backfill(
-    state: &AppState,
-    params: HistoryParams,
-) -> Result<Vec<HistorySample>, ServeError> {
-    let should_backfill = should_backfill_empty_history(&params);
-    let mut samples = state.store.read_history(history_query(params)).await?;
-    if samples.is_empty() && should_backfill {
-        collect_and_store(state).await?;
-        samples = state.store.read_history(history_query(params)).await?;
-    }
-    Ok(samples)
-}
-
-fn should_backfill_empty_history(params: &HistoryParams) -> bool {
-    params.since_ms.is_none() && params.until_ms.is_none()
 }
 
 pub(crate) async fn collect_and_store(state: &AppState) -> Result<HistorySample, ServeError> {
@@ -3449,6 +3432,123 @@ pub(crate) mod tests {
             body,
             json!({ "error": "sinceMs must be less than or equal to untilMs; observed sinceMs=200, untilMs=100" })
         );
+    }
+
+    #[tokio::test]
+    async fn history_reads_do_not_collect_for_empty_relative_or_absolute_windows() {
+        // Break caught: unauthenticated GET/HEAD starts collection and writes a
+        // sample when the requested history range contains no persisted rows.
+        let (_fixture, state) = test_state("read-only-empty-history").await;
+        for stored_samples in [0, 1] {
+            if stored_samples == 1 {
+                insert_fixture_snapshot(&state.store, 1).await;
+            }
+            // A history read must not need the native collector. Holding it
+            // makes the former implicit collection fail deterministically.
+            let _collector = state.collector.lock().await;
+            for path in ["/api/history", "/history"] {
+                for query in [
+                    "",
+                    "?limit=2",
+                    "?windowSeconds=300&includeSensors=false",
+                    "?window_seconds=300&include_sensors=false",
+                    "?sinceMs=2&untilMs=3",
+                ] {
+                    for method in ["GET", "HEAD"] {
+                        let uri = format!("{path}{query}");
+                        let response = tokio::time::timeout(
+                            Duration::from_millis(500),
+                            router(state.clone()).oneshot(
+                                Request::builder()
+                                    .method(method)
+                                    .uri(&uri)
+                                    .body(Body::empty())
+                                    .expect("request"),
+                            ),
+                        )
+                        .await
+                        .expect("history reads must not wait for the collector")
+                        .expect("response");
+                        assert_eq!(response.status(), StatusCode::OK, "{method} {uri}");
+                        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+                        let bytes = response
+                            .into_body()
+                            .collect()
+                            .await
+                            .expect("response body")
+                            .to_bytes();
+                        if method == "HEAD" {
+                            assert!(bytes.is_empty(), "HEAD {uri}");
+                        } else {
+                            let body: JsonValue = serde_json::from_slice(&bytes).expect("JSON");
+                            assert_eq!(body, json!({ "samples": [] }), "GET {uri}");
+                        }
+                        assert!(state.latest_snapshot.borrow().is_none());
+                        assert!(state.sampler_health_snapshot().last_sample_at_ms.is_none());
+                        assert_eq!(
+                            state.store.stats().await.expect("stats").sample_count,
+                            stored_samples,
+                            "{method} {uri} must not insert a sample"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn history_reads_via_mcp_do_not_collect_or_store_on_empty_history() {
+        // MCP's read-only history tools must not acquire the collector or fill
+        // the database merely because there are no observations to return.
+        let (_fixture, state) = test_state("read-only-empty-mcp-history").await;
+        let before = state.store.stats().await.expect("stats").sample_count;
+        let _collector = state.collector.lock().await;
+        for (tool, rows_key) in [
+            ("get_history_points", "points"),
+            ("get_history_sensors", "readings"),
+            ("get_history_markers", "markers"),
+        ] {
+            let response = tokio::time::timeout(
+                Duration::from_millis(500),
+                router(state.clone()).oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            serde_json::to_vec(&json!({
+                                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": { "name": tool, "arguments": {} }
+                            }))
+                            .expect("MCP request JSON"),
+                        ))
+                        .expect("request"),
+                ),
+            )
+            .await
+            .expect("MCP history reads must not wait for the collector")
+            .expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{tool}");
+            let bytes = response
+                .into_body()
+                .collect()
+                .await
+                .expect("response body")
+                .to_bytes();
+            let body: JsonValue = serde_json::from_slice(&bytes).expect("MCP response JSON");
+            assert_eq!(body["result"]["isError"], false, "{tool}: {body}");
+            assert_eq!(
+                body["result"]["structuredContent"][rows_key],
+                json!([]),
+                "{tool}: {body}"
+            );
+            assert!(state.latest_snapshot.borrow().is_none());
+            assert!(state.sampler_health_snapshot().last_sample_at_ms.is_none());
+            assert_eq!(
+                state.store.stats().await.expect("stats").sample_count,
+                before
+            );
+        }
     }
 
     #[tokio::test]
