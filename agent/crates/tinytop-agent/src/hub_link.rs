@@ -32,6 +32,7 @@ use tokio::{sync::watch, task::JoinHandle};
 const LINK_FILE: &str = "hub-link.json";
 const STATUS_FILE: &str = "hub-link-status.json";
 const LEGACY_OWNER_FILE: &str = "hub-link-owner.json";
+const MAX_OWNER_BYTES: u64 = 4 * 1024;
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 const WRITE_STATUS_EVERY: Duration = Duration::from_secs(30);
 /// The mount whose use the one-minute tier keeps.
@@ -42,6 +43,90 @@ const DISK_ROWS: i64 = 10_000;
 const NAME_CHARS: usize = 64;
 
 type Latest = watch::Receiver<Option<Arc<SystemSnapshot>>>;
+
+/// Use the same identity for a daemon, CLI command and symlink to a database.
+/// Resolve existing parents even before a new database has been created.
+pub(crate) fn resolve_database_path(database: &Path) -> std::io::Result<PathBuf> {
+    let mut ancestor = database.to_path_buf();
+    let mut missing = Vec::new();
+    loop {
+        match std::fs::canonicalize(&ancestor) {
+            Ok(mut resolved) => {
+                for name in missing.into_iter().rev() {
+                    resolved.push(name);
+                }
+                return Ok(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if std::fs::symlink_metadata(&ancestor).is_ok() {
+                    return Err(error);
+                }
+                let name = ancestor.file_name().ok_or(error)?.to_os_string();
+                missing.push(name);
+                ancestor = ancestor.parent().unwrap_or(Path::new(".")).to_path_buf();
+                if ancestor.as_os_str().is_empty() {
+                    ancestor = PathBuf::from(".");
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct LegacyOwner {
+    pub(crate) database: String,
+    #[serde(default)]
+    pub(crate) stopped: bool,
+}
+
+pub(crate) fn legacy_owner(database: &Path) -> std::io::Result<Option<LegacyOwner>> {
+    use std::io::Read;
+    let path = legacy_owner_path(database);
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(std::io::Error::other(
+                "the legacy hub owner marker is not a regular file",
+            ));
+        }
+        Ok(_) => {}
+    }
+    #[cfg(windows)]
+    let file = tinytop_link::windows_private::read(&path)?;
+    #[cfg(not(windows))]
+    let file = std::fs::File::open(&path)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_OWNER_BYTES + 1).read_to_end(&mut bytes)?;
+    let owner: LegacyOwner = serde_json::from_slice(&bytes).map_err(|_| {
+        std::io::Error::other(
+            "the legacy hub owner marker is damaged; legacy reporting is disabled",
+        )
+    })?;
+    if bytes.len() > usize::try_from(MAX_OWNER_BYTES).unwrap_or(usize::MAX)
+        || owner.database.is_empty()
+        || Path::new(&owner.database).file_name() != Some(owner.database.as_ref())
+    {
+        return Err(std::io::Error::other(
+            "the legacy hub owner marker names an invalid database",
+        ));
+    }
+    Ok(Some(owner))
+}
+
+pub(crate) fn write_legacy_owner(database: &Path, stopped: bool) -> std::io::Result<()> {
+    let name = database
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| std::io::Error::other("the database has no UTF-8 file name"))?;
+    let bytes = serde_json::to_vec(&LegacyOwner {
+        database: name.to_string(),
+        stopped,
+    })
+    .map_err(std::io::Error::other)?;
+    replace_file(&legacy_owner_path(database), &bytes)
+}
 
 fn with_suffix(database: &Path, suffix: &str) -> PathBuf {
     let mut name = database.as_os_str().to_owned();
@@ -61,7 +146,7 @@ pub(crate) fn legacy_owner_path(database: &Path) -> PathBuf {
     database.with_file_name(LEGACY_OWNER_FILE)
 }
 
-/// An explicit join/adopt/leave permanently chooses database-scoped state. Keep
+/// An explicit scoped join/leave permanently chooses database-scoped state. Keep
 /// this marker after leaving, so the old shared credential cannot reactivate.
 pub(crate) fn mark_scoped(database: &Path) -> std::io::Result<()> {
     replace_file(
@@ -71,10 +156,7 @@ pub(crate) fn mark_scoped(database: &Path) -> std::io::Result<()> {
 }
 
 fn exists(path: &Path) -> bool {
-    match std::fs::symlink_metadata(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        _ => true,
-    }
+    !matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Preserve pre-upgrade links in place until their owner explicitly adopts
@@ -82,15 +164,26 @@ fn exists(path: &Path) -> bool {
 pub(crate) fn link_path(database: &Path) -> PathBuf {
     let scoped = scoped_link_path(database);
     let legacy = legacy_link_path(database);
-    if !exists(&scoped)
-        && !exists(&with_suffix(database, ".hub-link-managed"))
-        && !exists(&legacy_owner_path(database))
-        && exists(&legacy)
-    {
-        legacy
-    } else {
-        scoped
+    if exists(&scoped) {
+        return scoped;
     }
+    match legacy_owner(database) {
+        Ok(Some(owner))
+            if !owner.stopped && database.file_name() == Some(owner.database.as_ref()) =>
+        {
+            legacy
+        }
+        Ok(None) if !exists(&with_suffix(database, ".hub-link-managed")) && exists(&legacy) => {
+            legacy
+        }
+        // Missing ownership is shared for compatibility. Damaged, inaccessible,
+        // stopped and differently owned markers never permit legacy reporting.
+        _ => scoped,
+    }
+}
+
+pub(crate) fn legacy_is_shared(database: &Path) -> bool {
+    link_path(database) == legacy_link_path(database) && matches!(legacy_owner(database), Ok(None))
 }
 
 pub(crate) fn status_path(database: &Path) -> PathBuf {
@@ -376,12 +469,29 @@ impl DaemonSource {
         to_ms: i64,
         most: usize,
     ) -> Result<MinuteBlock, StoreError> {
+        self.block_at(from_ms, to_ms, most, self.now_ms()).await
+    }
+
+    async fn block_at(
+        &self,
+        from_ms: i64,
+        to_ms: i64,
+        most: usize,
+        now_ms: i64,
+    ) -> Result<MinuteBlock, StoreError> {
         let most = i64::try_from(most.min(MAX_MINUTES_PER_BATCH)).unwrap_or(i64::MAX / MINUTE_MS);
         // On a busy computer a sample can be stored seconds after its minute ended.
-        // A minute is complete once a sample from a later one is there.
-        let newest_ms = self.store.newest_sample_ms().await?.unwrap_or(from_ms);
+        // Commit order matters after rollback, including replacement of an old
+        // timestamp. A still-future watermark predates the correction: wait for
+        // its first committed sample without advancing the replay cursor.
+        let Some(committed_ms) = self.store.last_committed_sample_ms().await? else {
+            return Ok(MinuteBuilder::default().build(from_ms, from_ms));
+        };
+        if committed_ms > now_ms {
+            return Ok(MinuteBuilder::default().build(from_ms, from_ms));
+        }
         let to_ms = to_ms
-            .min(newest_ms - newest_ms.rem_euclid(MINUTE_MS))
+            .min(committed_ms - committed_ms.rem_euclid(MINUTE_MS))
             .max(from_ms);
         // Long stretches without data, like a holiday, are skipped in one step.
         let first_ms = self
@@ -657,12 +767,19 @@ pub(crate) fn spawn(
     mut shutdown: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let database = store.database_path().to_path_buf();
+        let configured_database = store.database_path();
         // A database in memory has no folder that a link could be in. Its path is
         // only a name, and the file beside it would be one in the current folder.
-        if !database.is_file() {
+        if !configured_database.is_file() {
             return;
         }
+        let database = match resolve_database_path(configured_database) {
+            Ok(database) => database,
+            Err(error) => {
+                eprintln!("hub link: cannot resolve the history database path: {error}");
+                return;
+            }
+        };
         let mut writer = StatusWriter {
             path: status_path(&database),
             last: None,
@@ -727,6 +844,74 @@ mod tests {
     use tinytop_types::FilesystemSnapshot;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_daemon_using_a_database_symlink_reads_and_updates_the_canonical_link() {
+        let folder = tempfile::tempdir().expect("folder");
+        let actual = folder.path().join("actual");
+        let aliases = folder.path().join("aliases");
+        std::fs::create_dir(&actual).expect("actual folder");
+        std::fs::create_dir(&aliases).expect("aliases folder");
+        let canonical_store = SqliteHistoryStore::connect(&format!(
+            "sqlite://{}",
+            actual.join("history.sqlite").display()
+        ))
+        .await
+        .expect("canonical store");
+        let database =
+            std::fs::canonicalize(canonical_store.database_path()).expect("canonical database");
+        let alias = aliases.join("different.sqlite");
+        std::os::unix::fs::symlink(&database, &alias).expect("database symlink");
+        let store = SqliteHistoryStore::connect(&format!("sqlite://{}", alias.display()))
+            .await
+            .expect("store through alias");
+        assert_eq!(
+            resolve_database_path(store.database_path()).expect("same resolver as CLI"),
+            database
+        );
+        let link: LinkState = serde_json::from_value(serde_json::json!({
+            "host": "127.0.0.1", "port": 9, "authorities": [],
+            "machineId": "m-1", "machineName": "canonical", "token": "test-token",
+            "nameSalt": "salt"
+        }))
+        .expect("link fixture");
+        link.save(&scoped_link_path(&database))
+            .expect("canonical link");
+        let (_latest, latest) = watch::channel(None);
+        let (stop, shutdown) = watch::channel(false);
+        let task = spawn(store, latest, shutdown);
+        let expected_status = status_path(&database);
+        let appeared = tokio::time::timeout(Duration::from_secs(5), async {
+            while !expected_status.is_file() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        stop.send(true).expect("stop");
+        task.await.expect("daemon link task");
+        appeared.expect("canonical status written by daemon");
+        assert!(
+            !aliases
+                .join("different.sqlite.hub-link-status.json")
+                .exists()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_database_through_a_symlinked_parent_has_one_resolved_identity() {
+        let folder = tempfile::tempdir().expect("folder");
+        let actual = folder.path().join("actual");
+        std::fs::create_dir(&actual).expect("actual");
+        let alias = folder.path().join("alias");
+        std::os::unix::fs::symlink(&actual, &alias).expect("folder alias");
+        let through_alias = resolve_database_path(&alias.join("nested/history.sqlite"))
+            .expect("resolve new database");
+        let through_actual = resolve_database_path(&actual.join("nested/history.sqlite"))
+            .expect("resolve actual database");
+        assert_eq!(through_alias, through_actual);
+    }
 
     fn snapshot(timestamp: &str) -> SystemSnapshot {
         serde_json::from_value(serde_json::json!({
@@ -883,6 +1068,194 @@ mod tests {
             .find(|row| Some(row.series()) == cpu)
             .expect("CPU");
         assert_eq!((row.3, row.4), (99.0, 2));
+        store.close().await.expect("close");
+    }
+
+    #[tokio::test]
+    async fn history_replay_waits_for_corrected_commits_and_survives_reopen() {
+        let folder = tempfile::tempdir().expect("folder");
+        let store = store_in(&folder).await;
+        for offset_ms in [1_000, 59_000, 61_000, 301_000] {
+            insert(&store, START_MS + offset_ms, |_| {}).await;
+        }
+        let history = source(&store);
+        let to_ms = START_MS + MINUTE_MS;
+        let corrected_now = START_MS + 61_000;
+
+        // The old minute exists, but the first corrected sample has not committed.
+        let waits = history
+            .block_at(START_MS, to_ms, MAX_MINUTES_PER_BATCH, corrected_now)
+            .await
+            .expect("minutes");
+        assert_eq!((waits.to_ms, waits.minutes.len()), (START_MS, 0));
+
+        // Correct an exact old timestamp: its sample_id and raw maximum stay put.
+        insert(&store, START_MS + 59_000, |sample| {
+            sample.cpu.usage_percent = 99.0;
+        })
+        .await;
+        assert_eq!(
+            store.last_committed_sample_ms().await.expect("watermark"),
+            Some(START_MS + 59_000)
+        );
+        let held_writer = store.acquire_writer_for_test().await.expect("hold writer");
+        let pending_store = store.clone();
+        let (started, waiting) = tokio::sync::oneshot::channel();
+        let pending = tokio::spawn(async move {
+            started.send(()).expect("started");
+            insert(&pending_store, START_MS + 61_000, |_| {}).await;
+        });
+        waiting.await.expect("pending insert started");
+        let waits = history
+            .block_at(START_MS, to_ms, MAX_MINUTES_PER_BATCH, corrected_now)
+            .await
+            .expect("minutes while corrected insert is pending");
+        assert_eq!((waits.to_ms, waits.minutes.len()), (START_MS, 0));
+        drop(held_writer);
+        tokio::time::timeout(Duration::from_secs(2), pending)
+            .await
+            .expect("corrected sample commits")
+            .expect("insert task");
+        assert_eq!(
+            store.newest_sample_ms().await.expect("raw maximum"),
+            Some(START_MS + 301_000)
+        );
+        store.close().await.expect("close");
+
+        // Readiness follows the committed correction even in a new store handle.
+        let reopened = store_in(&folder).await;
+        let complete = source(&reopened)
+            .block_at(START_MS, to_ms, MAX_MINUTES_PER_BATCH, corrected_now)
+            .await
+            .expect("corrected minute");
+        assert_eq!((complete.to_ms, complete.minutes.len()), (to_ms, 1));
+        let cpu = complete
+            .series
+            .iter()
+            .position(|series| series.key == "cpu.percent")
+            .expect("CPU series");
+        let row = complete.minutes[0]
+            .rows
+            .iter()
+            .find(|row| row.series() == cpu)
+            .expect("CPU summary");
+        assert_eq!((row.3, row.4), (99.0, 2));
+        reopened.close().await.expect("close");
+    }
+
+    #[tokio::test]
+    async fn history_replay_preserves_retained_rollups_and_empty_gaps() {
+        let folder = tempfile::tempdir().expect("folder");
+        let store = store_in(&folder).await;
+        for offset_ms in [1_000, 181_000] {
+            insert(&store, START_MS + offset_ms, |_| {}).await;
+        }
+        store
+            .prune_raw_history(START_MS + 182_000)
+            .await
+            .expect("expire fixture raw rows");
+        assert_eq!(store.newest_sample_ms().await.expect("raw maximum"), None);
+        let history = source(&store);
+        let complete = history
+            .block_at(
+                START_MS,
+                START_MS + 3 * MINUTE_MS,
+                MAX_MINUTES_PER_BATCH,
+                START_MS + 182_000,
+            )
+            .await
+            .expect("retained minute");
+        assert_eq!(complete.to_ms, START_MS + 3 * MINUTE_MS);
+        assert_eq!(complete.minutes.len(), 1);
+        assert_eq!(complete.minutes[0].start_ms, START_MS);
+        let gap = history
+            .block_at(
+                START_MS + MINUTE_MS,
+                START_MS + 3 * MINUTE_MS,
+                MAX_MINUTES_PER_BATCH,
+                START_MS + 182_000,
+            )
+            .await
+            .expect("empty gap");
+        assert_eq!(gap.to_ms, START_MS + 3 * MINUTE_MS);
+        assert!(gap.minutes.is_empty());
+        store.close().await.expect("close");
+    }
+
+    #[tokio::test]
+    async fn history_replay_reads_old_databases_without_writing_a_watermark() {
+        let folder = tempfile::tempdir().expect("folder");
+        let store = store_in(&folder).await;
+        for offset_ms in [1_000, 61_000] {
+            insert(&store, START_MS + offset_ms, |_| {}).await;
+        }
+        let mut connection = store.acquire_writer_for_test().await.expect("writer");
+        sqlx::query("DELETE FROM history_state WHERE state_key = 'lastCommittedSampleMs'")
+            .execute(&mut *connection)
+            .await
+            .expect("simulate a database written before the watermark");
+        drop(connection);
+        let block = source(&store)
+            .block_at(
+                START_MS,
+                START_MS + MINUTE_MS,
+                MAX_MINUTES_PER_BATCH,
+                START_MS + 61_000,
+            )
+            .await
+            .expect("legacy minute");
+        assert_eq!(
+            (block.to_ms, block.minutes.len()),
+            (START_MS + MINUTE_MS, 1)
+        );
+        assert_eq!(
+            store
+                .history_state_get::<i64>("lastCommittedSampleMs")
+                .await
+                .expect("legacy watermark"),
+            None,
+            "reading an old database must not introduce a state write"
+        );
+        store.close().await.expect("close");
+    }
+
+    #[tokio::test]
+    async fn history_replay_keeps_the_watermark_when_the_sample_transaction_fails() {
+        let folder = tempfile::tempdir().expect("folder");
+        let store = store_in(&folder).await;
+        insert(&store, START_MS + 1_000, |_| {}).await;
+        let mut connection = store.acquire_writer_for_test().await.expect("writer");
+        sqlx::query(
+            "CREATE TRIGGER reject_fixture_watermark BEFORE UPDATE ON history_state
+             WHEN NEW.state_key = 'lastCommittedSampleMs'
+             BEGIN SELECT RAISE(ABORT, 'fixture commit failure'); END",
+        )
+        .execute(&mut *connection)
+        .await
+        .expect("reject fixture watermark writes");
+        drop(connection);
+        let sample = snapshot("2026-12-24T10:01:01Z");
+        assert!(
+            store
+                .insert_snapshot(START_MS + 61_000, &sample)
+                .await
+                .is_err()
+        );
+        assert_eq!(store.stats().await.expect("stats").sample_count, 1);
+        assert_eq!(
+            store.last_committed_sample_ms().await.expect("watermark"),
+            Some(START_MS + 1_000)
+        );
+        let waits = source(&store)
+            .block_at(
+                START_MS,
+                START_MS + MINUTE_MS,
+                MAX_MINUTES_PER_BATCH,
+                START_MS + 61_000,
+            )
+            .await
+            .expect("wait for committed data");
+        assert_eq!((waits.to_ms, waits.minutes.len()), (START_MS, 0));
         store.close().await.expect("close");
     }
 

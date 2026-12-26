@@ -97,6 +97,22 @@ fn legacy_ownership_requires_explicit_adoption_and_cannot_be_claimed_twice() {
     let output = hub(&folder, &["adopt", "--json"]);
     assert!(output.status.success(), "{}", text(&output.stderr));
     assert_eq!(std::fs::read(&legacy).expect("preserved"), before);
+    assert!(
+        !folder.path().join("history.sqlite.hub-link.json").exists(),
+        "adoption never copies the credential"
+    );
+    assert!(
+        !folder
+            .path()
+            .join("history.sqlite.hub-link-managed")
+            .exists(),
+        "one atomic owner marker is the whole adoption"
+    );
+    let owner: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(folder.path().join("hub-link-owner.json")).expect("owner marker"),
+    )
+    .expect("owner JSON");
+    assert_eq!(owner["database"], "history.sqlite");
     let status = status_document(&folder, "history.sqlite");
     assert_eq!(status["machineName"], "legacy");
     assert_eq!(status["legacySharedLink"], false);
@@ -112,6 +128,120 @@ fn legacy_ownership_requires_explicit_adoption_and_cannot_be_claimed_twice() {
     assert!(!folder.path().join("other.sqlite.hub-link.json").exists());
     assert!(hub(&folder, &["leave"]).status.success());
     assert_eq!(status_document(&folder, "history.sqlite")["joined"], false);
+}
+
+#[test]
+fn legacy_leave_stops_the_shared_identity_for_every_database_and_keeps_recovery_bytes() {
+    let folder = tempfile::tempdir().expect("folder");
+    let legacy = folder.path().join("hub-link.json");
+    write_link(&legacy, "shared");
+    let original = std::fs::read(&legacy).expect("original");
+    assert_eq!(status_document(&folder, "other.sqlite")["joined"], true);
+    let left = hub(&folder, &["leave", "--json"]);
+    assert!(left.status.success(), "{}", text(&left.stderr));
+    assert_eq!(status_document(&folder, "history.sqlite")["joined"], false);
+    assert_eq!(status_document(&folder, "other.sqlite")["joined"], false);
+    assert_eq!(std::fs::read(&legacy).expect("recovery bytes"), original);
+    let owner: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(folder.path().join("hub-link-owner.json")).expect("owner marker"),
+    )
+    .expect("owner JSON");
+    assert_eq!(owner["stopped"], true);
+    let other = folder.path().join("other.sqlite");
+    let set = hub(
+        &folder,
+        &[
+            "set",
+            "--processes",
+            "on",
+            "--sqlite",
+            other.to_str().expect("path"),
+        ],
+    );
+    assert!(!set.status.success());
+    assert_eq!(std::fs::read(legacy).expect("still preserved"), original);
+}
+
+#[test]
+fn a_damaged_owner_marker_fails_closed_without_copying_credentials() {
+    let folder = tempfile::tempdir().expect("folder");
+    write_link(&folder.path().join("hub-link.json"), "legacy");
+    std::fs::write(folder.path().join("hub-link-owner.json"), "{partial").expect("damaged marker");
+    assert_eq!(status_document(&folder, "history.sqlite")["joined"], false);
+    assert_eq!(status_document(&folder, "other.sqlite")["joined"], false);
+    let adopt = hub(&folder, &["adopt"]);
+    assert!(!adopt.status.success());
+    assert!(text(&adopt.stderr).contains("damaged"));
+    assert!(!folder.path().join("history.sqlite.hub-link.json").exists());
+}
+
+#[test]
+fn failure_to_publish_ownership_leaves_no_second_credential() {
+    let folder = tempfile::tempdir().expect("folder");
+    let legacy = folder.path().join("hub-link.json");
+    write_link(&legacy, "legacy");
+    let original = std::fs::read(&legacy).expect("original");
+    std::fs::create_dir(folder.path().join("hub-link-owner.json"))
+        .expect("block owner publication");
+    let adopt = hub(&folder, &["adopt"]);
+    assert!(!adopt.status.success());
+    assert!(!folder.path().join("history.sqlite.hub-link.json").exists());
+    assert!(
+        !folder
+            .path()
+            .join("history.sqlite.hub-link-managed")
+            .exists()
+    );
+    assert_eq!(std::fs::read(legacy).expect("recovery artifact"), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn commands_through_a_database_symlink_share_the_canonical_link() {
+    let folder = tempfile::tempdir().expect("folder");
+    let real = folder.path().join("actual");
+    let alias = folder.path().join("alias");
+    std::fs::create_dir(&real).expect("real folder");
+    std::fs::create_dir(&alias).expect("alias folder");
+    let database = real.join("history.sqlite");
+    std::fs::write(&database, "").expect("database fixture");
+    std::os::unix::fs::symlink(&database, alias.join("different.sqlite"))
+        .expect("database symlink");
+    let link = real.join("history.sqlite.hub-link.json");
+    write_link(&link, "canonical");
+    assert_eq!(
+        status_document(&folder, "alias/different.sqlite")["machineName"],
+        "canonical"
+    );
+    let alias_database = alias.join("different.sqlite");
+    let set = hub(
+        &folder,
+        &[
+            "set",
+            "--processes",
+            "on",
+            "--sqlite",
+            alias_database.to_str().expect("path"),
+        ],
+    );
+    assert!(set.status.success(), "{}", text(&set.stderr));
+    assert!(
+        tinytop_link::state::LinkState::load(&link)
+            .expect("load")
+            .expect("link")
+            .send_processes
+    );
+    let left = hub(
+        &folder,
+        &["leave", "--sqlite", alias_database.to_str().expect("path")],
+    );
+    assert!(left.status.success(), "{}", text(&left.stderr));
+    assert_eq!(
+        status_document(&folder, "actual/history.sqlite")["joined"],
+        false
+    );
+    assert!(!alias.join("different.sqlite.hub-link.json").exists());
+    assert!(real.join("history.sqlite.hub-link-managed").is_file());
 }
 
 #[test]
