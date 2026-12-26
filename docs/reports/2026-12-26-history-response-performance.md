@@ -38,7 +38,7 @@ The dashboard does not opt out: history scrubbing uses its historic thermal read
 
 The profile warms both default and `includeSensors=false` requests once, then alternates seven measured responses of each variant. It reports complete response bytes, their percentage reduction and each variant's median handler/body time. That time includes settings/database assembly, response projection and JSON encoding, but excludes TCP, browser parsing and rendering. The default response is the compatible before comparison; the explicit opt-out is the after comparison. This measures the optional response behavior on the same candidate, not two different binaries.
 
-Candidate runtime measurements are pending the coordinator's single build/test writer. This worker did not compile or run Rust tests, as assigned. The profile is ignored by normal test runs to avoid routine performance work. Run it explicitly after candidate compilation:
+The [Linux QA job](https://github.com/michelabboud/tinytop/actions/runs/51958915954/job/160647459544) for `071467b` measured 680,701 bytes by default and 144,061 bytes with omission (78.84% smaller). Median handler times were 68.890 ms and 46.378 ms. The isolated profile passed even though the workspace test build failed on a missing test import. The profile is ignored by normal test runs to avoid routine performance work. Run it explicitly after candidate compilation:
 
 ```bash
 cargo test --manifest-path agent/Cargo.toml -p tinytop history_sensor_payload_profile -- --ignored --nocapture
@@ -52,9 +52,12 @@ The exact aggregate output should be appended to this report before claiming mea
 | --- | --- | --- |
 | Default/explicit-true compatibility, both route spellings, both false parameter spellings, all other fields equal, stored sensor readings retained | `history_sensor_omission_is_explicit_and_preserves_stored_readings` | Added; runtime execution belongs to coordinator |
 | Invalid values, duplicate canonical parameters and mixed canonical/alias duplicates | `history_sensor_omission_rejects_invalid_and_duplicate_booleans` | Added; runtime execution belongs to coordinator |
-| Actual response bytes and handler/body duration for synthetic sensors | Explicit ignored `history_sensor_payload_profile` | Added; measurement pending coordinator |
+| Actual response bytes and handler/body duration for synthetic sensors | Explicit ignored `history_sensor_payload_profile` | Measured on Linux at 071467b |
 | Whitespace errors in the shared candidate | `git diff --check` | Exit `0` after this worker's code/API edits |
+| Rust parse/format check of the shared handler file | `rustfmt --edition 2024 --check agent/crates/tinytop-agent/src/writer.rs` | Latest check exit `0`; this does not compile the candidate |
 | Existing history routes and independent batch/release review | Integrated candidate checks | Coordinator-owned; no pass claimed here |
+
+An initial formatting check exited `1`, identifying the new history test's line wrapping and a concurrent Windows shutdown hunk. The next read showed those shared-file changes formatted, and the fresh check exited `0`. The worker's attempted formatting-only patch made no edit because the expected unformatted text was already absent. No test failure was erased or relabeled as a pass.
 
 Focused contract command after candidate compilation:
 

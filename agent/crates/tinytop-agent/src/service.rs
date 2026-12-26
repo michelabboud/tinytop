@@ -274,7 +274,7 @@ fn run_linux_systemd(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn st
                 std::fs::create_dir_all(parent)?;
             }
             if let Some(db_parent) = Path::new(&cfg.sqlite_path).parent() {
-                std::fs::create_dir_all(db_parent)?;
+                tinytop_store::private_files::create_private_dir_all(db_parent)?;
             }
             let content = render_systemd_unit(cfg)?;
             std::fs::write(&unit_path, content)?;
@@ -350,7 +350,7 @@ fn run_macos_launchd(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn st
             }
             std::fs::create_dir_all(&log_dir)?;
             if let Some(db_parent) = Path::new(&cfg.sqlite_path).parent() {
-                std::fs::create_dir_all(db_parent)?;
+                tinytop_store::private_files::create_private_dir_all(db_parent)?;
             }
             let content = render_launchd_plist(cfg, &log_dir)?;
             std::fs::write(&plist_path, content)?;
@@ -488,7 +488,7 @@ fn run_windows_task(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn std
         }
         "install" => {
             if let Some(db_parent) = Path::new(&cfg.sqlite_path).parent() {
-                std::fs::create_dir_all(db_parent)?;
+                tinytop_store::private_files::create_private_dir_all(db_parent)?;
             }
             let exe_q = ps_single_quote(&cfg.executable);
             let args_q = ps_single_quote(&args_str);
