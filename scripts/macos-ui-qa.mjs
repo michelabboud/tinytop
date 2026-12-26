@@ -25,7 +25,10 @@ mkdirSync(shotDir, { recursive: true });
 
 const failures = [];
 const passes = [];
+let settingsToken = "";
+const redactToken = (value) => settingsToken ? String(value).replaceAll(settingsToken, "[redacted]") : String(value);
 const check = (name, ok, detail = "") => {
+  detail = redactToken(detail);
   (ok ? passes : failures).push(ok ? name : `${name}${detail ? ` — ${detail}` : ""}`);
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${!ok && detail ? ` — ${detail}` : ""}`);
 };
@@ -75,23 +78,51 @@ try {
 
   browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 1 });
-  // Saving settings needs the token that `tinytop token` prints. Store it the way
-  // the dashboard does after it has been entered once.
-  const settingsToken = readFileSync(join(home, "history.sqlite.token"), "utf8").trim();
-  await context.addInitScript((token) => localStorage.setItem("tinytop.settingsToken", token), settingsToken);
+  // Authenticate through the real prompt: the dashboard keeps this credential
+  // only in page memory, so seeding browser storage cannot authorize a save.
+  settingsToken = readFileSync(join(home, "history.sqlite.token"), "utf8").trim();
+  if (!settingsToken) throw new Error("The fixture daemon did not create a settings token");
   const page = await context.newPage();
   const pageErrors = [];
   const consoleErrors = [];
   const badResponses = [];
+  let expectedTokenChallenge;
   page.on("pageerror", (e) => pageErrors.push(e.message));
-  page.on("console", (m) => m.type() === "error" && consoleErrors.push(m.text()));
+  page.on("console", (m) => m.type() === "error" && consoleErrors.push({ text: m.text(), url: m.location().url }));
   page.on("response", (r) => {
     const status = r.status();
     const url = r.url();
-    if (status >= 400 && url.startsWith(base)) badResponses.push(`${status} ${r.request().method()} ${url}`);
+    if (status >= 400 && url.startsWith(`${base}/`)) badResponses.push(r);
   });
-  const shot = async (name) => page.screenshot({ path: join(shotDir, `${name}.png`), fullPage: false });
+  const shot = async (name) => {
+    if (await page.isVisible("#settings-token-dialog")) throw new Error("Refusing to capture the settings-token prompt");
+    return page.screenshot({ path: join(shotDir, `${name}.png`), fullPage: false });
+  };
   const visibleBtn = (selector) => page.locator(`${selector} >> visible=true`).first();
+  const isSettingsSave = (response) => response.url() === `${base}/api/settings` && response.request().method() === "PUT";
+  const isTokenChallenge = (response) => response.status() === 401 && (
+    (response.url() === `${base}/api/settings/import?dryRun=true` && response.request().method() === "POST") || isSettingsSave(response)
+  );
+  const saveSettings = async ({ authenticate = false } = {}) => {
+    const [saved] = await Promise.all([
+      page.waitForResponse((r) => isSettingsSave(r) && r.ok(), { timeout: 15000 }),
+      (async () => {
+        const challenge = authenticate ? page.waitForResponse(isTokenChallenge, { timeout: 15000 }) : null;
+        await page.click("#save-settings-button");
+        if (!challenge) return;
+        const response = await challenge;
+        const body = await response.json();
+        if (body.code !== "settings_token_required") throw new Error("Settings save received an unexpected authentication refusal");
+        expectedTokenChallenge = response;
+        await page.waitForSelector("#settings-token-dialog[open]", { state: "visible" });
+        // No screenshots or credential-bearing diagnostics while this is open.
+        await page.fill("#settings-token-input", settingsToken);
+        await page.click("#settings-token-submit");
+        await page.waitForSelector("#settings-token-dialog", { state: "hidden" });
+      })(),
+    ]);
+    return saved;
+  };
 
   // ---- 1. Standard dashboard -------------------------------------------------
   await page.goto(`${base}/`, { waitUntil: "networkidle" });
@@ -237,10 +268,7 @@ try {
   await page.fill("#daemon-export-local-dir", exportDir);
   await page.uncheck("#daemon-export-enabled");
   await page.waitForTimeout(200);
-  const [saveExportResp] = await Promise.all([
-    page.waitForResponse((r) => r.url().endsWith("/api/settings") && r.request().method() === "PUT", { timeout: 15000 }),
-    page.click("#save-settings-button"),
-  ]);
+  const saveExportResp = await saveSettings({ authenticate: true });
   check("settings: save round-trip succeeds", saveExportResp.ok(), `HTTP ${saveExportResp.status()}`);
   const saved = await (await fetch(`${base}/api/settings`)).json();
   check("settings: export block persisted in SQLite", saved.export?.destination === "local" && saved.export?.format === "toml" && saved.export?.localDir === exportDir);
@@ -257,19 +285,13 @@ try {
   await page.click("#settings-tab-general");
   await page.click('[data-subtab-parent="general"][data-settings-subtab="daemon"]');
   await page.selectOption("#daemon-mode", "dashboard-only");
-  const [saveDashOnlyResp] = await Promise.all([
-    page.waitForResponse((r) => r.url().endsWith("/api/settings") && r.request().method() === "PUT", { timeout: 15000 }),
-    page.click("#save-settings-button"),
-  ]);
+  const saveDashOnlyResp = await saveSettings();
   check("mode: dashboard-only save succeeds", saveDashOnlyResp.ok(), `HTTP ${saveDashOnlyResp.status()}`);
   // In dashboard-only mode, direct external API calls (without the browser's UI token) return HTTP 403!
   const blockedResp = await fetch(`${base}/api/settings`);
   check("mode: dashboard-only blocks external /api/settings with 403", blockedResp.status === 403, `HTTP ${blockedResp.status}`);
   await page.selectOption("#daemon-mode", "full");
-  const [saveFullResp] = await Promise.all([
-    page.waitForResponse((r) => r.url().endsWith("/api/settings") && r.request().method() === "PUT", { timeout: 15000 }),
-    page.click("#save-settings-button"),
-  ]);
+  const saveFullResp = await saveSettings();
   check("mode: restore full save succeeds", saveFullResp.ok(), `HTTP ${saveFullResp.status()}`);
   const restored = await (await fetch(`${base}/api/settings`)).json();
   check("mode: restored to full via GUI", restored.mode === "full" && restored.interfaces?.externalApiEnabled === true);
@@ -285,8 +307,21 @@ try {
   check("settings: dialog closes", !(await page.isVisible("#settings-dialog[open]")));
 
   check("no uncaught page errors", pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));
-  check("no console errors", consoleErrors.length === 0, consoleErrors.slice(0, 3).join(" | "));
-  check("no failed API/asset responses", badResponses.length === 0, badResponses.slice(0, 5).join(" | "));
+  // Exempt only the exact, structured first-save challenge and at most its one
+  // Chromium resource diagnostic. A second 401 or any other failed call fails.
+  let allowedChallengeConsole = false;
+  const unexpectedConsoleErrors = consoleErrors.filter(({ text, url }) => {
+    if (!allowedChallengeConsole && expectedTokenChallenge && url === expectedTokenChallenge.url()
+      && text === "Failed to load resource: the server responded with a status of 401 (Unauthorized)") {
+      allowedChallengeConsole = true;
+      return false;
+    }
+    return true;
+  });
+  const unexpectedResponses = badResponses.filter((response) => response !== expectedTokenChallenge);
+  check("no console errors", unexpectedConsoleErrors.length === 0, unexpectedConsoleErrors.slice(0, 3).map((m) => m.text).join(" | "));
+  check("no failed API/asset responses", unexpectedResponses.length === 0,
+    unexpectedResponses.slice(0, 5).map((r) => `${r.status()} ${r.request().method()} ${r.url()}`).join(" | "));
 } catch (error) {
   check("QA script completed without exception", false, error instanceof Error ? error.stack ?? error.message : String(error));
 } finally {
@@ -294,7 +329,7 @@ try {
   daemon.kill("SIGTERM");
   await new Promise((r) => setTimeout(r, 800));
   if (failures.length > 0) {
-    console.log(`\n--- daemon log ---\n${daemonLog.slice(-3000)}`);
+    console.log(`\n--- daemon log ---\n${redactToken(daemonLog.slice(-3000))}`);
   }
   rmSync(home, { recursive: true, force: true });
   console.log(`\n${passes.length} passed, ${failures.length} failed. Screenshots: ${shotDir}`);

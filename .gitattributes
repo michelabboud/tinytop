@@ -1,0 +1,3 @@
+# Keep the bundled skill byte-identical to its source on Windows.
+agent/assets/SKILL.md text eol=lf
+skills/tinytop/SKILL.md text eol=lf

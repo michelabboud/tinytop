@@ -10,11 +10,11 @@ This guide documents the local HTTP APIs used by TinyTop.
 | Rust collector/dashboard daemon on native Windows | `http://127.0.0.1:4275` | Browser dashboard, local API clients, MCP `2026-07-28` (`/mcp`) |
 | Headless writer (`tinytop serve-writer`) | `http://127.0.0.1:4276` | Headless collector/API without embedded dashboard HTML |
 
-Most TinyTop APIs are `GET` requests. `PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`, and `POST /mcp` are the supported write/RPC endpoints. Unsupported methods return JSON errors with HTTP `405`.
+Most TinyTop APIs are `GET` requests. `PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`, and `POST /mcp` are the supported write/RPC endpoints. Legacy `GET /snapshot/collect` also writes a sample and uses the write safeguards below. Unsupported methods return JSON errors with HTTP `405`.
 
-Every route checks `Host`: it must be `localhost`, a `127.x` address, `[::1]`, or a name listed with `--allowed-host` / `TINYTOP_ALLOWED_HOSTS`. A write that carries an `Origin` must come from one of those too. Anything else returns HTTP `403`, and the message says which of the two was refused. A browser behind a reverse proxy sends the public name as `Origin`, so changing settings there needs that name listed whatever `Host` the proxy sends. `--allow-remote` skips both checks (ADR 0044).
+Every route checks `Host`: it must be `localhost`, a `127.x` address, `[::1]`, or a name listed with `--allowed-host` / `TINYTOP_ALLOWED_HOSTS`. A write that carries an `Origin`, including legacy `GET /snapshot/collect`, must come from one of those too. Anything else returns HTTP `403`, and the message says which of the two was refused. A browser behind a reverse proxy sends the public name as `Origin`, so changing settings there needs that name listed whatever `Host` the proxy sends. `--allow-remote` skips both checks but still requires the settings token on protected routes (ADRs 0044, 0049).
 
-The four routes that change settings or make the daemon send something (`PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`) need the settings token in an `X-TinyTop-Token` header. `tinytop token` prints it on the machine that runs the daemon. Without it they return HTTP `401`:
+The five routes that change settings, store a sample or make the daemon send something (`PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`, `GET /snapshot/collect`) need the settings token in an `X-TinyTop-Token` header. `tinytop token` prints it on the machine that runs the daemon. Without it they return HTTP `401`:
 
 ```json
 { "error": "This request needs the settings token. …", "code": "settings_token_required" }
@@ -28,7 +28,9 @@ tinytop token --header | curl -fsS -X POST http://127.0.0.1:4274/api/export/test
 
 The token is stored in `<database>.token`, for example `~/.local/share/tinytop/history.sqlite.token`, readable only by its owner, and stays the same across restarts. Delete the file and restart the daemon to get a new one.
 
-When the daemon has no usable token, the four routes return HTTP `503` with `"code": "settings_token_unavailable"` and the reason in `error`, for example that the file could not be created. A database in memory (`--sqlite sqlite::memory:`) has no file to keep a token beside, so its settings can't be changed over HTTP; start the daemon with a database file to get a token (ADR 0046).
+The dashboard keeps an entered token only in the current page's memory; reloading or opening another page asks again on its first protected action. It removes the obsolete `tinytop.settingsToken` local-storage entry without reading it, leaving browser preferences intact. If browser policy blocks removal, a fixed browser-console warning asks you to clear that origin's site data (ADR 0049).
+
+When the daemon has no usable token, the five routes return HTTP `503` with `"code": "settings_token_unavailable"` and the reason in `error`, for example that the file could not be created. A database in memory (`--sqlite sqlite::memory:`) has no file to keep a token beside, so these HTTP writes are unavailable; start the daemon with a database file to get a token (ADR 0046). The timer still collects directly, and read-only routes remain available under their usual policy.
 
 ## Dashboard-Only Mode & Interface Controls
 
@@ -520,6 +522,7 @@ The Settings dialog separates browser-local choices from daemon defaults:
 | Scope | Storage |
 | --- | --- |
 | Active theme, graph mode, history window, visible series, process table state, filesystem system-mount toggle, and last section for this browser | `localStorage` |
+| Settings token for protected HTTP actions | Current page memory only; never browser storage |
 | Default theme, graph mode, refresh interval, retention/rollup defaults, target DB budget, warning/critical thresholds, and enabled sections | SQLite `app_settings` |
 
 ### POST /api/settings/import
@@ -529,6 +532,8 @@ Validates and applies a versioned settings envelope. With `?dryRun=true`, the en
 ### GET /api/history
 
 Returns persisted recent history. The Rust daemon assembles each snapshot from typed tables; the legacy Bun collector remains a separate legacy runtime. The query parameters bound the read result only; they do not prune SQLite history.
+
+On the Rust daemon this route and its `/history` alias only read persisted samples, including when no time bounds are supplied. An empty database or requested window returns HTTP `200` with `{"samples":[]}` without collecting or storing a snapshot. HEAD has the same read-only behavior and returns no body. This replaces the older relative-window fallback that collected on an empty result. The sampler continues collecting on startup and its timer; clients that need an immediate stored observation can use the authorized `GET /snapshot/collect` route.
 
 The dashboard timeline uses explicit `since_ms` and `until_ms` bounds for its Live, 15m, and 1h raw-snapshot presets. The 6h, 24h, 7d, 30d, 90d, 1y, and All presets use one `/api/history/points?source=auto&limit=10000` request so the server selects the finest retained tier that fits the complete range.
 
@@ -540,6 +545,7 @@ Query parameters:
 | `window_seconds` | integer | collector default `300` | Relative time window when `since_ms` is absent |
 | `since_ms` | integer | derived from `window_seconds` | Inclusive Unix epoch millisecond lower bound |
 | `until_ms` | integer | none | Inclusive Unix epoch millisecond upper bound |
+| `includeSensors` | boolean | `true` | Rust daemon: explicit `false` omits the `sensors` property from each response snapshot; `include_sensors` is an alias |
 
 Example:
 
@@ -563,6 +569,12 @@ Response:
 ```
 
 Samples are returned oldest first.
+
+The Rust daemon's legacy `/history` alias accepts the same parameters. Omitted or `includeSensors=true` preserves sensor readings and existing response behavior. Use `includeSensors=false` when the client does not need historic thermals; the dashboard keeps its readings for history scrubbing. This controls response bytes only: sensor collection, stored history, database assembly, exports, `/api/history/sensors`, and all other snapshot fields are unchanged. Hosts with no stored sensor readings have no bytes to omit. Boolean values must be exactly `true` or `false`; invalid values or repeated spellings of this parameter return HTTP `400`. The legacy Bun runtime does not implement this opt-out.
+
+```bash
+curl -fsS 'http://127.0.0.1:4274/api/history?limit=120&window_seconds=300&includeSensors=false'
+```
 
 Retention note: The API default window is 300 seconds when no explicit window is supplied. In Rust, `/api/history` is assembled from typed tables and returns assembleable L1 rows through the ladder horizon; assembled samples carry the GPU rows stored for the same capture. `retentionHours` is only the derived L1 compatibility mirror. Each sample's `snapshot.processes` holds the process objects described under `GET /api/snapshot` ("The process object"), with `swapBytes`, `cpuRank` and `memoryRank` as stored for that capture; a capture written before schema v6 has `cpuRank` on every row and no `memoryRank` or `swapBytes`. History snapshots omit `cpu.times` and every `pressure.*.{some,full}` line. `load.runnable`, `load.totalThreads`, and `load.lastPid` are absent keys—not `null`—when the collector has no source. The legacy Bun split path keeps raw SQLite rows until manual archive/reset.
 
@@ -945,11 +957,17 @@ Uses the same handler and in-memory rule as `/api/snapshot`: it returns the late
 
 ### GET /snapshot/collect
 
-Collects a new live snapshot, stores it in SQLite, and returns it. The collector timer uses this route internally.
+Collects a new live snapshot, stores it in SQLite, and returns it. On the Rust daemon this legacy GET requires `X-TinyTop-Token` and the write Origin policy; rejected requests do not collect or store anything. The GET method and snapshot response are retained for compatibility. The collector timer calls the collection code directly, without HTTP authentication.
+
+```bash
+tinytop token --header | curl -fsS http://127.0.0.1:4274/snapshot/collect -H @-
+```
 
 ### GET /history
 
 Returns persisted samples from SQLite. Query parameters match dashboard `/api/history`.
+
+On the Rust daemon, an empty database or requested window returns `{"samples":[]}`. Default and relative-window requests do not trigger collection; HEAD is read-only as well. Use the authorized `/snapshot/collect` route for an immediate stored observation.
 
 On the Rust daemon, the `processes` of all three routes are the process objects described under `GET /api/snapshot` ("The process object"): between N and 2N rows with `swapBytes`, `cpuRank` and `memoryRank`. The legacy Bun collector's rows carry none of the three.
 

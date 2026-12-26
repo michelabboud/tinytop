@@ -65,6 +65,8 @@ All tools declare `readOnlyHint: true`, `destructiveHint: false`, `idempotentHin
 | `get_history_markers` | Timeline events (`daemonStart`, `settingsChange`, `diskPressure`, `diskRecovered`, `migration`, coverage gaps) |
 | `get_health` | Daemon version, OS/arch, SQLite coverage, retention tiers, disk-budget pressure, sampler health, alerts, and OTel status |
 
+The three history tools read stored observations and events directly. A history query never collects or stores a new snapshot to fill an empty result; live snapshot collection in standalone mode remains a separate behavior.
+
 ### Resources
 
 - `tinytop://snapshot` (`application/json`) — Current live workstation snapshot

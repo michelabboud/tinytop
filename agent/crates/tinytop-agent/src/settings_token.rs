@@ -5,7 +5,7 @@
 //! that file is the proof that the caller may change this machine's settings.
 
 use std::{
-    fs::{self, File, OpenOptions},
+    fs,
     hash::{BuildHasher, Hasher, RandomState},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -13,6 +13,8 @@ use std::{
 };
 
 use axum::http::HeaderMap;
+#[cfg(not(windows))]
+use std::fs::{File, OpenOptions};
 use tinytop_store::{database_path_from_url, inspect_database_path};
 
 pub(crate) const SETTINGS_TOKEN_HEADER: &str = "X-TinyTop-Token";
@@ -69,8 +71,11 @@ impl SettingsToken {
         let describe = |error: io::Error| format!("cannot read {}: {error}", path.display());
         check_and_tighten(&path)?;
         let mut value = String::new();
-        File::open(&path)
-            .map_err(describe)?
+        #[cfg(windows)]
+        let file = tinytop_link::windows_private::read(&path);
+        #[cfg(not(windows))]
+        let file = File::open(&path);
+        file.map_err(describe)?
             .take(MAX_FILE_BYTES)
             .read_to_string(&mut value)
             .map_err(describe)?;
@@ -158,14 +163,19 @@ fn next_file_number() -> u64 {
 }
 
 fn write_private_file(path: &Path, value: &str) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)?
+    };
+    #[cfg(windows)]
+    let mut file = tinytop_link::windows_private::create(path)?;
     file.write_all(format!("{value}\n").as_bytes())?;
     file.sync_all()
 }
@@ -187,8 +197,8 @@ fn publish(temporary: &Path, path: &Path) -> io::Result<()> {
 }
 
 /// Refuses a token that somebody else could have put there, and closes one that
-/// others can read. On Windows the file inherits the access rules of the
-/// per-user data directory.
+/// others can read. Windows applies a protected owner-only access list through
+/// the open file handle before reading it.
 fn check_and_tighten(path: &Path) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;

@@ -9,6 +9,8 @@ use sqlx::{AssertSqlSafe, Row};
 
 use crate::{SqliteHistoryStore, StoreError, known_sensor_kinds_sql};
 
+pub(crate) const LAST_COMMITTED_SAMPLE_MS: &str = "lastCommittedSampleMs";
+
 /// What a row measures. `Sensor` and the `Gpu` ones have a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MinuteMetric {
@@ -124,14 +126,29 @@ impl SqliteHistoryStore {
         .await?)
     }
 
-    /// When the newest stored sample was taken. Samples are stored in order and each
-    /// one as a whole, so every minute before this one is complete.
+    /// The largest stored capture timestamp. This can remain ahead of the host
+    /// clock after a rollback, so it does not establish minute completeness.
     pub async fn newest_sample_ms(&self) -> Result<Option<i64>, StoreError> {
         Ok(
             sqlx::query_scalar("SELECT MAX(captured_at_ms) FROM metric_samples")
                 .fetch_one(&self.read_pool)
                 .await?,
         )
+    }
+
+    /// Capture time of the last committed raw sample and one-minute rollup,
+    /// including exact-timestamp replacements after a clock rollback. Unlike a
+    /// maximum, this watermark can move backwards and survives raw retention.
+    /// Databases written before the watermark use their existing raw maximum
+    /// until the next ordinary sample establishes commit order.
+    pub async fn last_committed_sample_ms(&self) -> Result<Option<i64>, StoreError> {
+        if let Some(committed_ms) = self
+            .history_state_get::<i64>(LAST_COMMITTED_SAMPLE_MS)
+            .await?
+        {
+            return Ok(Some(committed_ms));
+        }
+        self.newest_sample_ms().await
     }
 
     /// Everything but the main percentages, which `read_tier_buckets` has, from

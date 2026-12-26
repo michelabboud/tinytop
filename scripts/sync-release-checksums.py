@@ -188,6 +188,7 @@ def main() -> int:
     for filename, content in render_winget_manifests(version, hashes["windows_x86_64"], release_date).items():
         (winget_dir / filename).write_text(content, encoding="utf-8")
 
+    (args.repo_root / "packaging/RELEASE_VERSION").write_text(version + "\n", encoding="utf-8")
     print(f"Synced Homebrew, Scoop, and Winget manifests for v{version}:")
     for key, digest in hashes.items():
         print(f"  {key}: {digest}")

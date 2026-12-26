@@ -186,17 +186,7 @@ impl InterfaceRuntime {
 
 fn generate_ui_session_token() -> String {
     let mut bytes = [0u8; 16];
-    let mut filled = false;
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        if let Ok(mut urandom) = std::fs::File::open("/dev/urandom")
-            && urandom.read_exact(&mut bytes).is_ok()
-        {
-            filled = true;
-        }
-    }
-    if !filled {
+    if getrandom::fill(&mut bytes).is_err() {
         let now_nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -378,6 +368,7 @@ struct SnapshotEnvelope<'a> {
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) collector: Arc<Mutex<NativeCollector>>,
+    pub(crate) completed_captures: Arc<std::sync::Mutex<CaptureCompletion>>,
     collector_config: Arc<Mutex<Option<CollectorConfig>>>,
     pub(crate) store: SqliteHistoryStore,
     dashboard_assets: DashboardAssets,
@@ -386,12 +377,18 @@ pub(crate) struct AppState {
     pub(crate) allow_remote: bool,
     host_guard: Arc<HostGuard>,
     pub(crate) interfaces: Arc<InterfaceRuntime>,
-    /// The token, or why settings cannot be changed over HTTP.
+    /// The token, or why protected HTTP writes are unavailable.
     settings_token: Arc<Result<SettingsToken, String>>,
     pub(crate) otel: Arc<Mutex<OtelStatus>>,
     pub(crate) alerts: Arc<AlertRuntime>,
     pub(crate) latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
     sampler_health: Arc<std::sync::Mutex<SamplerHealthState>>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CaptureCompletion {
+    pub(crate) sequence: u64,
+    pub(crate) captured_at_ms: Option<i64>,
 }
 
 impl AppState {
@@ -449,6 +446,8 @@ struct HistoryParams {
     since_ms: Option<i64>,
     #[serde(alias = "until_ms")]
     until_ms: Option<i64>,
+    #[serde(alias = "include_sensors")]
+    include_sensors: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -714,6 +713,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
     let (latest_snapshot, _) = watch::channel(None);
     let state = AppState {
         collector: Arc::new(Mutex::new(NativeCollector::default())),
+        completed_captures: Arc::new(std::sync::Mutex::new(CaptureCompletion::default())),
         collector_config: Arc::new(Mutex::new(None)),
         store,
         dashboard_assets: options.dashboard_assets.clone(),
@@ -779,9 +779,11 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             shutdown_rx.clone(),
         ),
         spawn_auto_export_loop_with_shutdown(state.clone(), shutdown_rx.clone()),
-        crate::hub_link::spawn(
+        crate::hub_link::spawn_with_collector(
             state.store.clone(),
             state.latest_snapshot.subscribe(),
+            state.collector.clone(),
+            state.completed_captures.clone(),
             shutdown_rx,
         ),
     ];
@@ -809,7 +811,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
                 token.path.display()
             ),
             Err(reason) => {
-                eprintln!("tinytop: settings cannot be changed over HTTP: {reason}");
+                eprintln!("tinytop: protected HTTP writes are unavailable: {reason}");
             }
         }
 
@@ -851,7 +853,10 @@ fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/snapshot/latest", get(latest_snapshot))
-        .route("/snapshot/collect", get(collect_snapshot))
+        .route(
+            "/snapshot/collect",
+            get(collect_snapshot).route_layer(needs_token.clone()),
+        )
         .route("/history", get(history))
         .route("/version", get(version))
         .route("/api/version", get(version))
@@ -923,7 +928,14 @@ async fn enforce_host_guard(
     request: Request,
     next: Next,
 ) -> Response {
-    match state.host_guard.check(request.method(), request.headers()) {
+    // The legacy collection GET (including its implicit HEAD) writes a sample.
+    // Apply the same Origin policy as writes without changing its HTTP method.
+    let guard_method = if request.uri().path() == "/snapshot/collect" {
+        &axum::http::Method::POST
+    } else {
+        request.method()
+    };
+    match state.host_guard.check(guard_method, request.headers()) {
         Ok(()) => next.run(request).await,
         Err(refusal) => no_store((
             StatusCode::FORBIDDEN,
@@ -934,8 +946,8 @@ async fn enforce_host_guard(
     }
 }
 
-/// Guards the routes that change settings or make the daemon send data to a
-/// configured address. `code` lets the dashboard tell this refusal from the 401
+/// Guards the routes that change settings, store a sample or make the daemon
+/// send data to a configured address. `code` distinguishes this from the 401
 /// of a proxy in front of the daemon.
 async fn require_settings_token(
     State(state): State<AppState>,
@@ -949,7 +961,7 @@ async fn require_settings_token(
             return no_store((
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({
-                    "error": format!("Settings cannot be changed over HTTP: {reason}. Restart TinyTop after fixing this."),
+                    "error": format!("Protected HTTP writes are unavailable: {reason}. Restart TinyTop after fixing this."),
                     "code": "settings_token_unavailable",
                 })),
             ));
@@ -1199,7 +1211,12 @@ async fn history(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
 ) -> Result<Response, ServeError> {
-    let mut samples = read_history_with_backfill(&state, params).await?;
+    let mut samples = state.store.read_history(history_query(params)).await?;
+    if params.include_sensors == Some(false) {
+        for sample in &mut samples {
+            sample.snapshot.sensors.clear();
+        }
+    }
     if state.interfaces.redacts_commands() {
         redact_samples(&mut samples);
     }
@@ -1634,41 +1651,45 @@ fn bytes_response(bytes: impl Into<axum::body::Body>, content_type: &'static str
     response
 }
 
-async fn read_history_with_backfill(
-    state: &AppState,
-    params: HistoryParams,
-) -> Result<Vec<HistorySample>, ServeError> {
-    let should_backfill = should_backfill_empty_history(&params);
-    let mut samples = state.store.read_history(history_query(params)).await?;
-    if samples.is_empty() && should_backfill {
-        collect_and_store(state).await?;
-        samples = state.store.read_history(history_query(params)).await?;
-    }
-    Ok(samples)
-}
-
-fn should_backfill_empty_history(params: &HistoryParams) -> bool {
-    params.since_ms.is_none() && params.until_ms.is_none()
-}
-
 pub(crate) async fn collect_and_store(state: &AppState) -> Result<HistorySample, ServeError> {
     let tick_started = std::time::Instant::now();
-    let snapshot = {
-        let mut collector = state.collector.lock().await;
-        collector.collect()?
-    };
-    let captured_at_ms = now_ms()?;
-    state
-        .latest_snapshot
-        .send_replace(Some(Arc::new(snapshot.clone())));
-    let sample = state
-        .store
-        .insert_snapshot(captured_at_ms, &snapshot)
-        .await
-        .map_err(ServeError::from)?;
+    // Acquire before spawning so cancellation removes a queued request instead
+    // of leaving behind an owned task waiting to collect.
+    let mut collector = state.collector.clone().lock_owned().await;
+    let capture_state = state.clone();
+    // A cancelled HTTP/sampler caller must not drop the capture guard while
+    // SQLite can still finish its commit. The owned task drains that operation.
+    let (sample, snapshot, captured_at_ms) = tokio::spawn(async move {
+        let snapshot = collector.collect()?;
+        let captured_at_ms = now_ms()?;
+        capture_state
+            .latest_snapshot
+            .send_replace(Some(Arc::new(snapshot.clone())));
+        let sample = capture_state
+            .store
+            .insert_snapshot(captured_at_ms, &snapshot)
+            .await
+            .map_err(ServeError::from)?;
+        {
+            let mut completed = capture_state
+                .completed_captures
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            completed.sequence = completed.sequence.wrapping_add(1);
+            completed.captured_at_ms = Some(captured_at_ms);
+        }
+        let tick_duration_ms = tick_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        capture_state.record_tick_health(captured_at_ms, tick_duration_ms);
+        // Reconfiguration acquires collector_config before collector. Release
+        // this guard before returning to that path to retain its lock order.
+        drop(collector);
+        Ok::<_, ServeError>((sample, snapshot, captured_at_ms))
+    })
+    .await
+    .map_err(|error| {
+        ServeError::Io(io::Error::other(format!("collection task failed: {error}")))
+    })??;
     configure_collector_if_changed(state).await;
-    let tick_duration_ms = tick_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-    state.record_tick_health(captured_at_ms, tick_duration_ms);
     match state.store.get_settings().await {
         Ok(settings) => state
             .alerts
@@ -2637,6 +2658,7 @@ impl From<HistoryMarkersParams> for HistoryParams {
             window_seconds: params.window_seconds,
             since_ms: params.since_ms,
             until_ms: params.until_ms,
+            include_sensors: None,
         }
     }
 }
@@ -2778,9 +2800,27 @@ fn shutdown_signal() -> impl Future<Output = ()> {
     }
 }
 
-/// Unlike the one above, this listens from the first `await`, so a stop in the
-/// moment before that is not a clean one.
-#[cfg(not(unix))]
+/// Register synchronously, as on Unix, before the daemon announces readiness.
+#[cfg(windows)]
+fn shutdown_signal() -> impl Future<Output = ()> {
+    let signal = match tokio::signal::windows::ctrl_c() {
+        Ok(signal) => Some(signal),
+        Err(error) => {
+            eprintln!("failed to listen for Ctrl+C shutdown signal: {error}");
+            None
+        }
+    };
+    async move {
+        match signal {
+            Some(mut signal) => {
+                signal.recv().await;
+            }
+            None => std::future::pending().await,
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 async fn shutdown_signal() {
     if let Err(error) = tokio::signal::ctrl_c().await {
         eprintln!("failed to listen for Ctrl+C shutdown signal: {error}");
@@ -2794,6 +2834,7 @@ impl Default for HistoryParams {
             window_seconds: Some(DEFAULT_WINDOW_SECONDS),
             since_ms: None,
             until_ms: None,
+            include_sensors: None,
         }
     }
 }
@@ -3078,6 +3119,7 @@ pub(crate) mod tests {
         let collector = NativeCollector::default();
         let state = AppState {
             collector: Arc::new(Mutex::new(collector)),
+            completed_captures: Arc::new(std::sync::Mutex::new(CaptureCompletion::default())),
             collector_config: Arc::new(Mutex::new(None)),
             store,
             dashboard_assets: DashboardAssets::Disabled,
@@ -3140,13 +3182,20 @@ pub(crate) mod tests {
     }
 
     async fn request_json(app: Router, uri: &str) -> (StatusCode, JsonValue) {
+        request_json_with_token(app, uri, None).await
+    }
+
+    async fn request_json_with_token(
+        app: Router,
+        uri: &str,
+        token: Option<&str>,
+    ) -> (StatusCode, JsonValue) {
+        let mut request = Request::builder().uri(uri);
+        if let Some(token) = token {
+            request = request.header(SETTINGS_TOKEN_HEADER, token);
+        }
         let response = app
-            .oneshot(
-                Request::builder()
-                    .uri(uri)
-                    .body(Body::empty())
-                    .expect("request should build"),
-            )
+            .oneshot(request.body(Body::empty()).expect("request should build"))
             .await
             .expect("router request should complete");
         let status = response.status();
@@ -3404,6 +3453,289 @@ pub(crate) mod tests {
         assert_eq!(
             body,
             json!({ "error": "sinceMs must be less than or equal to untilMs; observed sinceMs=200, untilMs=100" })
+        );
+    }
+
+    #[tokio::test]
+    async fn history_reads_do_not_collect_for_empty_relative_or_absolute_windows() {
+        // Break caught: unauthenticated GET/HEAD starts collection and writes a
+        // sample when the requested history range contains no persisted rows.
+        let (_fixture, state) = test_state("read-only-empty-history").await;
+        for stored_samples in [0, 1] {
+            if stored_samples == 1 {
+                insert_fixture_snapshot(&state.store, 1).await;
+            }
+            // A history read must not need the native collector. Holding it
+            // makes the former implicit collection fail deterministically.
+            let _collector = state.collector.lock().await;
+            for path in ["/api/history", "/history"] {
+                for query in [
+                    "",
+                    "?limit=2",
+                    "?windowSeconds=300&includeSensors=false",
+                    "?window_seconds=300&include_sensors=false",
+                    "?sinceMs=2&untilMs=3",
+                ] {
+                    for method in ["GET", "HEAD"] {
+                        let uri = format!("{path}{query}");
+                        let response = tokio::time::timeout(
+                            Duration::from_millis(500),
+                            router(state.clone()).oneshot(
+                                Request::builder()
+                                    .method(method)
+                                    .uri(&uri)
+                                    .body(Body::empty())
+                                    .expect("request"),
+                            ),
+                        )
+                        .await
+                        .expect("history reads must not wait for the collector")
+                        .expect("response");
+                        assert_eq!(response.status(), StatusCode::OK, "{method} {uri}");
+                        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+                        let bytes = response
+                            .into_body()
+                            .collect()
+                            .await
+                            .expect("response body")
+                            .to_bytes();
+                        if method == "HEAD" {
+                            assert!(bytes.is_empty(), "HEAD {uri}");
+                        } else {
+                            let body: JsonValue = serde_json::from_slice(&bytes).expect("JSON");
+                            assert_eq!(body, json!({ "samples": [] }), "GET {uri}");
+                        }
+                        assert!(state.latest_snapshot.borrow().is_none());
+                        assert!(state.sampler_health_snapshot().last_sample_at_ms.is_none());
+                        assert_eq!(
+                            state.store.stats().await.expect("stats").sample_count,
+                            stored_samples,
+                            "{method} {uri} must not insert a sample"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn history_reads_via_mcp_do_not_collect_or_store_on_empty_history() {
+        // MCP's read-only history tools must not acquire the collector or fill
+        // the database merely because there are no observations to return.
+        let (_fixture, state) = test_state("read-only-empty-mcp-history").await;
+        let before = state.store.stats().await.expect("stats").sample_count;
+        let _collector = state.collector.lock().await;
+        for (tool, rows_key) in [
+            ("get_history_points", "points"),
+            ("get_history_sensors", "readings"),
+            ("get_history_markers", "markers"),
+        ] {
+            let response = tokio::time::timeout(
+                Duration::from_millis(500),
+                router(state.clone()).oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/mcp")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            serde_json::to_vec(&json!({
+                                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                "params": { "name": tool, "arguments": {} }
+                            }))
+                            .expect("MCP request JSON"),
+                        ))
+                        .expect("request"),
+                ),
+            )
+            .await
+            .expect("MCP history reads must not wait for the collector")
+            .expect("response");
+            assert_eq!(response.status(), StatusCode::OK, "{tool}");
+            let bytes = response
+                .into_body()
+                .collect()
+                .await
+                .expect("response body")
+                .to_bytes();
+            let body: JsonValue = serde_json::from_slice(&bytes).expect("MCP response JSON");
+            assert_eq!(body["result"]["isError"], false, "{tool}: {body}");
+            assert_eq!(
+                body["result"]["structuredContent"][rows_key],
+                json!([]),
+                "{tool}: {body}"
+            );
+            assert!(state.latest_snapshot.borrow().is_none());
+            assert!(state.sampler_health_snapshot().last_sample_at_ms.is_none());
+            assert_eq!(
+                state.store.stats().await.expect("stats").sample_count,
+                before
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn history_sensor_omission_is_explicit_and_preserves_stored_readings() {
+        // Break caught: a payload optimization changes default/legacy thermals,
+        // clears another snapshot field, or removes stored sensor readings.
+        let (_fixture, state) = test_state("history-sensor-omission").await;
+        let mut sample = insert_fixture_snapshot(&state.store, 1_000).await;
+        sample.snapshot.sensors = synthetic_history_sensors(2);
+        for captured_at_ms in [2_000, 3_000] {
+            state
+                .store
+                .insert_snapshot(captured_at_ms, &sample.snapshot)
+                .await
+                .expect("sensor fixture should insert");
+        }
+
+        for path in ["/api/history", "/history"] {
+            let base = format!("{path}?sinceMs=2000&untilMs=3000&limit=2");
+            let (status, default_body) = request_json(router(state.clone()), &base).await;
+            assert_eq!(status, StatusCode::OK);
+            let samples = default_body["samples"].as_array().expect("history samples");
+            assert_eq!(samples.len(), 2);
+            assert_eq!(samples[0]["capturedAtMs"], 2_000);
+            assert_eq!(samples[1]["capturedAtMs"], 3_000);
+            for sample in samples {
+                assert_eq!(sample["snapshot"]["sensors"].as_array().unwrap().len(), 2);
+            }
+            let (status, explicit_body) = request_json(
+                router(state.clone()),
+                &format!("{base}&includeSensors=true"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(explicit_body, default_body);
+
+            let mut expected = default_body.clone();
+            for sample in expected["samples"].as_array_mut().unwrap() {
+                sample["snapshot"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("sensors");
+            }
+            for parameter in ["includeSensors=false", "include_sensors=false"] {
+                let (status, omitted_body) =
+                    request_json(router(state.clone()), &format!("{base}&{parameter}")).await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(omitted_body, expected, "{path}: {parameter}");
+            }
+            let (status, after_body) = request_json(router(state.clone()), &base).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(after_body, default_body, "omission must be response-local");
+        }
+
+        let (status, sensors) = request_json(
+            router(state),
+            "/api/history/sensors?sinceMs=2000&untilMs=3000",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(sensors["sensors"].as_array().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn history_sensor_omission_rejects_invalid_and_duplicate_booleans() {
+        // Break caught: a misspelled/ambiguous opt-out silently changes a response.
+        let (_fixture, state) = test_state("history-sensor-invalid-query").await;
+        for path in ["/api/history", "/history"] {
+            for parameter in [
+                "includeSensors=0",
+                "includeSensors=FALSE",
+                "includeSensors=",
+                "includeSensors=true&includeSensors=false",
+                "includeSensors=true&include_sensors=false",
+            ] {
+                let response = router(state.clone())
+                    .oneshot(
+                        Request::builder()
+                            .uri(format!("{path}?sinceMs=2000&untilMs=3000&{parameter}"))
+                            .body(Body::empty())
+                            .expect("request"),
+                    )
+                    .await
+                    .expect("response");
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{parameter}");
+            }
+        }
+    }
+
+    fn synthetic_history_sensors(count: usize) -> Vec<tinytop_types::SensorReading> {
+        (0..count)
+            .map(|index| tinytop_types::SensorReading {
+                stable_id: format!("synthetic-coretemp-0-temp{index}"),
+                chip: "synthetic-coretemp".to_string(),
+                kind: tinytop_types::SensorKind::Temp,
+                label: format!("Core {index}"),
+                value: 50.0 + index as f64 / 2.0,
+                max: Some(90.0),
+                crit: Some(100.0),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "bounded synthetic response profile; run explicitly with --ignored --nocapture"]
+    async fn history_sensor_payload_profile() {
+        const SAMPLES: usize = 120;
+        const SENSORS: usize = 32;
+        const REPETITIONS: usize = 7;
+
+        async fn measure(app: Router, uri: &str) -> (usize, Duration) {
+            let started = Instant::now();
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = response
+                .into_body()
+                .collect()
+                .await
+                .expect("response body")
+                .to_bytes();
+            (bytes.len(), started.elapsed())
+        }
+
+        let (_fixture, state) = test_state("history-sensor-payload-profile").await;
+        let mut sample = insert_fixture_snapshot(&state.store, 1_000).await;
+        sample.snapshot.sensors = synthetic_history_sensors(SENSORS);
+        for index in 0..SAMPLES {
+            state
+                .store
+                .insert_snapshot(2_000 + index as i64 * 1_500, &sample.snapshot)
+                .await
+                .expect("synthetic sensor sample");
+        }
+        let app = router(state);
+        let default_uri = "/api/history?sinceMs=2000&untilMs=180500&limit=120";
+        let omitted_uri = format!("{default_uri}&includeSensors=false");
+        // Warm both routes once, then alternate the variants to limit order bias.
+        measure(app.clone(), default_uri).await;
+        measure(app.clone(), &omitted_uri).await;
+        let mut defaults = Vec::with_capacity(REPETITIONS);
+        let mut omitted = Vec::with_capacity(REPETITIONS);
+        for _ in 0..REPETITIONS {
+            defaults.push(measure(app.clone(), default_uri).await);
+            omitted.push(measure(app.clone(), &omitted_uri).await);
+        }
+        let default_bytes = defaults[0].0;
+        let omitted_bytes = omitted[0].0;
+        assert!(default_bytes > omitted_bytes);
+        assert!(defaults.iter().all(|(bytes, _)| *bytes == default_bytes));
+        assert!(omitted.iter().all(|(bytes, _)| *bytes == omitted_bytes));
+        defaults.sort_by_key(|(_, elapsed)| *elapsed);
+        omitted.sort_by_key(|(_, elapsed)| *elapsed);
+        eprintln!(
+            "history sensor payload profile: samples={SAMPLES} sensors_per_sample={SENSORS} repetitions={REPETITIONS} default_bytes={default_bytes} omitted_bytes={omitted_bytes} reduction_percent={:.2} default_median_ms={:.3} omitted_median_ms={:.3}; store assembly included",
+            100.0 * (default_bytes - omitted_bytes) as f64 / default_bytes as f64,
+            defaults[REPETITIONS / 2].1.as_secs_f64() * 1_000.0,
+            omitted[REPETITIONS / 2].1.as_secs_f64() * 1_000.0,
         );
     }
 
@@ -4348,6 +4680,78 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn cancelled_collection_keeps_the_capture_guard_until_insert_finishes() {
+        let (_fixture, state) = test_state("cancelled-capture-commit").await;
+        let held_writer = state
+            .store
+            .acquire_writer_for_test()
+            .await
+            .expect("hold writer");
+        let caller_state = state.clone();
+        let caller = tokio::spawn(async move { collect_and_store(&caller_state).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while state.latest_snapshot.borrow().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("captured snapshot published before pending insertion");
+        assert!(state.collector.try_lock().is_err());
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert!(
+            state.collector.try_lock().is_err(),
+            "owned task must retain the guard"
+        );
+        drop(held_writer);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let completed = state
+                    .completed_captures
+                    .lock()
+                    .expect("completion")
+                    .sequence;
+                if completed != 0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("owned insertion drains after caller cancellation");
+        assert_eq!(state.store.stats().await.expect("stats").sample_count, 1);
+        let _released = tokio::time::timeout(Duration::from_secs(2), state.collector.lock())
+            .await
+            .expect("completed insertion releases the guard");
+    }
+
+    #[tokio::test]
+    async fn cancelled_queued_collection_leaves_no_owned_waiter() {
+        let (_fixture, state) = test_state("cancelled-queued-capture").await;
+        let held_capture = state.collector.lock().await;
+        let caller_state = state.clone();
+        let caller = tokio::spawn(async move { collect_and_store(&caller_state).await });
+        tokio::task::yield_now().await;
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        drop(held_capture);
+        tokio::task::yield_now().await;
+        let _released = tokio::time::timeout(Duration::from_secs(2), state.collector.lock())
+            .await
+            .expect("a cancelled queued caller leaves no capture worker");
+        assert!(state.latest_snapshot.borrow().is_none());
+        assert_eq!(
+            state
+                .completed_captures
+                .lock()
+                .expect("completion")
+                .sequence,
+            0
+        );
+        assert_eq!(state.store.stats().await.expect("stats").sample_count, 0);
+    }
+
+    #[tokio::test]
     async fn latest_snapshot_is_published_by_collect_and_store() {
         // Break caught: the exporter watch channel is not updated before persistence work.
         let (_fixture, state) = test_state("latest-snapshot-watch").await;
@@ -4761,6 +5165,7 @@ pub(crate) mod tests {
             let mut collector = state.collector.lock().await;
             let mut disks = vec![
                 tinytop_collectors::linux::DiskEntry {
+                    read_only: false,
                     name: "/dev/sdd".to_string(),
                     fs_type: "ext4".to_string(),
                     mount: std::path::PathBuf::from("/"),
@@ -4768,6 +5173,7 @@ pub(crate) mod tests {
                     available_bytes: 36_507_222_016,
                 },
                 tinytop_collectors::linux::DiskEntry {
+                    read_only: false,
                     name: "C:\\".to_string(),
                     fs_type: "9p".to_string(),
                     mount: std::path::PathBuf::from("/mnt/c"),
@@ -4777,6 +5183,7 @@ pub(crate) mod tests {
             ];
             disks.extend(
                 (0..3_000).map(|index| tinytop_collectors::linux::DiskEntry {
+                    read_only: false,
                     name: "/dev/sdd".to_string(),
                     fs_type: "ext4".to_string(),
                     mount: std::path::PathBuf::from(format!(
@@ -5369,7 +5776,12 @@ pub(crate) mod tests {
             let (status, body) = put_json(router(state.clone()), "/api/settings", document).await;
             assert_eq!(status, StatusCode::OK, "{body}");
             for _ in 0..60 {
-                let (status, body) = request_json(router(state.clone()), "/snapshot/collect").await;
+                let (status, body) = request_json_with_token(
+                    router(state.clone()),
+                    "/snapshot/collect",
+                    Some(TEST_SETTINGS_TOKEN),
+                )
+                .await;
                 assert_eq!(status, StatusCode::OK, "{body}");
                 let body = body.to_string();
                 assert!(!redact || !body.contains(&secret), "the secret got out");
@@ -5382,6 +5794,123 @@ pub(crate) mod tests {
         };
         collect_until(false, format!("{flag} {secret}")).await;
         collect_until(true, format!("{flag} [redacted]")).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_collect_requires_a_token_and_a_permitted_origin_before_collecting() {
+        let (_fixture, state) = test_state("collect-write-guard").await;
+        let before = state.store.stats().await.expect("stats").sample_count;
+        for (method, uri, token, origin, expected) in [
+            (
+                "GET",
+                "/snapshot/collect",
+                None,
+                None,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "GET",
+                "/snapshot/collect?compatibility=true",
+                Some("wrong"),
+                None,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "HEAD",
+                "/snapshot/collect",
+                None,
+                None,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "GET",
+                "/snapshot/collect",
+                Some(TEST_SETTINGS_TOKEN),
+                Some("https://foreign.example"),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "GET",
+                "/snapshot/collect",
+                Some(TEST_SETTINGS_TOKEN),
+                Some("null"),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::HOST, "127.0.0.1:4274")
+                .header(UI_TOKEN_HEADER, state.interfaces.ui_token());
+            if let Some(token) = token {
+                request = request.header(SETTINGS_TOKEN_HEADER, token);
+            }
+            if let Some(origin) = origin {
+                request = request.header(header::ORIGIN, origin);
+            }
+            let response = router(state.clone())
+                .oneshot(request.body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), expected, "{method} {uri} {origin:?}");
+            assert!(state.latest_snapshot.borrow().is_none());
+            assert_eq!(
+                state.store.stats().await.expect("stats").sample_count,
+                before,
+                "a refused collection must not write history"
+            );
+        }
+
+        let response = router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/snapshot/collect?compatibility=true")
+                    .header(header::HOST, "localhost:4274")
+                    .header(header::ORIGIN, "http://localhost:4274")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.expect("body");
+        let snapshot: JsonValue = serde_json::from_slice(&bytes.to_bytes()).expect("snapshot JSON");
+        assert!(
+            snapshot["cpu"].is_object(),
+            "the legacy response remains a snapshot"
+        );
+        assert!(state.latest_snapshot.borrow().is_some());
+        assert_eq!(
+            state.store.stats().await.expect("stats").sample_count,
+            before + 1
+        );
+
+        // Reading that stored snapshot still needs no write credential.
+        for uri in ["/api/snapshot", "/snapshot/latest", "/history"] {
+            let (status, body) = request_json(router(state.clone()), uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn allow_remote_does_not_remove_collection_authentication() {
+        let (_fixture, mut state) = test_state("collect-remote-token").await;
+        state.host_guard = Arc::new(HostGuard::new(true, Vec::new()));
+        let response = router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/snapshot/collect")
+                    .header(header::HOST, "foreign.example")
+                    .header(header::ORIGIN, "https://foreign.example")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(state.store.stats().await.expect("stats").sample_count, 0);
+        assert!(state.latest_snapshot.borrow().is_none());
     }
 
     #[tokio::test]
@@ -5450,6 +5979,7 @@ pub(crate) mod tests {
             ("GET", "/api/settings/export", StatusCode::OK),
             ("DELETE", "/api/settings", StatusCode::METHOD_NOT_ALLOWED),
             ("GET", "/api/alerts/test", StatusCode::METHOD_NOT_ALLOWED),
+            ("POST", "/snapshot/collect", StatusCode::METHOD_NOT_ALLOWED),
             ("POST", "/api/missing", StatusCode::NOT_FOUND),
         ] {
             let (status, body) = send(method, uri, None).await;
@@ -5478,6 +6008,16 @@ pub(crate) mod tests {
         }
         let (status, _) = put_json(router(state.clone()), "/api/settings", json!({})).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let (status, body) = request_json_with_token(
+            router(state.clone()),
+            "/snapshot/collect",
+            Some(TEST_SETTINGS_TOKEN),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["code"], "settings_token_unavailable");
+        assert!(state.latest_snapshot.borrow().is_none());
+        assert_eq!(state.store.stats().await.expect("stats").sample_count, 0);
         let (status, _) = request_json(router(state), "/api/settings").await;
         assert_eq!(status, StatusCode::OK, "reading stays open");
     }
@@ -5870,6 +6410,7 @@ pub(crate) mod tests {
             *collector =
                 tinytop_collectors::linux::LinuxCollector::default().with_disk_source(|| {
                     vec![tinytop_collectors::linux::DiskEntry {
+                        read_only: false,
                         name: "/dev/sdd".to_string(),
                         fs_type: "ext4".to_string(),
                         mount: std::path::PathBuf::from("/"),

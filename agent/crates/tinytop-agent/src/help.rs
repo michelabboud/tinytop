@@ -384,6 +384,10 @@ const SECTIONS: &[Section] = &[
                 description: "Send this machine's telemetry to a hub. The line comes from the hub and works once; - reads it from standard input. A running daemon follows within seconds.",
             },
             Row {
+                usage: "tinytop hub adopt [--sqlite PATH] [--json]",
+                description: "Assign a legacy shared hub link explicitly to one database; preserve the original file.",
+            },
+            Row {
                 usage: "tinytop hub status [--sqlite PATH] [--json]",
                 description: "Show which hub this machine reports to, how often, what is sent, and the last problem.",
             },

@@ -1,10 +1,10 @@
 import { describe, expect, test } from "./harness.ts";
 import { readFileSync } from "node:fs";
 
-const VERSION = readFileSync("VERSION", "utf8").trim();
+const VERSION = readFileSync("packaging/RELEASE_VERSION", "utf8").trim();
 
 describe("cross-platform packaging manifests (Track 4D)", () => {
-  test("Scoop manifest is valid JSON matching VERSION and Windows release asset", () => {
+  test("Scoop manifest is valid JSON matching the published binary version and Windows release asset", () => {
     const manifest = JSON.parse(readFileSync("packaging/scoop/tinytop.json", "utf8"));
     expect(manifest.version).toBe(VERSION);
     expect(manifest.bin).toBe("tinytop.exe");
@@ -14,7 +14,7 @@ describe("cross-platform packaging manifests (Track 4D)", () => {
     expect(manifest.autoupdate.architecture["64bit"].hash.url).toBe("$url.sha256");
   });
 
-  test("Homebrew formula matches VERSION and covers macOS ARM64, macOS Intel, and Linux", () => {
+  test("Homebrew formula matches the published binary version and covers macOS ARM64, macOS Intel, and Linux", () => {
     const formula = readFileSync("Formula/tinytop.rb", "utf8");
     const packagingMirror = readFileSync("packaging/homebrew/tinytop.rb", "utf8");
     expect(packagingMirror).toBe(formula);
@@ -28,7 +28,7 @@ describe("cross-platform packaging manifests (Track 4D)", () => {
     expect(formula).toContain("keep_alive true");
   });
 
-  test("Winget 1.28.0 manifests match VERSION and Windows portable binary", () => {
+  test("Winget 1.28.0 manifests match the published binary version and Windows portable binary", () => {
     const base = `packaging/winget/manifests/m/MichelAbboud/TinyTop/${VERSION}`;
     const versionYaml = readFileSync(`${base}/MichelAbboud.TinyTop.yaml`, "utf8");
     const installerYaml = readFileSync(`${base}/MichelAbboud.TinyTop.installer.yaml`, "utf8");

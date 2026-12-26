@@ -1,6 +1,5 @@
 use std::{
     path::PathBuf,
-    str::FromStr,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -18,8 +17,9 @@ use tinytop_types::{
     RuntimeKind, SwapSnapshot, SystemSnapshot,
 };
 
-const TEN_MINUTES_MS: i64 = 10 * 60 * 1_000;
-const SNAPSHOT_JSON_KEEP_MS: i64 = 60 * 60 * 1_000;
+const MINUTE_MS: i64 = 60 * 1_000;
+const TEN_MINUTES_MS: i64 = 10 * MINUTE_MS;
+const SNAPSHOT_JSON_KEEP_MS: i64 = 60 * MINUTE_MS;
 
 // Copied verbatim from the v0 Rust store schema.
 const RUST_V0_METRIC_SAMPLES_DDL: &str = r#"
@@ -174,7 +174,7 @@ async fn fresh_database_is_created_at_schema_version_4() {
         .expect("fresh database should connect");
     drop(store);
 
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     assert_eq!(schema_version(&pool).await, 8);
     for table in [
         "metric_rollups_5m",
@@ -204,6 +204,29 @@ async fn fresh_database_is_created_at_schema_version_4() {
     assert!(!column_exists(&pool, "metric_samples", "snapshot_json").await);
     assert!(column_exists(&pool, "metric_samples", "identity_id").await);
     pool.close().await;
+}
+
+// Align legacy rollups to whole minutes. The next minute alone can be just
+// 1 ms away, so allow another full minute for seeding and opening the store.
+fn fixture_now_ms(wall_clock_ms: i64) -> i64 {
+    (wall_clock_ms.div_euclid(MINUTE_MS) + 2) * MINUTE_MS
+}
+
+#[test]
+fn v0_fixture_keeps_seven_recent_rows_across_a_minute_rollover() {
+    let boundary = 2 * SNAPSHOT_JSON_KEEP_MS;
+    for start in [boundary - 1, boundary, boundary + 1] {
+        let anchor = fixture_now_ms(start);
+        assert_eq!(anchor % MINUTE_MS, 0);
+        for elapsed in [0, MINUTE_MS] {
+            let cutoff = start + elapsed - SNAPSHOT_JSON_KEEP_MS;
+            let recent = (0..10)
+                .map(|offset| anchor - offset * TEN_MINUTES_MS)
+                .filter(|&captured| captured >= cutoff)
+                .count();
+            assert_eq!(recent, 7, "start={start}, elapsed={elapsed}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -265,7 +288,7 @@ async fn complete_v0_schema_preserves_rollup_data_and_recreates_indexes() {
         .expect("complete v0 database should migrate");
     drop(store);
 
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     assert_complete_v0_schema_survived(&pool, seeded.now_ms).await;
     pool.close().await;
 }
@@ -311,7 +334,7 @@ async fn reconnect_completes_an_interrupted_post_schema_vacuum() {
         .expect("v0 database should migrate");
     drop(store);
 
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     sqlx::query(
         r#"
         UPDATE history_state
@@ -344,7 +367,7 @@ async fn reconnect_completes_an_interrupted_post_schema_vacuum() {
         .expect("v1 reconnect should complete the interrupted migration");
     drop(reopened);
 
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     let migration_json: String = sqlx::query_scalar(
         "SELECT value_json FROM history_state WHERE state_key = 'schemaMigration'",
     )
@@ -375,7 +398,7 @@ async fn reconnect_completes_an_interrupted_post_schema_vacuum() {
 async fn crash_after_schema_commit_is_recovered_on_next_connect() {
     let fixture = TempDatabase::new("crash-after-schema-commit");
     let seeded = seed_v0_database(&fixture, RUST_V0_METRIC_SAMPLES_DDL).await;
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
 
     tinytop_store::migration::migrate_populated_v0_schema_phase(
         &pool,
@@ -410,7 +433,7 @@ async fn crash_after_schema_commit_is_recovered_on_next_connect() {
         .expect("next connect should finish the post-commit phase");
     drop(reopened);
 
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     let completed_json: String = sqlx::query_scalar(
         "SELECT value_json FROM history_state WHERE state_key = 'schemaMigration'",
     )
@@ -486,7 +509,7 @@ async fn migration_refuses_when_pre_image_exists() {
             .expect("pre-existing pre-image modification time after refusal"),
         pre_image_modified_before
     );
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     assert_eq!(schema_version(&pool).await, 0);
     pool.close().await;
 }
@@ -507,8 +530,8 @@ async fn bun_created_database_migrates_the_same_way() {
 }
 
 async fn seed_v0_database(fixture: &TempDatabase, metric_samples_ddl: &'static str) -> SeededV0 {
-    let options = SqliteConnectOptions::from_str(&fixture.url)
-        .expect("valid SQLite URL")
+    let options = SqliteConnectOptions::new()
+        .filename(&fixture.path)
         .create_if_missing(true);
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -539,9 +562,7 @@ async fn seed_v0_database(fixture: &TempDatabase, metric_samples_ddl: &'static s
         .duration_since(UNIX_EPOCH)
         .expect("time should be after epoch")
         .as_millis() as i64;
-    // Use the next whole minute as fixture "now" so the row exactly at the
-    // inclusive 60-minute boundary cannot flake while connect obtains its clock.
-    let now_ms = (wall_clock_ms.div_euclid(60_000) + 1) * 60_000;
+    let now_ms = fixture_now_ms(wall_clock_ms);
     let snapshot_json =
         serde_json::to_string(&fixture_snapshot()).expect("fixture snapshot should serialize");
     for index in 0..10_i64 {
@@ -681,6 +702,7 @@ fn fixture_snapshot() -> SystemSnapshot {
             available_bytes: 600,
             used_percent: 40.0,
             mount: "/".to_string(),
+            read_only: false,
             inode_used_percent: Some(10.0),
             inode_used: Some(1),
             inode_total: Some(10),
@@ -710,8 +732,7 @@ async fn verify_successful_migration(fixture: &TempDatabase, seeded: &SeededV0) 
     let pre_image_path = fixture.pre_image_path();
     assert!(pre_image_path.exists(), "migration pre-image should exist");
 
-    let pre_image_url = format!("sqlite://{}", pre_image_path.display());
-    let pre_image_pool = verification_pool(&pre_image_url).await;
+    let pre_image_pool = verification_pool(&pre_image_path).await;
     let pre_image_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM metric_samples")
         .fetch_one(&pre_image_pool)
         .await
@@ -720,7 +741,7 @@ async fn verify_successful_migration(fixture: &TempDatabase, seeded: &SeededV0) 
     assert_eq!(schema_version(&pre_image_pool).await, 0);
     pre_image_pool.close().await;
 
-    let pool = verification_pool(&fixture.url).await;
+    let pool = verification_pool(&fixture.path).await;
     assert_eq!(schema_version(&pool).await, 8);
     let cutoff_ms = seeded.now_ms - SNAPSHOT_JSON_KEEP_MS;
     let recent_assembleable_rows: i64 = sqlx::query_scalar(
@@ -872,8 +893,8 @@ async fn assert_complete_v0_schema_survived(pool: &SqlitePool, now_ms: i64) {
     }
 }
 
-async fn verification_pool(database_url: &str) -> SqlitePool {
-    SqlitePool::connect(database_url)
+async fn verification_pool(database_path: &std::path::Path) -> SqlitePool {
+    SqlitePool::connect_with(SqliteConnectOptions::new().filename(database_path))
         .await
         .expect("verification pool should connect")
 }

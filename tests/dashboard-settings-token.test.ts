@@ -1,5 +1,6 @@
 import { describe, expect, test } from "./harness.ts";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { SETTINGS_TOKEN_CANCELLED, SETTINGS_TOKEN_HEADER, createSettingsFetch } from "../agent/assets/dashboard/ladder-rules.js";
 
 const html = readFileSync("agent/assets/dashboard/index.html", "utf8");
@@ -32,8 +33,84 @@ function setup({ saved = "", answers = [] as string[] } = {}) {
   return { settingsFetch, sent, asked, store };
 }
 
+function dashboardPage(storage: any, answers = [VALID]) {
+  const sent: Array<string | null> = [];
+  const warnings: string[] = [];
+  let asked = 0;
+  let reads = 0;
+  let writes = 0;
+  const tokenSetup = app.slice(app.indexOf("let settingsToken ="), app.indexOf("function closeSettingsDialog()"));
+  const settingsFetch = runInNewContext(`${tokenSetup}\nsettingsFetch;`, {
+    window: storage,
+    console: { warn: (message: string) => warnings.push(message) },
+    createSettingsFetch,
+    // Model the previous page's storage adapters too: a regression must reveal
+    // both recovering an obsolete credential and writing a newly entered one.
+    STORAGE_KEYS: { settingsToken: "tinytop.settingsToken" },
+    readStoredString: (key: string, fallback: string) => {
+      reads += 1;
+      try { return storage.localStorage.getItem(key) ?? fallback; } catch { return fallback; }
+    },
+    storeValue: (key: string, value: string) => {
+      writes += 1;
+      try { storage.localStorage.setItem(key, value); } catch { /* Existing preference adapter tolerates blocked storage. */ }
+    },
+    requestSettingsToken: async () => {
+      asked += 1;
+      return answers.shift() ?? "";
+    },
+    fetch: async (_url: string, init: any) => {
+      const token = new Headers(init.headers).get(SETTINGS_TOKEN_HEADER);
+      sent.push(token);
+      return token === VALID ? new Response("{}", { status: 200 }) : refusal();
+    },
+  });
+  return { settingsFetch, sent, warnings, asked: () => asked, reads: () => reads, writes: () => writes };
+}
+
 describe("settings token in the dashboard", () => {
-  test("a saved token is sent without asking and the request keeps its own headers", async () => {
+  test("an old stored credential is removed without reading it, and only this page remembers the replacement", async () => {
+    const values = new Map([["tinytop.settingsToken", "obsolete-token"], ["tinytop.theme", "matrix"]]);
+    const removed: string[] = [];
+    const storage = { localStorage: {
+      getItem: (key: string) => values.get(key),
+      setItem: (key: string, value: string) => values.set(key, value),
+      removeItem: (key: string) => { removed.push(key); values.delete(key); },
+    } };
+    const page = dashboardPage(storage);
+    expect(await page.settingsFetch("/api/settings", { method: "PUT" }).then((response: Response) => response.status)).toBe(200);
+    expect(await page.settingsFetch("/api/export/test", { method: "POST" }).then((response: Response) => response.status)).toBe(200);
+    expect(page.sent).toEqual([null, VALID, VALID]);
+    expect(page.asked()).toBe(1);
+    expect(page.reads()).toBe(0);
+    expect(page.writes()).toBe(0);
+    expect(removed).toEqual(["tinytop.settingsToken"]);
+    expect(Array.from(values)).toEqual([["tinytop.theme", "matrix"]]);
+
+    const reloaded = dashboardPage(storage);
+    expect((await reloaded.settingsFetch("/api/settings", { method: "PUT" })).status).toBe(200);
+    expect(reloaded.sent).toEqual([null, VALID]);
+    expect(reloaded.asked()).toBe(1);
+  });
+
+  test("blocked browser storage still permits memory-only authentication and reports a credential-free warning", async () => {
+    for (const storage of [
+      { get localStorage() { throw new Error("sensitive browser error"); } },
+      { localStorage: { removeItem: () => { throw new Error("sensitive browser error"); } } },
+    ]) {
+      const page = dashboardPage(storage);
+      expect((await page.settingsFetch("/api/settings", { method: "PUT" })).status).toBe(200);
+      expect(page.sent).toEqual([null, VALID]);
+      expect(page.reads()).toBe(0);
+      expect(page.writes()).toBe(0);
+      expect(page.warnings.length).toBe(1);
+      expect(page.warnings[0]).toContain("site data");
+      expect(page.warnings[0]).not.toContain("sensitive browser error");
+      expect(page.warnings[0]).not.toContain(VALID);
+    }
+  });
+
+  test("a token already entered on this page is sent without asking and the request keeps its own headers", async () => {
     const { settingsFetch, sent, asked } = setup({ saved: VALID });
     const response = await settingsFetch("/api/settings", {
       method: "PUT",

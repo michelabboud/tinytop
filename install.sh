@@ -296,7 +296,7 @@ install_linux_systemd() {
   unit_path="$unit_dir/tinytop.service"
   db_path="$(history_db_path)"
 
-  mkdir -p "$unit_dir" "$(dirname "$db_path")"
+  (umask 077 && mkdir -p "$unit_dir" "$(dirname "$db_path")")
   cat > "$unit_path" <<EOF
 [Unit]
 Description=TinyTop Rust Collector and Dashboard
@@ -346,7 +346,7 @@ install_macos_launchd() {
   esc_out="$(xml_escape "$log_dir/tinytop.out.log")"
   esc_err="$(xml_escape "$log_dir/tinytop.err.log")"
 
-  mkdir -p "$launchd_dir" "$log_dir" "$(dirname "$db_path")"
+  (umask 077 && mkdir -p "$launchd_dir" "$log_dir" "$(dirname "$db_path")")
   cat > "$plist_path" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

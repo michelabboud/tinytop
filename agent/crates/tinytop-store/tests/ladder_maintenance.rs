@@ -1207,6 +1207,7 @@ fn snapshot(captured_at_ms: i64, cpu: f64) -> SystemSnapshot {
             available_bytes: 50,
             used_percent: 50.0,
             mount: "/".to_string(),
+            read_only: false,
             inode_used_percent: Some(10.0),
             inode_used: Some(1),
             inode_total: Some(10),

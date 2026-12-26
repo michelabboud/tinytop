@@ -146,6 +146,7 @@ fn make_fs(
         available_bytes,
         used_percent,
         mount: mount.to_string(),
+        read_only: false,
         inode_used_percent: Some(12.5),
         inode_used: Some(1_000),
         inode_total: Some(8_000),
@@ -435,6 +436,14 @@ async fn populated_v6_creates_verified_pre_v6_backup_and_migrates_preserving_his
         backup_path.exists(),
         "verified .pre-v6.sqlite backup must exist"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&backup_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
     let backup_pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(

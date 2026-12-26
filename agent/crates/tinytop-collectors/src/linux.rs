@@ -98,7 +98,7 @@ pub struct LinuxSlowSources {
 }
 
 /// One mounted filesystem as the slow tick enumerates it, before it becomes
-/// `df`-compatible text. This is the seam a test uses to give the collector a
+/// tab-delimited text. This is the seam a test uses to give the collector a
 /// disk list of its own ([`LinuxCollector::with_disk_source`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskEntry {
@@ -107,6 +107,7 @@ pub struct DiskEntry {
     pub mount: PathBuf,
     pub total_bytes: u64,
     pub available_bytes: u64,
+    pub read_only: bool,
 }
 
 type DiskSource = Arc<Mutex<Box<dyn FnMut() -> Vec<DiskEntry> + Send>>>;
@@ -849,6 +850,7 @@ pub fn read_disk_entries() -> Vec<DiskEntry> {
             mount: disk.mount_point().to_path_buf(),
             total_bytes: disk.total_space(),
             available_bytes: disk.available_space(),
+            read_only: disk.is_read_only(),
         })
         .collect()
 }
@@ -1085,10 +1087,26 @@ pub fn parse_pressure(text: &str) -> CollectorResult<PressureSnapshot> {
     Ok(snapshot)
 }
 
+const NATIVE_DF_BLOCKS_HEADER: &str =
+    "Filesystem\tType\t1-blocks\tUsed\tAvailable\tUse%\tMounted on\tRead-only";
+
 pub fn parse_df_blocks(text: &str) -> CollectorResult<Vec<FilesystemSnapshot>> {
     let mut filesystems = Vec::new();
+    let mut lines = text.lines();
+    let has_read_only_column = lines.next() == Some(NATIVE_DF_BLOCKS_HEADER);
 
-    for line in text.lines().skip(1).filter(|line| !line.trim().is_empty()) {
+    for line in lines.filter(|line| !line.trim().is_empty()) {
+        let (line, read_only) = if has_read_only_column {
+            let (line, flag) = line
+                .rsplit_once('\t')
+                .ok_or_else(|| CollectorError::parse("parse df", "missing read-only column"))?;
+            let read_only = flag.parse::<bool>().map_err(|error| {
+                CollectorError::parse("parse df read-only flag", error.to_string())
+            })?;
+            (line, read_only)
+        } else {
+            (line, false)
+        };
         let Some(columns) = DfColumns::parse_line(line)? else {
             continue;
         };
@@ -1101,6 +1119,7 @@ pub fn parse_df_blocks(text: &str) -> CollectorResult<Vec<FilesystemSnapshot>> {
             available_bytes: parse_u64(columns.available, "filesystem available")?,
             used_percent: parse_percent_text(columns.percent, "filesystem percent")?,
             mount: columns.mount,
+            read_only,
             inode_used_percent: None,
             inode_used: None,
             inode_total: None,
@@ -1480,15 +1499,14 @@ fn procfs_loadavg_text() -> CollectorResult<String> {
 }
 
 fn df_blocks_text(disks: &[DiskEntry]) -> String {
-    let mut lines =
-        vec!["Filesystem\tType\t1-blocks\tUsed\tAvailable\tUse%\tMounted on".to_string()];
+    let mut lines = vec![NATIVE_DF_BLOCKS_HEADER.to_string()];
     for disk in disks {
         let size = disk.total_bytes;
         let available = disk.available_bytes;
         let used = size.saturating_sub(available);
         let used_percent = percent(used, size);
         lines.push(format!(
-            "{}\t{}\t{}\t{}\t{}\t{}%\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}%\t{}\t{}",
             sanitize_tab_field(&disk.name),
             sanitize_tab_field(&disk.fs_type),
             size,
@@ -1496,6 +1514,7 @@ fn df_blocks_text(disks: &[DiskEntry]) -> String {
             available,
             used_percent,
             sanitize_tab_field(&path_to_string(&disk.mount)),
+            disk.read_only,
         ));
     }
     lines.join("\n")
@@ -2622,6 +2641,7 @@ mod hardening_1c_tests {
             mount: PathBuf::from("/mnt/My Drive"),
             total_bytes: 1_000,
             available_bytes: 400,
+            read_only: true,
         }];
         let blocks = df_blocks_text(&disks);
         let parsed = parse_df_blocks(&blocks).expect("tab-framed df parses");
@@ -2630,6 +2650,13 @@ mod hardening_1c_tests {
         assert_eq!(parsed[0].fs_type, "9p");
         assert_eq!(parsed[0].mount, "/mnt/My Drive");
         assert_eq!(parsed[0].used_bytes, 600);
+        assert!(parsed[0].read_only);
+
+        let legacy_tab_df = "Filesystem\tType\t1-blocks\tUsed\tAvailable\tUse%\tMounted on\n\
+/dev/example\text4\t1000\t600\t400\t60%\t/mnt/My Drive\n";
+        let legacy_parsed = parse_df_blocks(legacy_tab_df).expect("legacy tab-framed df parses");
+        assert_eq!(legacy_parsed[0].mount, "/mnt/My Drive");
+        assert!(!legacy_parsed[0].read_only);
 
         let whitespace_df = "Filesystem Type 1-blocks Used Available Use% Mounted on\n\
 C:\\My Disk 9p 1000 600 400 60% /mnt/My Drive\n";
@@ -2638,6 +2665,7 @@ C:\\My Disk 9p 1000 600 400 60% /mnt/My Drive\n";
         assert_eq!(whitespace_parsed[0].filesystem, "C:\\My Disk");
         assert_eq!(whitespace_parsed[0].mount, "/mnt/My Drive");
         assert_eq!(whitespace_parsed[0].used_percent, 60.0);
+        assert!(!whitespace_parsed[0].read_only);
     }
 
     #[test]
@@ -2679,6 +2707,7 @@ C:\\My Disk 9p 1000 600 400 60% /mnt/My Drive\n";
                     mount: PathBuf::from("/mnt/slow"),
                     total_bytes: 1000,
                     available_bytes: 500,
+                    read_only: false,
                 }]
             });
 

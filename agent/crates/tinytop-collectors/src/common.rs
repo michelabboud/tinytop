@@ -339,6 +339,7 @@ fn native_filesystems(disks: &Disks, include_container_mounts: bool) -> Vec<File
                 available_bytes: available,
                 used_percent: percent(used, size),
                 mount: path_to_string(disk.mount_point()),
+                read_only: disk.is_read_only(),
                 inode_used_percent: None,
                 inode_used: None,
                 inode_total: None,

@@ -344,7 +344,6 @@ async fn collect_to<W: Write>(
 
     let mut collector = NativeCollector::default();
     let store = if let Some(database_url) = sqlite_url.as_deref() {
-        create_sqlite_parent(database_url)?;
         let store = SqliteHistoryStore::connect(database_url).await?;
         let settings = store.get_settings().await?;
         collector.configure(writer::collector_config_from(&settings));
@@ -1041,7 +1040,6 @@ async fn run_mode_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
             )
             .into());
         }
-        create_sqlite_parent(&sqlite_url)?;
         let store = SqliteHistoryStore::connect(&sqlite_url).await?;
         let operation: Result<
             (String, DashboardSettings, Vec<&'static str>),
@@ -1444,14 +1442,7 @@ async fn run_export_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error
         }
         Some(path_str) => {
             let target = PathBuf::from(path_str);
-            if let Some(parent) = target.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
-            let tmp = suffixed_path(&target, ".tmp");
-            std::fs::write(&tmp, &payload.bytes)?;
-            std::fs::rename(&tmp, &target)?;
+            exporter::write_local_export(&target, &payload.bytes)?;
             let display_path = target.canonicalize().unwrap_or(target);
             if json_output {
                 println!(
@@ -1952,7 +1943,6 @@ fn pre_image_remove_allowed(
 
 async fn serve(args: &[String], defaults: ServeDefaults) -> Result<(), Box<dyn std::error::Error>> {
     let options = parse_serve_options(args, defaults)?;
-    create_sqlite_parent(&options.sqlite_url)?;
     writer::serve(options).await?;
     Ok(())
 }
@@ -2230,16 +2220,6 @@ async fn connect_for_db_diagnostic(
         details: None,
     }
     .into())
-}
-
-fn create_sqlite_parent(sqlite_url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let database_path = database_path_from_url(sqlite_url)?;
-    if let Some(parent) = database_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    Ok(())
 }
 
 fn expand_home(value: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -3001,29 +2981,46 @@ mod tests {
 
     #[test]
     fn windows_default_sqlite_url_uses_localappdata_state_path() {
-        let mut values = HashMap::new();
-        values.insert("LOCALAPPDATA", r"C:\Users\michel\AppData\Local");
+        let fixture = tempfile::tempdir().unwrap();
+        let local_app_data = fixture.path().join("Local AppData");
+        let user_profile = fixture.path().join("User Profile");
+        let lookup = |key: &str| match key {
+            "LOCALAPPDATA" => Some(local_app_data.to_string_lossy().into_owned()),
+            "USERPROFILE" => Some(user_profile.to_string_lossy().into_owned()),
+            _ => None,
+        };
 
-        let url = default_sqlite_url_from_env(env_lookup(values), "windows").unwrap();
+        let url = default_sqlite_url_from_env(lookup, "windows").unwrap();
 
-        assert!(url.contains(r"C:\Users\michel\AppData\Local"));
-        assert!(url.contains(r"TinyTop"));
-        assert!(url.contains(r"state"));
-        assert!(url.contains(r"history.sqlite"));
+        let expected = local_app_data
+            .join("TinyTop")
+            .join("state")
+            .join("history.sqlite");
+        assert_eq!(url, format!("sqlite://{}", expected.display()));
+        assert!(fixture.path().read_dir().unwrap().next().is_none());
     }
 
     #[test]
     fn windows_default_sqlite_url_falls_back_to_userprofile() {
-        let mut values = HashMap::new();
-        values.insert("USERPROFILE", r"C:\Users\michel");
+        let fixture = tempfile::tempdir().unwrap();
+        let user_profile = fixture.path().join("User Profile");
+        let expected = user_profile
+            .join("AppData")
+            .join("Local")
+            .join("TinyTop")
+            .join("state")
+            .join("history.sqlite");
 
-        let url = default_sqlite_url_from_env(env_lookup(values), "windows").unwrap();
-
-        assert!(url.contains(r"C:\Users\michel"));
-        assert!(url.contains(r"AppData"));
-        assert!(url.contains(r"Local"));
-        assert!(url.contains(r"TinyTop"));
-        assert!(url.contains(r"history.sqlite"));
+        for local_app_data in [None, Some(" ")] {
+            let lookup = |key: &str| match key {
+                "LOCALAPPDATA" => local_app_data.map(str::to_owned),
+                "USERPROFILE" => Some(user_profile.to_string_lossy().into_owned()),
+                _ => None,
+            };
+            let url = default_sqlite_url_from_env(lookup, "windows").unwrap();
+            assert_eq!(url, format!("sqlite://{}", expected.display()));
+        }
+        assert!(fixture.path().read_dir().unwrap().next().is_none());
     }
 
     #[test]
@@ -3276,7 +3273,13 @@ mod tests {
         xdg_only.insert("TINYTOP_HISTORY_DB", "");
         assert_eq!(
             default_sqlite_url_from_env(env_lookup(xdg_only), "linux").unwrap(),
-            "sqlite:///srv/xdg-data/tinytop/history.sqlite"
+            format!(
+                "sqlite://{}",
+                std::path::Path::new("/srv/xdg-data")
+                    .join("tinytop")
+                    .join("history.sqlite")
+                    .display()
+            )
         );
 
         let mut home_only = HashMap::new();
@@ -3284,7 +3287,15 @@ mod tests {
         home_only.insert("XDG_DATA_HOME", "");
         assert_eq!(
             default_sqlite_url_from_env(env_lookup(home_only), "linux").unwrap(),
-            "sqlite:///home/michel/.local/share/tinytop/history.sqlite"
+            format!(
+                "sqlite://{}",
+                std::path::Path::new("/home/michel")
+                    .join(".local")
+                    .join("share")
+                    .join("tinytop")
+                    .join("history.sqlite")
+                    .display()
+            )
         );
     }
 

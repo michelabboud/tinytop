@@ -5,7 +5,7 @@
 
 use std::{
     fmt, fs, io,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -19,6 +19,23 @@ const PRIVATE_MODE: u32 = 0o600;
 /// Everybody but the owner.
 #[cfg(unix)]
 const OTHERS_MODE: u32 = 0o077;
+
+/// Half-open range of corrected minutes still owed to the hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Replay {
+    pub(crate) next_ms: i64,
+    pub(crate) until_ms: i64,
+}
+
+impl Replay {
+    fn valid(self) -> bool {
+        self.next_ms >= 0
+            && self.next_ms < self.until_ms
+            && self.next_ms % limits::MINUTE_MS == 0
+            && self.until_ms % limits::MINUTE_MS == 0
+    }
+}
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +63,9 @@ pub struct LinkState {
     /// The fastest this machine will send, whatever the hub suggests.
     #[serde(default = "protocol_floor")]
     pub floor: Pace,
+    /// Local correction progress for this registration. Empty on join.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_replay: Option<Replay>,
 }
 
 pub(crate) fn pins_of(authorities: &[String]) -> Vec<String> {
@@ -89,17 +109,23 @@ impl LinkState {
     /// until the change is written, so that the daemon and a command don't undo
     /// what the other one did.
     pub fn lock(path: &Path) -> io::Result<LinkLock> {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            // Whoever can open it could hold it forever.
-            options.mode(PRIVATE_MODE);
-        }
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(".lock");
-        let file = options.open(path.with_file_name(name))?;
+        let path = path.with_file_name(name);
+        #[cfg(not(windows))]
+        let file = {
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                // Whoever can open it could hold it forever.
+                options.mode(PRIVATE_MODE);
+            }
+            options.open(path)?
+        };
+        #[cfg(windows)]
+        let file = crate::windows_private::lock(&path)?;
         match file.lock() {
             // Some network file systems have no locks. Two changes in the same
             // moment are rare, so that is no reason to refuse to work.
@@ -114,15 +140,28 @@ impl LinkState {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             checked => checked?,
         }
-        let text = match fs::read_to_string(path) {
+        let read = || -> io::Result<String> {
+            #[cfg(windows)]
+            let mut file = crate::windows_private::read(path)?;
+            #[cfg(not(windows))]
+            let mut file = fs::File::open(path)?;
+            let mut text = String::new();
+            file.read_to_string(&mut text)?;
+            Ok(text)
+        };
+        let text = match read() {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
         // The parser's message can quote the file, and the file holds a token.
-        serde_json::from_str(&text)
+        serde_json::from_str::<Self>(&text)
+            .ok()
+            .filter(|link| link.pending_replay.is_none_or(Replay::valid))
             .map(Some)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the hub link file is damaged"))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "the hub link file is damaged")
+            })
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -172,8 +211,8 @@ fn keep_name(path: &Path) {
 fn keep_name(_path: &Path) {}
 
 /// Refuses a file that is not a plain one, and closes one that others can read.
-/// Closing somebody else's file fails, so that one is refused too. On Windows the
-/// file inherits the access rules of its folder.
+/// Closing somebody else's file fails, so that one is refused too. Windows
+/// protection is applied to the open handle before reading any bytes.
 fn check_and_tighten(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file() {
@@ -202,14 +241,19 @@ fn check_and_tighten(path: &Path) -> io::Result<()> {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(PRIVATE_MODE);
-    }
-    let mut file = options.open(path)?;
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(PRIVATE_MODE);
+        }
+        options.open(path)?
+    };
+    #[cfg(windows)]
+    let mut file = crate::windows_private::create(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -231,6 +275,28 @@ mod tests {
             hide_mounts: false,
             name_salt: "salt".to_string(),
             floor: protocol_floor(),
+            pending_replay: None,
+        }
+    }
+
+    #[test]
+    fn invalid_replay_cannot_extend_the_clock_bound() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("hub-link.json");
+        let minute = limits::MINUTE_MS;
+        for (next_ms, until_ms) in [
+            (-minute, minute),
+            (1, minute),
+            (0, minute + 1),
+            (minute, minute),
+            (minute, 0),
+        ] {
+            let mut state = example();
+            state.pending_replay = Some(Replay { next_ms, until_ms });
+            state.save(&path).expect("write malformed range");
+            let error = LinkState::load(&path).expect_err("invalid replay");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(!error.to_string().contains(&state.token));
         }
     }
 

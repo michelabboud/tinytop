@@ -1,8 +1,8 @@
 use std::{
     fmt::Write as FmtWrite,
     fs,
-    io::Write,
-    path::{Path, PathBuf},
+    io::{self, Write},
+    path::{Component, Path, PathBuf},
     process::Command,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -12,7 +12,12 @@ use reqwest::Client;
 use serde_json::{Value as JsonValue, json};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
-use tinytop_store::{ExportSettings, HistorySample};
+use tinytop_store::{
+    ExportSettings, HistorySample,
+    private_files::{
+        PrivateTempPath, create_private_dir, create_private_dir_all, create_private_file,
+    },
+};
 
 const EXPORT_HTTP_TIMEOUT_SECS: u64 = 30;
 
@@ -359,36 +364,52 @@ pub fn push_local(
     if base_dir.as_os_str().is_empty() {
         return Err("export.localDir is empty".to_string());
     }
-    let target = base_dir.join(relative_key);
-    let parent = target
-        .parent()
-        .ok_or_else(|| format!("invalid local export path: {}", target.display()))?;
-    fs::create_dir_all(parent).map_err(|e| {
-        format!(
-            "failed to create export directory {}: {e}",
-            parent.display()
+    let key = Path::new(relative_key);
+    if key.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
         )
-    })?;
-    let tmp = parent.join(format!(
-        ".tinytop-export-{}-{}.tmp",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    fs::write(&tmp, &payload.bytes)
-        .map_err(|e| format!("failed to write temp export {}: {e}", tmp.display()))?;
-    fs::rename(&tmp, &target).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        format!("failed to move export into place {}: {e}", target.display())
-    })?;
+    }) {
+        return Err("local export key must be relative and exclude parent traversal".to_string());
+    }
+    let target = base_dir.join(key);
+    write_local_export(&target, &payload.bytes).map_err(|error| error.to_string())?;
     Ok(ExportReceipt {
         destination: "local".to_string(),
         location: target.display().to_string(),
         bytes_written: payload.bytes.len(),
         sample_count: payload.sample_count,
     })
+}
+
+/// Stage a history export privately, then publish it at the requested path.
+pub fn write_local_export(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid local export path"))?;
+    create_private_dir_all(parent).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("create export directory {}: {error}", parent.display()),
+        )
+    })?;
+    let (temporary, mut file) = PrivateTempPath::create(parent).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("create temporary export in {}: {error}", parent.display()),
+        )
+    })?;
+    let written = file.write_all(bytes);
+    drop(file);
+    written
+        .and_then(|()| temporary.publish(target))
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("publish export {}: {error}", target.display()),
+            )
+        })
 }
 
 /// Pure RFC-2104 HMAC-SHA256 using workspace `sha2`.
@@ -719,9 +740,11 @@ fn push_scp(
             .map(|d| d.as_nanos())
             .unwrap_or(0)
     ));
-    fs::create_dir_all(&stage_dir).map_err(|e| format!("failed to create SCP staging dir: {e}"))?;
+    create_private_dir(&stage_dir).map_err(|e| format!("failed to create SCP staging dir: {e}"))?;
     let stage_file: PathBuf = stage_dir.join(filename);
-    if let Err(e) = fs::write(&stage_file, &payload.bytes) {
+    if let Err(e) =
+        create_private_file(&stage_file).and_then(|mut file| file.write_all(&payload.bytes))
+    {
         let _ = fs::remove_dir_all(&stage_dir);
         return Err(format!("failed to stage SCP file: {e}"));
     }
@@ -835,15 +858,28 @@ mod tests {
 
     #[test]
     fn local_export_writes_partitioned_file_atomically() {
-        let dir = std::env::temp_dir().join(format!("tinytop-export-test-{}", std::process::id()));
-        let rows = vec![sample_history_row()];
-        let payload = encode_samples(&rows, "jsonl", "gzip", 1_796_558_400_000).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let payload =
+            encode_samples(&[sample_history_row()], "jsonl", "gzip", 1_796_558_400_000).unwrap();
         let key = build_object_key("fleet", "server-01", 1_796_558_400_000, payload.extension);
-        let receipt = push_local(&dir, &key, &payload).unwrap();
+        assert!(push_local(dir.path(), "../outside", &payload).is_err());
+
+        let output = dir.path().join("exports");
+        let receipt = push_local(&output, &key, &payload).unwrap();
         assert_eq!(receipt.destination, "local");
-        assert!(Path::new(&receipt.location).exists());
         assert_eq!(fs::read(&receipt.location).unwrap(), payload.bytes);
-        let _ = fs::remove_dir_all(&dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&output).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(receipt.location).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
 
     #[tokio::test]

@@ -110,6 +110,72 @@ fn stdout_json(output: &Output) -> Value {
     })
 }
 
+#[cfg(unix)]
+#[test]
+fn unix_history_cli_creates_private_database_backup_and_exports() {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path)
+            .unwrap_or_else(|error| panic!("stat {}: {error}", path.display()))
+            .permissions()
+            .mode()
+            & 0o777
+    }
+
+    let fixture = TempDatabase::new("private-history");
+    fs::set_permissions(&fixture.dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let data_dir = fixture.dir.join("state/history");
+    let database = data_dir.join("main.sqlite");
+    let database_url = format!("sqlite://{}", database.display());
+    let run = |args: &[&str]| {
+        // Set the mask in the child so concurrent tests retain their own environment.
+        let output = Command::new("/bin/sh")
+            .args(["-c", "umask 000\nexec \"$@\"", "tinytop-test"])
+            .arg(env!("CARGO_BIN_EXE_tinytop"))
+            .args(args)
+            .args(["--sqlite", &database_url])
+            .current_dir(&fixture.dir)
+            .output()
+            .expect("run tinytop with a permissive umask");
+        assert_success(&output);
+        output
+    };
+
+    run(&["collect", "--json"]);
+    let backup = run(&["db", "backup", "--out", "backups/copy.sqlite", "--json"]);
+    assert_eq!(stdout_json(&backup)["value"]["integrityCheck"], "ok");
+
+    let unrelated = fixture.dir.join("capture.json.tmp");
+    fs::write(&unrelated, b"unrelated file").unwrap();
+    fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o644)).unwrap();
+    for output in ["capture.json", "exports/nested/capture.json"] {
+        let receipt = run(&[
+            "export", "--latest", "--format", "json", "--out", output, "--json",
+        ]);
+        assert_eq!(stdout_json(&receipt)["samples"], 1);
+        let path = fixture.dir.join(output);
+        assert_eq!(mode(&path), 0o600, "{output}");
+        let saved: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["samples"].as_array().unwrap().len(), 1);
+    }
+
+    for directory in [
+        "state",
+        "state/history",
+        "backups",
+        "exports",
+        "exports/nested",
+    ] {
+        assert_eq!(mode(&fixture.dir.join(directory)), 0o700, "{directory}");
+    }
+    assert_eq!(mode(&database), 0o600);
+    assert_eq!(mode(&fixture.dir.join("backups/copy.sqlite")), 0o600);
+    assert_eq!(mode(&fixture.dir), 0o755);
+    assert_eq!(mode(&unrelated), 0o644);
+    assert_eq!(fs::read(unrelated).unwrap().as_slice(), b"unrelated file");
+}
+
 fn key_set(object: &Map<String, Value>) -> BTreeSet<&str> {
     object.keys().map(String::as_str).collect()
 }
