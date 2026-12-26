@@ -5,47 +5,11 @@
 //! as that tier. Everything else is summed up from raw rows, so it reaches back
 //! as far as raw history is kept.
 
-use serde::{Deserialize, Serialize};
-use sqlx::{AssertSqlSafe, Row, SqliteConnection};
+use sqlx::{AssertSqlSafe, Row};
 
-use crate::{
-    SqliteHistoryStore, StoreError, history_state_get_on, history_state_set_on,
-    known_sensor_kinds_sql,
-};
+use crate::{SqliteHistoryStore, StoreError, known_sensor_kinds_sql};
 
-const LAST_SAMPLE_COMMIT: &str = "lastSampleCommit";
-const LEGACY_LAST_COMMITTED_SAMPLE_MS: &str = "lastCommittedSampleMs";
-
-/// One atomic raw/L2 commit, independently of wall-clock order.
-#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SampleCommit {
-    pub captured_at_ms: i64,
-    pub generation: u64,
-}
-
-pub(crate) async fn record_sample_commit_on(
-    connection: &mut SqliteConnection,
-    captured_at_ms: i64,
-) -> Result<(), StoreError> {
-    let previous = history_state_get_on::<SampleCommit>(connection, LAST_SAMPLE_COMMIT).await?;
-    let generation = previous
-        .map_or(0, |commit| commit.generation)
-        .checked_add(1)
-        .ok_or_else(|| {
-            StoreError::Validation("sample commit generation is exhausted".to_string())
-        })?;
-    history_state_set_on(
-        connection,
-        LAST_SAMPLE_COMMIT,
-        &SampleCommit {
-            captured_at_ms,
-            generation,
-        },
-        captured_at_ms,
-    )
-    .await
-}
+pub(crate) const LAST_COMMITTED_SAMPLE_MS: &str = "lastCommittedSampleMs";
 
 /// What a row measures. `Sensor` and the `Gpu` ones have a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,32 +142,13 @@ impl SqliteHistoryStore {
     /// Databases written before the watermark use their existing raw maximum
     /// until the next ordinary sample establishes commit order.
     pub async fn last_committed_sample_ms(&self) -> Result<Option<i64>, StoreError> {
-        Ok(self
-            .last_sample_commit()
-            .await?
-            .map(|commit| commit.captured_at_ms))
-    }
-
-    /// The commit generation and capture time come from one state row. Legacy
-    /// scalar watermarks and raw maxima have generation zero until a new commit.
-    pub async fn last_sample_commit(&self) -> Result<Option<SampleCommit>, StoreError> {
-        if let Some(commit) = self
-            .history_state_get::<SampleCommit>(LAST_SAMPLE_COMMIT)
+        if let Some(committed_ms) = self
+            .history_state_get::<i64>(LAST_COMMITTED_SAMPLE_MS)
             .await?
         {
-            return Ok(Some(commit));
+            return Ok(Some(committed_ms));
         }
-        let captured_at_ms = match self
-            .history_state_get::<i64>(LEGACY_LAST_COMMITTED_SAMPLE_MS)
-            .await?
-        {
-            Some(captured_at_ms) => Some(captured_at_ms),
-            None => self.newest_sample_ms().await?,
-        };
-        Ok(captured_at_ms.map(|captured_at_ms| SampleCommit {
-            captured_at_ms,
-            generation: 0,
-        }))
+        self.newest_sample_ms().await
     }
 
     /// Everything but the main percentages, which `read_tier_buckets` has, from

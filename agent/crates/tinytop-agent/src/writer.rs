@@ -368,6 +368,7 @@ struct SnapshotEnvelope<'a> {
 #[derive(Clone)]
 pub(crate) struct AppState {
     pub(crate) collector: Arc<Mutex<NativeCollector>>,
+    pub(crate) completed_captures: Arc<std::sync::Mutex<CaptureCompletion>>,
     collector_config: Arc<Mutex<Option<CollectorConfig>>>,
     pub(crate) store: SqliteHistoryStore,
     dashboard_assets: DashboardAssets,
@@ -382,6 +383,12 @@ pub(crate) struct AppState {
     pub(crate) alerts: Arc<AlertRuntime>,
     pub(crate) latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
     sampler_health: Arc<std::sync::Mutex<SamplerHealthState>>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CaptureCompletion {
+    pub(crate) sequence: u64,
+    pub(crate) captured_at_ms: Option<i64>,
 }
 
 impl AppState {
@@ -706,6 +713,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
     let (latest_snapshot, _) = watch::channel(None);
     let state = AppState {
         collector: Arc::new(Mutex::new(NativeCollector::default())),
+        completed_captures: Arc::new(std::sync::Mutex::new(CaptureCompletion::default())),
         collector_config: Arc::new(Mutex::new(None)),
         store,
         dashboard_assets: options.dashboard_assets.clone(),
@@ -771,9 +779,11 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             shutdown_rx.clone(),
         ),
         spawn_auto_export_loop_with_shutdown(state.clone(), shutdown_rx.clone()),
-        crate::hub_link::spawn(
+        crate::hub_link::spawn_with_collector(
             state.store.clone(),
             state.latest_snapshot.subscribe(),
+            state.collector.clone(),
+            state.completed_captures.clone(),
             shutdown_rx,
         ),
     ];
@@ -1643,22 +1653,43 @@ fn bytes_response(bytes: impl Into<axum::body::Body>, content_type: &'static str
 
 pub(crate) async fn collect_and_store(state: &AppState) -> Result<HistorySample, ServeError> {
     let tick_started = std::time::Instant::now();
-    let snapshot = {
-        let mut collector = state.collector.lock().await;
-        collector.collect()?
-    };
-    let captured_at_ms = now_ms()?;
-    state
-        .latest_snapshot
-        .send_replace(Some(Arc::new(snapshot.clone())));
-    let sample = state
-        .store
-        .insert_snapshot(captured_at_ms, &snapshot)
-        .await
-        .map_err(ServeError::from)?;
+    // Acquire before spawning so cancellation removes a queued request instead
+    // of leaving behind an owned task waiting to collect.
+    let mut collector = state.collector.clone().lock_owned().await;
+    let capture_state = state.clone();
+    // A cancelled HTTP/sampler caller must not drop the capture guard while
+    // SQLite can still finish its commit. The owned task drains that operation.
+    let (sample, snapshot, captured_at_ms) = tokio::spawn(async move {
+        let snapshot = collector.collect()?;
+        let captured_at_ms = now_ms()?;
+        capture_state
+            .latest_snapshot
+            .send_replace(Some(Arc::new(snapshot.clone())));
+        let sample = capture_state
+            .store
+            .insert_snapshot(captured_at_ms, &snapshot)
+            .await
+            .map_err(ServeError::from)?;
+        {
+            let mut completed = capture_state
+                .completed_captures
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            completed.sequence = completed.sequence.wrapping_add(1);
+            completed.captured_at_ms = Some(captured_at_ms);
+        }
+        let tick_duration_ms = tick_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        capture_state.record_tick_health(captured_at_ms, tick_duration_ms);
+        // Reconfiguration acquires collector_config before collector. Release
+        // this guard before returning to that path to retain its lock order.
+        drop(collector);
+        Ok::<_, ServeError>((sample, snapshot, captured_at_ms))
+    })
+    .await
+    .map_err(|error| {
+        ServeError::Io(io::Error::other(format!("collection task failed: {error}")))
+    })??;
     configure_collector_if_changed(state).await;
-    let tick_duration_ms = tick_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-    state.record_tick_health(captured_at_ms, tick_duration_ms);
     match state.store.get_settings().await {
         Ok(settings) => state
             .alerts
@@ -3088,6 +3119,7 @@ pub(crate) mod tests {
         let collector = NativeCollector::default();
         let state = AppState {
             collector: Arc::new(Mutex::new(collector)),
+            completed_captures: Arc::new(std::sync::Mutex::new(CaptureCompletion::default())),
             collector_config: Arc::new(Mutex::new(None)),
             store,
             dashboard_assets: DashboardAssets::Disabled,
@@ -4645,6 +4677,71 @@ pub(crate) mod tests {
                 .get("snapshotJsonKeepMinutes")
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn cancelled_collection_keeps_the_capture_guard_until_insert_finishes() {
+        let (_fixture, state) = test_state("cancelled-capture-commit").await;
+        let held_writer = state
+            .store
+            .acquire_writer_for_test()
+            .await
+            .expect("hold writer");
+        let caller_state = state.clone();
+        let caller = tokio::spawn(async move { collect_and_store(&caller_state).await });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while state.latest_snapshot.borrow().is_none() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("captured snapshot published before pending insertion");
+        assert!(state.collector.try_lock().is_err());
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert!(
+            state.collector.try_lock().is_err(),
+            "owned task must retain the guard"
+        );
+        drop(held_writer);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while state
+                .completed_captures
+                .lock()
+                .expect("completion")
+                .sequence
+                == 0
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("owned insertion drains after caller cancellation");
+        assert_eq!(state.store.stats().await.expect("stats").sample_count, 1);
+        assert!(state.collector.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn cancelled_queued_collection_leaves_no_owned_waiter() {
+        let (_fixture, state) = test_state("cancelled-queued-capture").await;
+        let held_capture = state.collector.lock().await;
+        let caller_state = state.clone();
+        let caller = tokio::spawn(async move { collect_and_store(&caller_state).await });
+        tokio::task::yield_now().await;
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        drop(held_capture);
+        assert!(state.collector.try_lock().is_ok());
+        assert!(state.latest_snapshot.borrow().is_none());
+        assert_eq!(
+            state
+                .completed_captures
+                .lock()
+                .expect("completion")
+                .sequence,
+            0
+        );
+        assert_eq!(state.store.stats().await.expect("stats").sample_count, 0);
     }
 
     #[tokio::test]

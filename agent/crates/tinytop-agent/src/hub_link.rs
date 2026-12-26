@@ -14,6 +14,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tinytop_collectors::NativeCollector;
 use tinytop_link::{
     FilesystemFacts, GpuFacts, MinuteBlock, ProcessLine, SeriesDef, Unit,
     limits::{DISK_SUMMARY_MINUTES, MAX_MINUTES_PER_BATCH, MINUTE_MS},
@@ -27,7 +28,12 @@ use tinytop_store::{
     minute_summaries::{MinuteMetric, SensorDescription},
 };
 use tinytop_types::{SensorKind, SystemSnapshot};
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{
+    sync::{Mutex, watch},
+    task::JoinHandle,
+};
+
+use crate::writer::CaptureCompletion;
 
 const LINK_FILE: &str = "hub-link.json";
 const STATUS_FILE: &str = "hub-link-status.json";
@@ -43,6 +49,8 @@ const DISK_ROWS: i64 = 10_000;
 const NAME_CHARS: usize = 64;
 
 type Latest = watch::Receiver<Option<Arc<SystemSnapshot>>>;
+type Capture = Arc<Mutex<NativeCollector>>;
+type Completions = Arc<std::sync::Mutex<CaptureCompletion>>;
 
 /// Use the same identity for a daemon, CLI command and symlink to a database.
 /// Resolve existing parents even before a new database has been created.
@@ -486,6 +494,8 @@ fn facts(snapshot: &SystemSnapshot) -> Facts {
 pub(crate) struct DaemonSource {
     store: SqliteHistoryStore,
     latest: Latest,
+    capture: Capture,
+    completed_captures: Completions,
     /// See [`DISK_ROWS`].
     disk_rows: i64,
     replay_commit: Option<CommitBarrier>,
@@ -506,6 +516,21 @@ fn count(samples: i64) -> u32 {
 }
 
 impl DaemonSource {
+    fn arm_commit_barrier(&mut self) {
+        // try_lock keeps live reports moving while an earlier capture drains.
+        // Hold the same guard as capture+insert while reading the generation:
+        // no old daemon capture can commit after this baseline is established.
+        let Ok(_capture) = self.capture.try_lock() else {
+            return;
+        };
+        self.replay_commit = Some(CommitBarrier::After(
+            self.completed_captures
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .sequence,
+        ));
+    }
+
     async fn block(
         &mut self,
         from_ms: i64,
@@ -523,24 +548,34 @@ impl DaemonSource {
         now_ms: i64,
     ) -> Result<MinuteBlock, StoreError> {
         let most = i64::try_from(most.min(MAX_MINUTES_PER_BATCH)).unwrap_or(i64::MAX / MINUTE_MS);
+        if matches!(self.replay_commit, Some(CommitBarrier::NeedsBaseline)) {
+            self.arm_commit_barrier();
+            return Ok(MinuteBuilder::default().build(from_ms, from_ms));
+        }
         // On a busy computer a sample can be stored seconds after its minute ended.
         // Commit order matters after rollback, including replacement of an old
         // timestamp. A still-future watermark predates the correction: wait for
         // its first committed sample without advancing the replay cursor.
-        let Some(commit) = self.store.last_sample_commit().await? else {
-            return Ok(MinuteBuilder::default().build(from_ms, from_ms));
-        };
+        // Snapshot completion before the DB read. A commit becoming visible
+        // between these reads must not pair an old DB row with a fresh signal.
+        let completed = *self
+            .completed_captures
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         match self.replay_commit {
-            Some(CommitBarrier::NeedsBaseline) => {
-                self.replay_commit = Some(CommitBarrier::After(commit.generation));
-                return Ok(MinuteBuilder::default().build(from_ms, from_ms));
-            }
-            Some(CommitBarrier::After(generation)) if commit.generation <= generation => {
+            Some(CommitBarrier::After(sequence)) if completed.sequence == sequence => {
                 return Ok(MinuteBuilder::default().build(from_ms, from_ms));
             }
             _ => {}
         }
-        let committed_ms = commit.captured_at_ms;
+        let Some(committed_ms) = self.store.last_committed_sample_ms().await? else {
+            return Ok(MinuteBuilder::default().build(from_ms, from_ms));
+        };
+        // Other CLI/store writers cannot make the daemon's current minute
+        // complete; clamp their scalar watermark to its own completed capture.
+        let committed_ms = completed
+            .captured_at_ms
+            .map_or(committed_ms, |daemon_ms| committed_ms.min(daemon_ms));
         if committed_ms > now_ms {
             return Ok(MinuteBuilder::default().build(from_ms, from_ms));
         }
@@ -672,13 +707,7 @@ impl Source for DaemonSource {
     async fn clock_rolled_back(&mut self) -> Result<(), String> {
         // Arm before the read: a failed baseline must never release replay.
         self.replay_commit = Some(CommitBarrier::NeedsBaseline);
-        let generation = self
-            .store
-            .last_sample_commit()
-            .await
-            .map_err(|error| error.to_string())?
-            .map_or(0, |commit| commit.generation);
-        self.replay_commit = Some(CommitBarrier::After(generation));
+        self.arm_commit_barrier();
         Ok(())
     }
 
@@ -718,10 +747,19 @@ struct Running {
 }
 
 impl Running {
-    fn start(link: LinkState, path: &Path, store: &SqliteHistoryStore, latest: &Latest) -> Self {
+    fn start(
+        link: LinkState,
+        path: &Path,
+        store: &SqliteHistoryStore,
+        latest: &Latest,
+        capture: &Capture,
+        completed_captures: &Completions,
+    ) -> Self {
         let source = DaemonSource {
             store: store.clone(),
             latest: latest.clone(),
+            capture: capture.clone(),
+            completed_captures: completed_captures.clone(),
             disk_rows: DISK_ROWS,
             replay_commit: None,
         };
@@ -830,9 +868,26 @@ impl StatusWriter {
 }
 
 /// Follows the link file for as long as the daemon runs.
-pub(crate) fn spawn(
+#[cfg(test)]
+fn spawn(
     store: SqliteHistoryStore,
     latest: Latest,
+    shutdown: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    spawn_with_collector(
+        store,
+        latest,
+        Arc::new(Mutex::new(NativeCollector::default())),
+        Arc::new(std::sync::Mutex::new(CaptureCompletion::default())),
+        shutdown,
+    )
+}
+
+pub(crate) fn spawn_with_collector(
+    store: SqliteHistoryStore,
+    latest: Latest,
+    capture: Capture,
+    completed_captures: Completions,
     mut shutdown: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -871,8 +926,16 @@ pub(crate) fn spawn(
                             old.end().await;
                         }
                         writer.last = None;
-                        running =
-                            link.map(|link| Running::start(link, &link_path, &store, &latest));
+                        running = link.map(|link| {
+                            Running::start(
+                                link,
+                                &link_path,
+                                &store,
+                                &latest,
+                                &capture,
+                                &completed_captures,
+                            )
+                        });
                     }
                 }
                 // Keep what runs: a damaged file is no reason to stop sending.
@@ -1162,12 +1225,110 @@ mod tests {
         DaemonSource {
             store: store.clone(),
             latest: watch::channel(None).1,
+            capture: Arc::new(Mutex::new(NativeCollector::default())),
+            completed_captures: Arc::new(std::sync::Mutex::new(CaptureCompletion::default())),
             disk_rows: DISK_ROWS,
             replay_commit: None,
         }
     }
 
     const START_MS: i64 = 1_798_106_400_000;
+
+    fn complete_capture(history: &DaemonSource, captured_at_ms: i64) {
+        let mut completed = history.completed_captures.lock().expect("completion state");
+        completed.sequence = completed.sequence.wrapping_add(1);
+        completed.captured_at_ms = Some(captured_at_ms);
+    }
+
+    #[tokio::test]
+    async fn history_replay_drains_pre_rollback_capture_before_baseline() {
+        let folder = tempfile::tempdir().expect("folder");
+        let store = store_in(&folder).await;
+        insert(&store, START_MS + 1_000, |_| {}).await;
+        let mut history = source(&store);
+        // A 12:01:01 capture still owns the daemon guard when the clock rolls
+        // back to 12:00:58. Its eventual commit must become part of the baseline.
+        let old_capture = history.capture.clone().lock_owned().await;
+        tokio::time::timeout(Duration::from_millis(100), history.clock_rolled_back())
+            .await
+            .expect("rollback must not stall live reports")
+            .expect("rollback");
+        insert(&store, START_MS + 61_000, |_| {}).await;
+        complete_capture(&history, START_MS + 61_000);
+        drop(old_capture);
+        let waits = history
+            .block_at(
+                START_MS,
+                START_MS + MINUTE_MS,
+                MAX_MINUTES_PER_BATCH,
+                START_MS + 63_000,
+            )
+            .await
+            .expect("drained capture baseline");
+        assert_eq!((waits.to_ms, waits.minutes.len()), (START_MS, 0));
+
+        let correction = history.capture.clone().lock_owned().await;
+        // A separate writer can commit while 12:00:59 is still pending; it is
+        // not a completed daemon capture and must not release replay.
+        insert(&store, START_MS + 63_000, |_| {}).await;
+        let waits = history
+            .block_at(
+                START_MS,
+                START_MS + MINUTE_MS,
+                MAX_MINUTES_PER_BATCH,
+                START_MS + 64_000,
+            )
+            .await
+            .expect("external commit is not daemon completion");
+        assert_eq!((waits.to_ms, waits.minutes.len()), (START_MS, 0));
+        insert(&store, START_MS + 59_000, |sample| {
+            sample.cpu.usage_percent = 99.0
+        })
+        .await;
+        complete_capture(&history, START_MS + 59_000);
+        drop(correction);
+        insert(&store, START_MS + 64_000, |_| {}).await;
+        let waits = history
+            .block_at(
+                START_MS,
+                START_MS + MINUTE_MS,
+                MAX_MINUTES_PER_BATCH,
+                START_MS + 65_000,
+            )
+            .await
+            .expect("external commit cannot complete the daemon minute");
+        assert_eq!((waits.to_ms, waits.minutes.len()), (START_MS, 0));
+
+        let next_capture = history.capture.clone().lock_owned().await;
+        insert(&store, START_MS + 61_000, |_| {}).await;
+        complete_capture(&history, START_MS + 61_000);
+        drop(next_capture);
+        let complete = history
+            .block_at(
+                START_MS,
+                START_MS + MINUTE_MS,
+                MAX_MINUTES_PER_BATCH,
+                START_MS + 65_000,
+            )
+            .await
+            .expect("corrected minute");
+        assert_eq!(
+            (complete.to_ms, complete.minutes.len()),
+            (START_MS + MINUTE_MS, 1)
+        );
+        let cpu = complete
+            .series
+            .iter()
+            .position(|series| series.key == "cpu.percent")
+            .unwrap();
+        let row = complete.minutes[0]
+            .rows
+            .iter()
+            .find(|row| row.series() == cpu)
+            .unwrap();
+        assert_eq!(row.3, 99.0);
+        store.close().await.expect("close");
+    }
 
     #[tokio::test]
     async fn a_minute_is_sent_only_when_a_later_sample_shows_that_it_is_complete() {
@@ -1208,7 +1369,6 @@ mod tests {
         for offset_ms in [1_000, 59_000, 301_000] {
             insert(&store, START_MS + offset_ms, |_| {}).await;
         }
-        let baseline = store.last_sample_commit().await.expect("commit").unwrap();
         let mut history = source(&store);
         history
             .clock_rolled_back()
@@ -1237,23 +1397,13 @@ mod tests {
                 .await
                 .expect("clock catch-up must not release uncommitted history");
             assert_eq!((waits.to_ms, waits.minutes.len()), (START_MS, 0));
-            assert_eq!(
-                store
-                    .last_sample_commit()
-                    .await
-                    .expect("commit")
-                    .unwrap()
-                    .generation,
-                baseline.generation
-            );
         }
         drop(held_writer);
         tokio::time::timeout(Duration::from_secs(2), pending)
             .await
             .expect("corrected samples commit")
             .expect("insert task");
-        let committed = store.last_sample_commit().await.expect("commit").unwrap();
-        assert!(committed.generation > baseline.generation);
+        complete_capture(&history, START_MS + 61_000);
         let complete = history
             .block_at(
                 START_MS,
@@ -1415,28 +1565,11 @@ mod tests {
             insert(&store, START_MS + offset_ms, |_| {}).await;
         }
         let mut connection = store.acquire_writer_for_test().await.expect("writer");
-        sqlx::query("DELETE FROM history_state WHERE state_key = 'lastSampleCommit'")
+        sqlx::query("DELETE FROM history_state WHERE state_key = 'lastCommittedSampleMs'")
             .execute(&mut *connection)
             .await
             .expect("simulate a database written before the watermark");
         drop(connection);
-        store
-            .history_state_set(
-                "lastCommittedSampleMs",
-                &(START_MS + 61_000),
-                START_MS + 61_000,
-            )
-            .await
-            .expect("legacy scalar watermark");
-        assert_eq!(
-            store
-                .last_sample_commit()
-                .await
-                .expect("legacy commit")
-                .unwrap()
-                .generation,
-            0
-        );
         let block = source(&store)
             .block_at(
                 START_MS,
@@ -1452,7 +1585,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .history_state_get::<serde_json::Value>("lastSampleCommit")
+                .history_state_get::<i64>("lastCommittedSampleMs")
                 .await
                 .expect("legacy watermark"),
             None,
@@ -1469,7 +1602,7 @@ mod tests {
         let mut connection = store.acquire_writer_for_test().await.expect("writer");
         sqlx::query(
             "CREATE TRIGGER reject_fixture_watermark BEFORE UPDATE ON history_state
-             WHEN NEW.state_key = 'lastSampleCommit'
+             WHEN NEW.state_key = 'lastCommittedSampleMs'
              BEGIN SELECT RAISE(ABORT, 'fixture commit failure'); END",
         )
         .execute(&mut *connection)

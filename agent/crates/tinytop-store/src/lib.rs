@@ -2736,7 +2736,13 @@ impl SqliteHistoryStore {
             true
         };
 
-        minute_summaries::record_sample_commit_on(&mut transaction, captured_at_ms).await?;
+        history_state_set_on(
+            &mut transaction,
+            minute_summaries::LAST_COMMITTED_SAMPLE_MS,
+            &captured_at_ms,
+            captured_at_ms,
+        )
+        .await?;
         transaction.commit().await?;
         *self.current_identity.lock().map_err(|_| {
             StoreError::Validation("identity cache mutex is poisoned".to_string())
