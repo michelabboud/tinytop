@@ -17,7 +17,7 @@ homepage = "https://github.com/michelabboud/tinytop"
 
 [package]
 name = "tinytop"
-version = "0.33.0"
+version = "0.33.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -36,6 +36,25 @@ include = [
   "crates/tinytop-agent/tests/**/*",
 ]
 
+# Match the raw binaries from .github/workflows/build-binaries.yml.
+[package.metadata.binstall]
+pkg-fmt = "bin"
+
+[package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/tinytop-linux-x86_64"
+
+[package.metadata.binstall.overrides.aarch64-unknown-linux-gnu]
+pkg-url = "{ repo }/releases/download/v{ version }/tinytop-linux-aarch64"
+
+[package.metadata.binstall.overrides.x86_64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/tinytop-macos-x86_64"
+
+[package.metadata.binstall.overrides.aarch64-apple-darwin]
+pkg-url = "{ repo }/releases/download/v{ version }/tinytop-macos-aarch64"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/tinytop-windows-x86_64.exe"
+
 [[bin]]
 name = "tinytop"
 path = "crates/tinytop-agent/src/main.rs"
@@ -47,6 +66,10 @@ path = "crates/tinytop-agent/tests/cli_config.rs"
 [[test]]
 name = "cli_db"
 path = "crates/tinytop-agent/tests/cli_db.rs"
+
+[[test]]
+name = "cli_service"
+path = "crates/tinytop-agent/tests/cli_service.rs"
 
 [[test]]
 name = "cli_hub"
@@ -84,10 +107,10 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 time.workspace = true
-tinytop-collectors = { version = "=0.33.0", path = "crates/tinytop-collectors", default-features = false }
+tinytop-collectors = { version = "=0.33.1", path = "crates/tinytop-collectors", default-features = false }
 tinytop-link = { version = "=0.1.0", path = "crates/tinytop-link", features = ["client"] }
-tinytop-store = { version = "=0.33.0", path = "crates/tinytop-store" }
-tinytop-types = { version = "=0.33.0", path = "crates/tinytop-types" }
+tinytop-store = { version = "=0.33.1", path = "crates/tinytop-store" }
+tinytop-types = { version = "=0.33.1", path = "crates/tinytop-types" }
 tokio.workspace = true
 
 [dev-dependencies]

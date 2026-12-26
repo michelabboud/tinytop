@@ -166,6 +166,9 @@ pub struct FilesystemSnapshot {
     pub available_bytes: u64,
     pub used_percent: f64,
     pub mount: String,
+    /// True when the operating system reports this mount as read-only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     pub inode_used_percent: Option<f64>,
     pub inode_used: Option<u64>,
     pub inode_total: Option<u64>,
@@ -292,7 +295,8 @@ pub struct SystemSnapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        LoadSnapshot, ProcessSnapshot, RuntimeKind, SensorKind, SensorReading, SystemSnapshot,
+        FilesystemSnapshot, LoadSnapshot, ProcessSnapshot, RuntimeKind, SensorKind, SensorReading,
+        SystemSnapshot,
     };
     use serde_json::json;
 
@@ -399,6 +403,32 @@ mod tests {
             serde_json::to_value(load).expect("serialize load with sources"),
             with_source_fields
         );
+    }
+
+    #[test]
+    fn filesystem_read_only_flag_is_additive() {
+        let mut json = json!({
+            "filesystem": "example",
+            "type": "ext4",
+            "sizeBytes": 1_000,
+            "usedBytes": 1_000,
+            "availableBytes": 0,
+            "usedPercent": 100.0,
+            "mount": "/mnt/example",
+            "inodeUsedPercent": null,
+            "inodeUsed": null,
+            "inodeTotal": null
+        });
+        let snapshot: FilesystemSnapshot =
+            serde_json::from_value(json.clone()).expect("older filesystem snapshot");
+        assert!(!snapshot.read_only);
+        assert_eq!(serde_json::to_value(snapshot).unwrap(), json);
+
+        json["readOnly"] = json!(true);
+        let snapshot: FilesystemSnapshot =
+            serde_json::from_value(json.clone()).expect("read-only filesystem snapshot");
+        assert!(snapshot.read_only);
+        assert_eq!(serde_json::to_value(snapshot).unwrap(), json);
     }
 
     #[test]

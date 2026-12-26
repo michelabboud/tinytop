@@ -1,7 +1,6 @@
 use std::{
     fs,
     path::PathBuf,
-    str::FromStr,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -40,8 +39,8 @@ impl TempDatabase {
 
     async fn raw_pool(&self) -> SqlitePool {
         SqlitePool::connect_with(
-            SqliteConnectOptions::from_str(&self.url)
-                .expect("fixture URL")
+            SqliteConnectOptions::new()
+                .filename(self.dir.join("history.sqlite"))
                 .create_if_missing(false),
         )
         .await
@@ -64,6 +63,7 @@ fn filesystem(mount: &str, used_bytes: u64) -> FilesystemSnapshot {
         available_bytes: 1_000 - used_bytes,
         used_percent: used_bytes as f64 / 10.0,
         mount: mount.to_string(),
+        read_only: false,
         inode_used_percent: Some(25.0),
         inode_used: Some(25),
         inode_total: Some(100),

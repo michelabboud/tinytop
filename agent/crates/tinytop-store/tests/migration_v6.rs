@@ -5,7 +5,6 @@
 use std::{
     fs,
     path::PathBuf,
-    str::FromStr,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -48,8 +47,8 @@ impl TempDatabase {
 
     async fn raw_pool(&self, create: bool) -> SqlitePool {
         SqlitePool::connect_with(
-            SqliteConnectOptions::from_str(&self.url)
-                .expect("fixture URL")
+            SqliteConnectOptions::new()
+                .filename(self.dir.join("history.sqlite"))
                 .create_if_missing(create),
         )
         .await
@@ -962,8 +961,8 @@ async fn a_migrator_that_waited_for_the_lock_finds_v6_inside_its_transaction_and
     let waiter_pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(
-            SqliteConnectOptions::from_str(&fixture.url)
-                .expect("fixture URL")
+            SqliteConnectOptions::new()
+                .filename(fixture.dir.join("history.sqlite"))
                 .busy_timeout(Duration::from_secs(60)),
         )
         .await

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.33.1 - Development checkpoint
+
+- Map the five release binaries for cargo-binstall and isolate Windows path tests. Track verified binary versions separately from source checkpoints.
+- Add hub instructions to the embedded guide and skill.
+- The cockpit stacks panels on small screens, wraps its controls and supports swiping between slides.
+- **HTTP clients** must send the settings token for `GET /snapshot/collect`. The dashboard asks again after a page reload. Empty history requests return an empty list and never collect a sample.
+- Use `includeSensors=false` to reduce raw history payloads. The default includes captured sensors. Disk alerts skip read-only mounts.
+- New Unix data files are private. Verified SQLite backups and migration copies require hard-link support. Existing permissions stay unchanged.
+- New hub joins use database-specific links. Review the hub guide before adopting a legacy shared link. Windows uses owner-only credential files.
+
 ## 0.33.0 - 2026-12-26
 
 A security and alerting release: settings changes over HTTP need a token, the listener checks who is calling, and credentials can only come from `TINYTOP_*` variables. Alerts now cover every disk and, if you want, heat. A machine can also report to a TinyTop hub. Read the three **Breaking** entries before you update.

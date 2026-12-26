@@ -55,6 +55,7 @@ const SYSTEM_MOUNT_ROOTS: &[&str] = &[
 const IMAGE_FILESYSTEM_TYPES: &[&str] = &["iso9660", "udf", "cdfs", "erofs", "cramfs"];
 /// macOS splits its system disk into volumes that share the space of `/`.
 const MACOS_SYSTEM_VOLUMES: &str = "/System/Volumes";
+const MACOS_DATA_VOLUME: &str = "/System/Volumes/Data";
 
 /// Chip names that say nothing about the part, so the label decides.
 const GENERIC_CHIPS: &[&str] = &["macos", "apple", "windows", "sysinfo", "unknown", ""];
@@ -167,11 +168,17 @@ pub(crate) fn readings_from(
     readings
 }
 
-/// One entry per volume. A volume can be mounted in several places, and each
-/// mount reports the same numbers, so the shortest path stands for all of them.
+/// One entry per writable volume. The shortest eligible mount path stands for
+/// all writable mounts of the same volume.
 fn volumes(filesystems: &[FilesystemSnapshot]) -> Vec<&FilesystemSnapshot> {
+    let has_writable_root = filesystems
+        .iter()
+        .any(|entry| entry.mount == "/" && !entry.read_only);
     let mut volumes = BTreeMap::new();
-    for filesystem in filesystems.iter().filter(|entry| is_disk(entry)) {
+    for filesystem in filesystems
+        .iter()
+        .filter(|entry| is_disk(entry, has_writable_root))
+    {
         let key = (
             &filesystem.filesystem,
             &filesystem.fs_type,
@@ -192,12 +199,19 @@ fn volumes(filesystems: &[FilesystemSnapshot]) -> Vec<&FilesystemSnapshot> {
     volumes
 }
 
-fn is_disk(filesystem: &FilesystemSnapshot) -> bool {
+fn is_disk(filesystem: &FilesystemSnapshot, has_writable_root: bool) -> bool {
+    if filesystem.read_only {
+        return false;
+    }
     let mount = filesystem.mount.as_str();
     if mount == "/" {
         return true;
     }
     let fs_type = filesystem.fs_type.as_str();
+    // On a sealed macOS system, Data is the writable startup volume.
+    if !has_writable_root && mount == MACOS_DATA_VOLUME && fs_type == "apfs" {
+        return filesystem.size_bytes > 0;
+    }
     filesystem.size_bytes > 0
         && fs_type != "overlay"
         && !SYSTEM_FILESYSTEM_TYPES.contains(&fs_type)
@@ -330,6 +344,7 @@ mod tests {
             available_bytes: 1_000 - (used * 10.0) as u64,
             used_percent: used,
             mount: mount.to_string(),
+            read_only: false,
             inode_used_percent: None,
             inode_used: None,
             inode_total: None,
@@ -382,6 +397,40 @@ mod tests {
     fn a_container_root_counts_as_a_disk() {
         let filesystems = [filesystem("overlay", "overlay", "/", 97.0)];
         assert_eq!(volumes(&filesystems).len(), 1);
+    }
+
+    #[test]
+    fn a_read_only_alias_does_not_hide_its_writable_volume() {
+        let filesystems = [
+            FilesystemSnapshot {
+                read_only: true,
+                ..filesystem("/dev/sdb1", "ext4", "/data", 100.0)
+            },
+            filesystem("/dev/sdb1", "ext4", "/srv/data", 100.0),
+        ];
+        let watched = volumes(&filesystems);
+        assert_eq!(watched.len(), 1);
+        assert_eq!(watched[0].mount, "/srv/data");
+    }
+
+    #[test]
+    fn a_sealed_macos_root_leaves_its_writable_data_volume_watched() {
+        let mut filesystems = [
+            FilesystemSnapshot {
+                read_only: true,
+                ..filesystem("disk3s1s1", "apfs", "/", 100.0)
+            },
+            filesystem("disk3s5", "apfs", "/System/Volumes/Data", 98.0),
+            filesystem("disk3s6", "apfs", "/System/Volumes/VM", 99.0),
+        ];
+        let watched = volumes(&filesystems);
+        assert_eq!(watched.len(), 1);
+        assert_eq!(watched[0].mount, "/System/Volumes/Data");
+
+        filesystems[0].read_only = false;
+        let watched = volumes(&filesystems);
+        assert_eq!(watched.len(), 1);
+        assert_eq!(watched[0].mount, "/");
     }
 
     #[test]
@@ -475,7 +524,21 @@ mod tests {
             &mut tinytop_collectors::NativeCollector::default(),
         )
         .expect("snapshot");
-        snapshot.filesystems = vec![filesystem("/dev/sda2", "ext4", "/", 97.0)];
+        snapshot.filesystems = vec![
+            filesystem("/dev/sda2", "ext4", "/", 97.0),
+            FilesystemSnapshot {
+                read_only: true,
+                ..filesystem("app", "fuse.AppImage", "/tmp/.mount_app", 100.0)
+            },
+            FilesystemSnapshot {
+                read_only: true,
+                ..filesystem("image", "hfs", "/Volumes/Image", 100.0)
+            },
+            FilesystemSnapshot {
+                read_only: true,
+                ..filesystem("image", "NTFS", "E:\\", 100.0)
+            },
+        ];
         snapshot.sensors = vec![sensor("coretemp", "Core 0", 99.0)];
         snapshot.gpus = vec![tinytop_types::GpuSnapshot {
             id: "gpu0".to_string(),

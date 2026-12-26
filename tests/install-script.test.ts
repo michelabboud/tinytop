@@ -50,7 +50,8 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
 
     try {
       const home = makeTempDir("tinytop-install-linux-");
-      const res = await runSh(["./install.sh", "--service", "--no-start", "--port", "4281"], {
+      const res = await runSh(["-c", "umask 000 && exec sh ./install.sh --service --no-start --port 4281"], {
+        TINYTOP_HISTORY_DB: join(home, "data", "history.sqlite"),
         HOME: home,
         TINYTOP_OS: "Linux",
         TINYTOP_ARCH: "x86_64",
@@ -70,6 +71,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
       const unit = readFileSync(unitPath, "utf8");
       expect(unit).toContain(`ExecStart=${binPath} serve --host 127.0.0.1 --port 4281`);
       expect(unit).toContain("TINYTOP_HISTORY_DB=");
+      expect(statSync(join(home, "data")).mode & 0o777).toBe(0o700);
     } finally {
       await server.close();
     }
@@ -112,6 +114,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
         TINYTOP_DOWNLOAD_BASE_URL: `http://127.0.0.1:${server.port}`,
       });
       expect(resArm.exitCode).toBe(0);
+      expect(statSync(join(homeArm, "data & <db>")).mode & 0o777).toBe(0o700);
       expect(readFileSync(join(homeArm, ".local/bin/tinytop"), "utf8")).toBe(armPayload);
 
       const plistPath = join(homeArm, "Library/LaunchAgents/io.tinytop.agent.plist");

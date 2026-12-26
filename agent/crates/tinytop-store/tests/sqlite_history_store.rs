@@ -33,6 +33,97 @@ async fn sqlite_store_creates_missing_database_file() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn history_and_backup_create_private_paths_without_changing_existing_modes() {
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("tinytop-private-{}-{stamp}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    let unrelated = root.join("unrelated");
+    fs::write(&unrelated, b"keep").unwrap();
+    fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let dir = root.join("data");
+    let path = dir.join("history.sqlite");
+    let store = SqliteHistoryStore::connect(&format!("sqlite://{}", path.display()))
+        .await
+        .unwrap();
+    store
+        .insert_snapshot(1_000, &snapshot("2026-06-24T12:00:01Z", 10.0))
+        .await
+        .unwrap();
+
+    assert_eq!(mode(&dir), 0o700);
+    for name in ["history.sqlite", "history.sqlite-wal", "history.sqlite-shm"] {
+        assert_eq!(mode(&dir.join(name)), 0o600, "{name}");
+    }
+    let backup_dir = root.join("backups");
+    let backup = backup_dir.join("history.sqlite");
+    assert!(store.backup_to(&backup).await.unwrap() > 0);
+    assert_eq!(mode(&backup_dir), 0o700);
+    assert_eq!(mode(&backup), 0o600);
+    assert!(store.backup_to(&unrelated).await.is_err());
+    assert_eq!(mode(&root), 0o755);
+    assert_eq!(mode(&unrelated), 0o644);
+    assert_eq!(fs::read(unrelated).unwrap().as_slice(), b"keep");
+
+    store.close().await.unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn backup_sql_failure_leaves_destination_available_for_retry() {
+    let directory = std::env::temp_dir().join(format!(
+        "tinytop-backup-#%23-retry-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    std::fs::create_dir(&directory).unwrap();
+    let destination = directory.join("backup.sqlite");
+    let store = SqliteHistoryStore::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    store.clone().close().await.unwrap();
+
+    let error = store.backup_to(&destination).await.unwrap_err();
+    assert!(matches!(error, StoreError::Sqlx(sqlx::Error::PoolClosed)));
+    assert!(!destination.exists());
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
+
+    let retry = SqliteHistoryStore::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    assert!(retry.backup_to(&destination).await.unwrap() > 0);
+    let copy = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&destination)
+            .read_only(true),
+    )
+    .await
+    .unwrap();
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&copy)
+        .await
+        .unwrap();
+    assert!(version > 0, "the copy must contain the migrated schema");
+    copy.close().await;
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+    retry.close().await.unwrap();
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
 fn snapshot(timestamp: &str, cpu: f64) -> SystemSnapshot {
     SystemSnapshot {
         timestamp: timestamp.to_string(),
@@ -88,6 +179,7 @@ fn snapshot(timestamp: &str, cpu: f64) -> SystemSnapshot {
             available_bytes: 50,
             used_percent: 50.0,
             mount: "/".to_string(),
+            read_only: false,
             inode_used_percent: Some(10.0),
             inode_used: Some(1),
             inode_total: Some(10),

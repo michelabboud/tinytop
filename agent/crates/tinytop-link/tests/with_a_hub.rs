@@ -7,7 +7,10 @@
 use std::{
     collections::BTreeMap,
     io::Read,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicI64, Ordering},
+    },
     time::Duration,
 };
 
@@ -366,6 +369,8 @@ fn series(key: &str) -> SeriesDef {
 /// A machine whose clock stands still, with one value in every finished minute.
 struct Machine {
     now_ms: i64,
+    /// Lets a hub change the clock while a request is in flight.
+    shared_clock: Option<Arc<AtomicI64>>,
     /// Its history ends here.
     stored_until_ms: i64,
     disks: Vec<String>,
@@ -373,6 +378,11 @@ struct Machine {
     problem: Option<String>,
     /// How many minutes each read wanted.
     reads: Vec<usize>,
+    /// Optional storage lag, independent of the simulated wall clock.
+    require_fresh_commit: bool,
+    commit_generation: u64,
+    replay_after_generation: Option<u64>,
+    rollbacks: usize,
 }
 
 impl Machine {
@@ -382,18 +392,33 @@ impl Machine {
         Self {
             // Long enough after the last minute that it counts as finished.
             now_ms: end_ms + 10_000,
+            shared_clock: None,
             stored_until_ms: end_ms,
             disks: Vec::new(),
             label: "CPU".to_string(),
             problem: None,
             reads: Vec::new(),
+            require_fresh_commit: false,
+            commit_generation: 1,
+            replay_after_generation: None,
+            rollbacks: 0,
         }
     }
 }
 
 impl Source for Machine {
     fn now_ms(&self) -> i64 {
-        self.now_ms
+        self.shared_clock
+            .as_ref()
+            .map_or(self.now_ms, |clock| clock.load(Ordering::Relaxed))
+    }
+
+    async fn clock_rolled_back(&mut self) -> Result<(), String> {
+        self.rollbacks += 1;
+        if self.require_fresh_commit {
+            self.replay_after_generation = Some(self.commit_generation);
+        }
+        Ok(())
     }
 
     async fn reading(&mut self) -> Option<Reading> {
@@ -402,7 +427,7 @@ impl Source for Machine {
             ..series("cpu.percent")
         };
         Some(Reading {
-            captured_at_ms: self.now_ms,
+            captured_at_ms: self.now_ms(),
             uptime_seconds: 60,
             series: vec![(cpu, Some(1.0))],
             processes: Vec::new(),
@@ -439,6 +464,13 @@ impl Source for Machine {
         if let Some(problem) = &self.problem {
             return Err(problem.clone());
         }
+        if self
+            .replay_after_generation
+            .is_some_and(|generation| self.commit_generation <= generation)
+        {
+            return Ok(MinuteBuilder::default().build(from_ms, from_ms));
+        }
+        self.replay_after_generation = None;
         let to_ms = to_ms.min(self.stored_until_ms).max(from_ms);
         let mut builder = MinuteBuilder::default();
         let mut at_ms = from_ms.max(START_MS);
@@ -877,8 +909,12 @@ async fn a_hub_that_refuses_all_history_loses_none_of_it() {
     hub.forget();
     run_for(&mut sender, Duration::from_secs(1_500)).await;
     let blocks = hub.blocks();
-    assert!((3..=6).contains(&blocks.len()), "{} blocks", blocks.len());
-    assert!(blocks.iter().all(|block| numbers(block) == [0]));
+    assert!((6..=12).contains(&blocks.len()), "{} blocks", blocks.len());
+    assert!(blocks.iter().all(|block| block.minutes.len() == 1));
+    assert!(blocks.iter().any(|block| numbers(block) == [0]));
+    assert!(blocks.iter().any(|block| numbers(block)[0] >= 3));
+    assert_eq!(kept.lock().expect("lock").next_ms, START_MS);
+    assert_eq!(now(&sender).minutes_left_out, 0);
     let live = hub.seen().len() - blocks.len();
     assert!(live >= 250, "{live} live reports");
     assert!(now(&sender).history_error.is_some());
@@ -890,6 +926,110 @@ async fn a_hub_that_refuses_all_history_loses_none_of_it() {
     let status = now(&sender);
     assert_eq!((status.minutes_behind, status.minutes_left_out), (0, 0));
     assert_eq!(status.history_error, None);
+}
+
+#[tokio::test]
+async fn several_damaged_minutes_do_not_hold_healthy_history_forever() {
+    let bad_until = START_MS + 6 * MINUTE_MS;
+    let kept = kept_from(START_MS);
+    let hub = FakeHub::start(
+        HUB_A,
+        keeping(&kept, move |batch| {
+            batch
+                .minutes
+                .as_ref()?
+                .minutes
+                .iter()
+                .any(|minute| minute.start_ms < bad_until)
+                .then(|| refusal(400, error_code::BAD_REQUEST, "damaged minute"))
+        }),
+    )
+    .await;
+    let mut sender = sender(&hub, Machine::with_minutes(30));
+    run_for(&mut sender, Duration::from_secs(1_500)).await;
+    let kept = kept.lock().expect("lock");
+    assert_eq!(kept.next_ms, START_MS + 30 * MINUTE_MS);
+    assert_eq!(kept.minutes.len(), 24);
+    assert!(kept.minutes.keys().all(|minute| *minute >= bad_until));
+    let status = now(&sender);
+    assert_eq!((status.minutes_behind, status.minutes_left_out), (0, 6));
+    assert_eq!(status.history_error, None);
+}
+
+#[tokio::test]
+async fn a_hub_rewind_retries_history_before_pending_refusals() {
+    let old_cursor = START_MS + 10 * MINUTE_MS;
+    let kept = kept_from(old_cursor);
+    let hub = FakeHub::start(
+        HUB_A,
+        keeping(&kept, |batch| {
+            batch
+                .minutes
+                .as_ref()
+                .map(|_| refusal(400, error_code::BAD_REQUEST, "old hub"))
+        }),
+    )
+    .await;
+    let mut sender = sender(&hub, Machine::with_minutes(16));
+    run_for(&mut sender, Duration::from_secs(60)).await;
+    assert!(now(&sender).history_error.is_some());
+    assert_eq!(kept.lock().expect("lock").next_ms, old_cursor);
+
+    kept.lock().expect("lock").next_ms = START_MS;
+    hub.answer(keeping(&kept, |_| None));
+    hub.forget();
+    run_for(&mut sender, Duration::from_secs(330)).await;
+
+    assert_eq!(
+        hub.blocks().first().expect("restarted block").from_ms,
+        START_MS
+    );
+    let minutes = kept.lock().expect("lock").minutes.clone();
+    let expected: Vec<_> = (0..16)
+        .map(|minute| START_MS + minute * MINUTE_MS)
+        .collect();
+    assert_eq!(minutes.into_keys().collect::<Vec<_>>(), expected);
+    let status = now(&sender);
+    assert_eq!((status.minutes_behind, status.minutes_left_out), (0, 0));
+}
+
+#[tokio::test]
+async fn an_empty_later_probe_returns_to_the_oldest_minute() {
+    let kept = kept_from(START_MS);
+    let hub = FakeHub::start(
+        HUB_A,
+        keeping(&kept, |batch| {
+            batch
+                .minutes
+                .as_ref()
+                .map(|_| refusal(400, error_code::BAD_REQUEST, "old hub"))
+        }),
+    )
+    .await;
+    let mut machine = Machine::with_minutes(3);
+    machine.now_ms += MINUTE_MS; // The later minute is still absent from history.
+    let mut sender = sender(&hub, machine);
+    run_for(&mut sender, Duration::from_secs(60)).await;
+    assert!(now(&sender).history_error.is_some());
+
+    hub.forget();
+    let reads = sender.source_mut().reads.len();
+    run_for(&mut sender, Duration::from_secs(310)).await;
+    assert_eq!(
+        hub.blocks().iter().map(numbers).collect::<Vec<_>>(),
+        [vec![0]]
+    );
+    assert_eq!(
+        sender.source_mut().reads.len() - reads,
+        2,
+        "oldest and one later probe"
+    );
+    assert_eq!(kept.lock().expect("lock").next_ms, START_MS);
+
+    hub.answer(keeping(&kept, |_| None));
+    run_for(&mut sender, Duration::from_secs(330)).await;
+    assert_eq!(kept.lock().expect("lock").minutes.len(), 3);
+    assert_eq!(now(&sender).minutes_left_out, 0);
 }
 
 #[tokio::test]
@@ -1032,6 +1172,130 @@ async fn a_hub_restored_from_a_backup_gets_the_minutes_again() {
     sender.source_mut().stored_until_ms += MINUTE_MS;
     run_for(&mut sender, Duration::from_secs(30)).await;
     assert_eq!(kept.lock().expect("lock").minutes.len(), 291);
+    let status = now(&sender);
+    assert_eq!((status.minutes_behind, status.history_error), (0, None));
+}
+
+#[tokio::test]
+async fn new_minutes_after_a_clock_rollback_are_replayed_behind_the_hub_cursor() {
+    let kept = kept_from(START_MS);
+    let hub = FakeHub::start(HUB_A, keeping(&kept, |_| None)).await;
+    let mut sender = sender(&hub, Machine::with_minutes(20));
+    run_for(&mut sender, Duration::from_secs(30)).await;
+    assert_eq!(now(&sender).minutes_behind, 0);
+    hub.forget();
+
+    sender.source_mut().now_ms -= 10 * MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    assert!(
+        hub.blocks().is_empty(),
+        "the rolled-back current minute is not complete"
+    );
+    sender.source_mut().now_ms += MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    let blocks = hub.blocks();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(numbers(&blocks[0]), [10]);
+    assert_eq!(
+        kept.lock().expect("lock").next_ms,
+        START_MS + 20 * MINUTE_MS
+    );
+    assert_eq!(now(&sender).history_error, None);
+
+    // A second correction while replaying must move the replay position back.
+    hub.forget();
+    sender.source_mut().now_ms -= 3 * MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    sender.source_mut().now_ms += MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    assert_eq!(numbers(&hub.blocks()[0]), [8]);
+
+    hub.forget();
+    sender.source_mut().now_ms = START_MS + 22 * MINUTE_MS + 10_000;
+    sender.source_mut().stored_until_ms = START_MS + 22 * MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(30)).await;
+    assert_eq!(kept.lock().expect("lock").minutes.len(), 22);
+    let status = now(&sender);
+    assert_eq!((status.minutes_behind, status.history_error), (0, None));
+}
+
+#[tokio::test]
+async fn clock_catch_up_does_not_release_replay_before_a_new_commit() {
+    let kept = kept_from(START_MS);
+    let hub = FakeHub::start(HUB_A, keeping(&kept, |_| None)).await;
+    let mut machine = Machine::with_minutes(20);
+    machine.require_fresh_commit = true;
+    let previous_now = machine.now_ms;
+    let mut sender = sender(&hub, machine);
+    run_for(&mut sender, Duration::from_secs(30)).await;
+    hub.forget();
+
+    sender.source_mut().now_ms -= 10 * MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    assert_eq!(sender.source_mut().rollbacks, 1);
+    sender.source_mut().now_ms = previous_now + MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(20)).await;
+    assert!(
+        hub.blocks().is_empty(),
+        "wall-clock catch-up is not a commit"
+    );
+    assert_eq!(
+        kept.lock().expect("lock").next_ms,
+        START_MS + 20 * MINUTE_MS
+    );
+
+    sender.source_mut().commit_generation += 1;
+    run_for(&mut sender, Duration::from_secs(20)).await;
+    assert_eq!(
+        hub.blocks().iter().map(numbers).collect::<Vec<_>>(),
+        [(10..20).collect::<Vec<_>>()]
+    );
+    assert_eq!(now(&sender).history_error, None);
+}
+
+#[tokio::test]
+async fn a_rollback_during_a_request_replays_minutes_behind_its_acknowledgment() {
+    let kept = kept_from(START_MS);
+    let mut machine = Machine::with_minutes(20);
+    machine.require_fresh_commit = true;
+    let clock = Arc::new(AtomicI64::new(machine.now_ms));
+    machine.shared_clock = Some(Arc::clone(&clock));
+    let hub_clock = Arc::clone(&clock);
+    let rolled_back_ms = START_MS + 10 * MINUTE_MS + 10_000;
+    let mut first_block = true;
+    let hub = FakeHub::start(
+        HUB_A,
+        keeping(&kept, move |batch| {
+            if batch.minutes.is_some() && std::mem::take(&mut first_block) {
+                hub_clock.store(rolled_back_ms, Ordering::Relaxed);
+            }
+            None
+        }),
+    )
+    .await;
+    let mut sender = sender(&hub, machine);
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    assert_eq!(clock.load(Ordering::Relaxed), rolled_back_ms);
+    assert_eq!(
+        kept.lock().expect("lock").next_ms,
+        START_MS + 20 * MINUTE_MS
+    );
+    assert_eq!(now(&sender).history_error, None);
+    hub.forget();
+
+    clock.store(rolled_back_ms + MINUTE_MS, Ordering::Relaxed);
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    assert!(
+        hub.blocks().is_empty(),
+        "the reply must arm the source's commit barrier"
+    );
+    assert_eq!(sender.source_mut().rollbacks, 1);
+    sender.source_mut().commit_generation += 1;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    assert_eq!(
+        hub.blocks().iter().map(numbers).collect::<Vec<_>>(),
+        [vec![10]]
+    );
     let status = now(&sender);
     assert_eq!((status.minutes_behind, status.history_error), (0, None));
 }

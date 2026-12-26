@@ -1,3 +1,4 @@
+use crate::private_files::{self, PrivateTempPath};
 use std::{
     borrow::Cow,
     fs::File,
@@ -266,9 +267,11 @@ fn archive_schema_refusal(
 }
 
 pub async fn ensure_archive_schema(paths: &ArchivePaths) -> Result<(), StoreError> {
-    std::fs::create_dir_all(&paths.directory).map_err(|source| StoreError::Archive {
-        step: "create directory",
-        source: ArchiveErrorSource::Io(source),
+    private_files::create_private_dir_all(&paths.directory).map_err(|source| {
+        StoreError::Archive {
+            step: "create directory",
+            source: ArchiveErrorSource::Io(source),
+        }
     })?;
 
     if let Some(mut inspection_connection) = open_archive_read_only(paths, "open").await? {
@@ -288,9 +291,14 @@ pub async fn ensure_archive_schema(paths: &ArchivePaths) -> Result<(), StoreErro
         }
     }
 
+    #[cfg(unix)]
+    private_files::prepare_sqlite_file(&paths.db).map_err(|source| StoreError::Archive {
+        step: "create database",
+        source: ArchiveErrorSource::Io(source),
+    })?;
     let options = SqliteConnectOptions::new()
         .filename(&paths.db)
-        .create_if_missing(true);
+        .create_if_missing(!cfg!(unix));
     let mut connection = SqliteConnection::connect_with(&options)
         .await
         .map_err(|source| archive_sqlx("open", source))?;
@@ -611,27 +619,41 @@ pub async fn export_cold_months(
         })?;
         let file_name = format!("tinytop-1h-{month}.csv.gz");
         let target = paths.directory.join(&file_name);
-        let temporary = suffixed_path(&target, ".tmp");
-        write_cold_file(&temporary, &rows)?;
-        let sha256 = sha256_file(&temporary)?;
-        verify_cold_file(&temporary, row_count, expected_first_ms, expected_last_ms)?;
-        std::fs::rename(&temporary, &target).map_err(|source| StoreError::Archive {
-            step: "cold rename",
-            source: ArchiveErrorSource::Io(source),
-        })?;
+        let (temporary, file) =
+            PrivateTempPath::create(&paths.directory).map_err(|source| StoreError::Archive {
+                step: "cold write",
+                source: ArchiveErrorSource::Io(source),
+            })?;
+        write_cold_file(file, &rows)?;
+        let sha256 = sha256_file(temporary.path())?;
+        verify_cold_file(
+            temporary.path(),
+            row_count,
+            expected_first_ms,
+            expected_last_ms,
+        )?;
+        temporary
+            .publish(&target)
+            .map_err(|source| StoreError::Archive {
+                step: "cold rename",
+                source: ArchiveErrorSource::Io(source),
+            })?;
         sync_directory(&paths.directory)?;
         let sidecar = suffixed_path(&target, ".sha256");
-        let mut sidecar_file = File::create(&sidecar).map_err(|source| StoreError::Archive {
+        let write_sidecar = || -> std::io::Result<()> {
+            let (temporary, mut file) = PrivateTempPath::create(&paths.directory)?;
+            let result = file
+                .write_all(format!("{sha256}  {file_name}\n").as_bytes())
+                .and_then(|()| file.sync_all());
+            drop(file);
+            result?;
+            temporary.publish(&sidecar)
+        };
+        write_sidecar().map_err(|source| StoreError::Archive {
             step: "cold sidecar",
             source: ArchiveErrorSource::Io(source),
         })?;
-        sidecar_file
-            .write_all(format!("{sha256}  {file_name}\n").as_bytes())
-            .and_then(|()| sidecar_file.sync_all())
-            .map_err(|source| StoreError::Archive {
-                step: "cold sidecar",
-                source: ArchiveErrorSource::Io(source),
-            })?;
+        sync_directory(&paths.directory)?;
         let bytes = i64::try_from(
             std::fs::metadata(&target)
                 .map_err(|source| StoreError::Archive {
@@ -812,11 +834,7 @@ fn archive_column_names() -> Vec<&'static str> {
     ARCHIVE_COLUMNS.split(',').map(str::trim).collect()
 }
 
-fn write_cold_file(path: &Path, rows: &[sqlx::sqlite::SqliteRow]) -> Result<(), StoreError> {
-    let file = File::create(path).map_err(|source| StoreError::Archive {
-        step: "cold write",
-        source: ArchiveErrorSource::Io(source),
-    })?;
+fn write_cold_file(file: File, rows: &[sqlx::sqlite::SqliteRow]) -> Result<(), StoreError> {
     let mut encoder = GzEncoder::new(file, Compression::new(6));
     let column_names = archive_column_names();
     write_csv_record(&mut encoder, column_names.iter().copied()).map_err(|source| {

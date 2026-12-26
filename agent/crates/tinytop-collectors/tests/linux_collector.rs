@@ -1027,6 +1027,7 @@ fn docker_desktop_disks() -> Vec<DiskEntry> {
         mount: PathBuf::from(mount),
         total_bytes: 1_081_101_176_832,
         available_bytes: 36_507_222_016,
+        read_only: false,
     };
     let mut disks = vec![
         disk("/dev/sdd", "/".to_string()),
@@ -1057,6 +1058,43 @@ fn injected_collector() -> (LinuxCollector, Arc<Mutex<Duration>>, Arc<AtomicU64>
                 docker_desktop_disks()
             });
     (collector, offset, reads)
+}
+
+#[test]
+fn filesystem_snapshots_keep_read_only_mounts_and_observe_remounts() {
+    let base = Instant::now();
+    let offset = Arc::new(Mutex::new(Duration::ZERO));
+    let clock_offset = Arc::clone(&offset);
+    let mut read_only = true;
+    let mut collector =
+        LinuxCollector::with_clock(move || base + *clock_offset.lock().expect("test clock mutex"))
+            .with_disk_source(move || {
+                let entry = DiskEntry {
+                    name: "/dev/test-disk".to_string(),
+                    fs_type: "ext4".to_string(),
+                    mount: PathBuf::from("/mnt/Test Volume"),
+                    total_bytes: 1_000,
+                    available_bytes: 0,
+                    read_only,
+                };
+                read_only = false;
+                vec![entry]
+            });
+
+    let first = collector.collect().expect("initial snapshot");
+    let volume = &first.filesystems[0];
+    assert_eq!(volume.mount, "/mnt/Test Volume");
+    assert_eq!(volume.used_percent, 100.0);
+    assert!(volume.read_only);
+
+    *offset.lock().expect("test clock mutex") = Duration::from_secs(30);
+    let cached = collector.collect().expect("cached snapshot");
+    assert_eq!(cached.filesystems, first.filesystems);
+
+    *offset.lock().expect("test clock mutex") = Duration::from_secs(61);
+    let remounted = collector.collect().expect("refreshed snapshot");
+    assert_eq!(remounted.filesystems[0].mount, volume.mount);
+    assert!(!remounted.filesystems[0].read_only);
 }
 
 #[test]

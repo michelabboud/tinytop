@@ -4997,3 +4997,63 @@ body[data-layout="wallboard"] .app-shell {
     display: none;
   }
 }
+
+
+/* Phones and short handheld landscape screens use the same stack for every preset. */
+@media (max-width: 760px), (max-width: 1120px) and (max-height: 600px) and (pointer: coarse) {
+  html:has(body[data-layout="bento"]), html:has(body[data-layout="mission"]), html:has(body[data-layout="wallboard"]) {
+    min-width: 0;
+  }
+  body[data-layout="bento"], body[data-layout="mission"], body[data-layout="wallboard"] {
+    height: auto;
+    min-height: 100vh;
+    min-width: 0;
+    overflow-y: auto;
+    overflow-x: clip;
+  }
+  .cockpit-root {
+    width: 100%;
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+    grid-template-rows: auto auto;
+    padding: 6px;
+  }
+  .cockpit-workspace { min-width: 0; overflow: visible; }
+  .cockpit-hud, .cockpit-hud-left, .cockpit-hud-center, .cockpit-hud-right {
+    flex-wrap: wrap;
+    min-width: 0;
+    overflow: visible;
+  }
+  .cockpit-hud { padding: 6px; justify-content: flex-start; }
+  .cockpit-hud-left { flex-basis: 100%; }
+  .cockpit-hud-center, .cockpit-hud-right { flex: 1 1 100%; max-width: 100%; }
+  .cockpit-hud .cockpit-seg { flex-wrap: wrap; flex-shrink: 1; min-width: 0; max-width: 100%; }
+  .cockpit-hud-right { gap: 4px; }
+  .cockpit-layout-mobile { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+  .cockpit-mobile-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .cockpit-mobile-kpis .cockpit-kpi-card { min-height: 120px; padding: 8px; }
+  .cockpit-kpi-mid { gap: 4px; flex-wrap: wrap; }
+  .cockpit-kpi-right { display: none; }
+  .cockpit-kpi-val { font-size: 24px; }
+  .cockpit-kpi-det { white-space: normal; overflow-wrap: anywhere; }
+  .cockpit-card { min-width: 0; overflow-wrap: anywhere; }
+  .cockpit-layout-mobile > .cockpit-card { flex: none; }
+  .cockpit-status-top, .cockpit-status-kicker, .cockpit-card-head, .cockpit-car-ctrl {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .cockpit-status-top { align-items: flex-start; }
+  .cockpit-alert-grid { grid-template-columns: minmax(0, 1fr); }
+  .cockpit-alert-tile { min-width: 0; }
+  .cockpit-alert-queue { flex-wrap: wrap; overflow: visible; }
+  .cockpit-chart-wrap { min-height: 220px; }
+  .cockpit-thermal-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cockpit-proc-wrap { overflow-x: auto; }
+  .cockpit-proc-table { table-layout: fixed; width: 100%; }
+  .cockpit-proc-table td { overflow: hidden; text-overflow: ellipsis; }
+  .cockpit-proc-table .col-pid, .cockpit-proc-bar { display: none; }
+  .cockpit-hud button, .cockpit-card button { min-width: 44px; min-height: 44px; }
+  .cockpit-car-dot { border-radius: 50%; background-clip: content-box; padding: 17px; box-sizing: border-box; }
+  #cockpit-status-card, #cockpit-thermals-card, #cockpit-secondary-card { touch-action: pan-y pinch-zoom; }
+}

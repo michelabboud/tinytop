@@ -236,7 +236,7 @@ One identical CLI across Linux, WSL, macOS, and Windows:
 | --- | --- |
 | Start foreground daemon | `tinytop serve` (`--headless`, `--auto-port`, `--no-mcp`, `--no-api`, `--no-dashboard`) |
 | Switch runtime mode | `tinytop mode [full\|dashboard-only\|api-only\|headless]` (persists in SQLite & restarts service) |
-| Print the token for changing settings | `tinytop token` (the dashboard asks for it once per browser) |
+| Print the token for settings and forced HTTP collection | `tinytop token` (the dashboard keeps it only for the current page; reloading asks again) |
 | Install & start login service | `tinytop service install --now [--headless]` (`systemd` / `launchd` / Scheduled Task) |
 | Service control & logs | `tinytop service start \| stop \| restart \| status \| logs \| uninstall` |
 | Check health & version | `tinytop status [--json]` · `tinytop --version [--json]` |

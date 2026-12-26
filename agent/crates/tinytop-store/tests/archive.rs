@@ -2,7 +2,6 @@ use std::{
     fs::OpenOptions,
     io::{Read, Write},
     path::PathBuf,
-    process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -69,7 +68,7 @@ impl TempDatabase {
     async fn pool(&self) -> SqlitePool {
         SqlitePoolOptions::new()
             .max_connections(2)
-            .connect(&self.url)
+            .connect_with(SqliteConnectOptions::new().filename(self.dir.join("history.sqlite")))
             .await
             .expect("fixture verification pool should connect")
     }
@@ -1074,7 +1073,9 @@ async fn cold_export_writes_verified_month_files() {
     // Break caught: a pass omits an eligible month, publishes an unverifiable file, or advances twice.
     let mut fixture = TempDatabase::new("cold-verified-files");
     let store = fixture.store().await;
-    let ladder = cold_ladder();
+    let mut ladder = cold_ladder();
+    // Exercise creation, since the default directory already belongs to the fixture.
+    ladder.archive.directory = fixture.dir.join("cold").display().to_string();
     let paths = archive_paths(store.database_path(), &ladder.archive);
     let starts = [
         JAN_2023_MS,
@@ -1085,6 +1086,23 @@ async fn cold_export_writes_verified_month_files() {
         MAR_2023_MS + HOUR_MS,
     ];
     seed_archive(&store, &paths, &starts).await;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&paths.directory)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&paths.db).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 
     let written = export_cold_months(&store, &paths, &ladder, AUG_29_2026_MS)
         .await
@@ -1113,7 +1131,14 @@ async fn cold_export_writes_verified_month_files() {
         );
         #[cfg(unix)]
         {
-            let status = Command::new("sha256sum")
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&file, &sidecar] {
+                assert_eq!(
+                    std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+            let status = std::process::Command::new("sha256sum")
                 .current_dir(&paths.directory)
                 .args([
                     "-c",

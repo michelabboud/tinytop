@@ -565,7 +565,7 @@ async fn settings_save_round_trip_writes_legacy_mirrors() {
         .expect("default settings should save");
     assert_eq!(default_saved.retention_hours, 72);
     assert_eq!(default_saved.rollup_retention_days, 30);
-    drop(store);
+    store.close().await.expect("store should close");
 
     let pool = sqlx::SqlitePool::connect(&database_url)
         .await
@@ -596,7 +596,7 @@ async fn settings_save_round_trip_writes_legacy_mirrors() {
         .expect("settings should save");
     assert_eq!(saved.retention_hours, 96);
     assert_eq!(saved.rollup_retention_days, 31);
-    drop(store);
+    store.close().await.expect("store should close");
 
     let pool = sqlx::SqlitePool::connect(&database_url)
         .await
@@ -618,7 +618,7 @@ async fn settings_save_round_trip_writes_legacy_mirrors() {
         .expect("store should reopen");
     let loaded = reopened.get_settings().await.expect("settings should load");
     assert_eq!(loaded, saved);
-    drop(reopened);
+    reopened.close().await.expect("reopened store should close");
     std::fs::remove_dir_all(dir).expect("owned temp fixture should be removable");
 }
 
@@ -710,7 +710,7 @@ async fn stored_legacy_document_loads_derived_ladder_without_rewriting() {
     let store = SqliteHistoryStore::connect(&database_url)
         .await
         .expect("store should initialize schema");
-    drop(store);
+    store.close().await.expect("store should close");
 
     let mut document = serde_json::to_value(DashboardSettings::default())
         .expect("default settings should serialize");
@@ -743,7 +743,7 @@ async fn stored_legacy_document_loads_derived_ladder_without_rewriting() {
         .expect("legacy settings should load");
     assert_eq!(loaded.retention_ladder.l1.keep_days, 4);
     assert_eq!(loaded.retention_ladder.l2.keep_days, 14);
-    drop(store);
+    store.close().await.expect("store should close");
 
     let pool = sqlx::SqlitePool::connect(&database_url)
         .await
@@ -766,7 +766,7 @@ async fn stored_legacy_long_rollup_horizon_raises_enabled_ancestor_defaults() {
     let store = SqliteHistoryStore::connect(&database_url)
         .await
         .expect("store should initialize schema");
-    drop(store);
+    store.close().await.expect("store should close");
 
     let mut document = serde_json::to_value(DashboardSettings::default())
         .expect("default settings should serialize");
@@ -799,7 +799,7 @@ async fn stored_legacy_long_rollup_horizon_raises_enabled_ancestor_defaults() {
     assert_eq!(loaded.retention_ladder.l2.keep_days, 366);
     assert_eq!(loaded.retention_ladder.l3.keep_days, 366);
     assert_eq!(loaded.retention_ladder.l4.keep_days, 730);
-    drop(store);
+    store.close().await.expect("store should close");
 
     let pool = sqlx::SqlitePool::connect(&database_url)
         .await
@@ -1188,6 +1188,7 @@ fn snapshot(timestamp: &str, cpu: f64) -> SystemSnapshot {
             available_bytes: 50,
             used_percent: 50.0,
             mount: "/".to_string(),
+            read_only: false,
             inode_used_percent: Some(10.0),
             inode_used: Some(1),
             inode_total: Some(10),

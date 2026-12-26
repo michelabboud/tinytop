@@ -45,6 +45,7 @@ const COMPACT_GUIDE: &str = r#"# tinytop for agents
    - `tinytop db stats --json` — SQLite schema version (`userVersion`), tier row counts, disk pressure
    - `tinytop status --json` — daemon health, executable, port, SQLite DB, and service status
    - `tinytop port check --port 4274 --pick-free --json` — check `available` | `tinytop` | `in_use`
+   - `tinytop hub status --json` — check reporting and delivery errors. Match the daemon's `--sqlite PATH`. Only join, change sharing or leave on explicit instruction. Use `tinytop hub join -` with non-echoing, unrecorded input. The terminal may echo pasted text. Supply only the tth1 payload. Never log the join line. A running daemon sends current and stored metrics.
    - `tinytop skill status [--json]` / `tinytop skill install <target|all>` — manage embedded `SKILL.md` across 18 AI harnesses
 
 ## Core rules for agents
@@ -104,7 +105,8 @@ curl -fsS http://127.0.0.1:4274/mcp \
 | `/health` | `GET` | Liveness, version, capabilities, daemon bind/storage metadata |
 | `/api/version` | `GET` | Runtime identity, `dashboardAssetsSha256`, `sampler` health (`lastTickDurationMs`, `lagMs`) |
 | `/api/snapshot` | `GET` | Latest in-memory `SystemSnapshot` + `sampler` health (`503` only before first tick) |
-| `/api/history` | `GET` | Raw assembled snapshots (`sinceMs`, `untilMs`, `windowSeconds`, `limit` 1..10000) |
+| `/api/history` | `GET` | Read-only snapshots (`includeSensors=false` to omit sensors, `sinceMs`, `untilMs`, `windowSeconds`, `limit` 1..10000) |
+| `/snapshot/collect` | `GET` | Writes a sample. Requires explicit permission and `X-TinyTop-Token`. Use `/api/snapshot` to read. |
 | `/api/history/points` | `GET` | Tiered chart series (`source=auto|raw|rollup|5m|1h|archive`) |
 | `/api/history/coverage` | `GET` | L1–L4 retention tiers, disk-budget state, archive, alerts & OTel coverage |
 | `/api/history/markers` | `GET` | Persisted events (`daemonStart`, `settingsChange`, `diskPressure`, `diskRecovered`, gaps) |
