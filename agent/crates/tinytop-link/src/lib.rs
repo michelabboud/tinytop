@@ -9,6 +9,9 @@
 //! None of them has a field for a command line, a file path of tinytop, or a
 //! setting: data that must stay on the machine has nowhere to go.
 
+#![cfg_attr(not(all(feature = "client", windows)), forbid(unsafe_code))]
+#![deny(unsafe_code)]
+
 pub mod join_line;
 pub mod limits;
 pub mod wire;
@@ -22,6 +25,10 @@ pub mod sender;
 #[cfg(feature = "client")]
 pub mod state;
 #[cfg(all(feature = "client", windows))]
+#[allow(
+    unsafe_code,
+    reason = "Win32 credential access requires native handles and security descriptors"
+)]
 pub mod windows_private;
 
 pub use join_line::{JoinLine, JoinLineError, Trust};
