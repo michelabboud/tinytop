@@ -877,8 +877,12 @@ async fn a_hub_that_refuses_all_history_loses_none_of_it() {
     hub.forget();
     run_for(&mut sender, Duration::from_secs(1_500)).await;
     let blocks = hub.blocks();
-    assert!((3..=6).contains(&blocks.len()), "{} blocks", blocks.len());
-    assert!(blocks.iter().all(|block| numbers(block) == [0]));
+    assert!((6..=12).contains(&blocks.len()), "{} blocks", blocks.len());
+    assert!(blocks.iter().all(|block| block.minutes.len() == 1));
+    assert!(blocks.iter().any(|block| numbers(block) == [0]));
+    assert!(blocks.iter().any(|block| numbers(block)[0] >= 3));
+    assert_eq!(kept.lock().expect("lock").next_ms, START_MS);
+    assert_eq!(now(&sender).minutes_left_out, 0);
     let live = hub.seen().len() - blocks.len();
     assert!(live >= 250, "{live} live reports");
     assert!(now(&sender).history_error.is_some());
@@ -889,6 +893,34 @@ async fn a_hub_that_refuses_all_history_loses_none_of_it() {
     assert_eq!(kept.lock().expect("lock").minutes.len(), 30);
     let status = now(&sender);
     assert_eq!((status.minutes_behind, status.minutes_left_out), (0, 0));
+    assert_eq!(status.history_error, None);
+}
+
+#[tokio::test]
+async fn several_damaged_minutes_do_not_hold_healthy_history_forever() {
+    let bad_until = START_MS + 6 * MINUTE_MS;
+    let kept = kept_from(START_MS);
+    let hub = FakeHub::start(
+        HUB_A,
+        keeping(&kept, move |batch| {
+            batch
+                .minutes
+                .as_ref()?
+                .minutes
+                .iter()
+                .any(|minute| minute.start_ms < bad_until)
+                .then(|| refusal(400, error_code::BAD_REQUEST, "damaged minute"))
+        }),
+    )
+    .await;
+    let mut sender = sender(&hub, Machine::with_minutes(30));
+    run_for(&mut sender, Duration::from_secs(1_500)).await;
+    let kept = kept.lock().expect("lock");
+    assert_eq!(kept.next_ms, START_MS + 30 * MINUTE_MS);
+    assert_eq!(kept.minutes.len(), 24);
+    assert!(kept.minutes.keys().all(|minute| *minute >= bad_until));
+    let status = now(&sender);
+    assert_eq!((status.minutes_behind, status.minutes_left_out), (0, 6));
     assert_eq!(status.history_error, None);
 }
 
@@ -1032,6 +1064,49 @@ async fn a_hub_restored_from_a_backup_gets_the_minutes_again() {
     sender.source_mut().stored_until_ms += MINUTE_MS;
     run_for(&mut sender, Duration::from_secs(30)).await;
     assert_eq!(kept.lock().expect("lock").minutes.len(), 291);
+    let status = now(&sender);
+    assert_eq!((status.minutes_behind, status.history_error), (0, None));
+}
+
+#[tokio::test]
+async fn new_minutes_after_a_clock_rollback_are_replayed_behind_the_hub_cursor() {
+    let kept = kept_from(START_MS);
+    let hub = FakeHub::start(HUB_A, keeping(&kept, |_| None)).await;
+    let mut sender = sender(&hub, Machine::with_minutes(20));
+    run_for(&mut sender, Duration::from_secs(30)).await;
+    assert_eq!(now(&sender).minutes_behind, 0);
+    hub.forget();
+
+    sender.source_mut().now_ms -= 10 * MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    assert!(
+        hub.blocks().is_empty(),
+        "the rolled-back current minute is not complete"
+    );
+    sender.source_mut().now_ms += MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    let blocks = hub.blocks();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(numbers(&blocks[0]), [10]);
+    assert_eq!(
+        kept.lock().expect("lock").next_ms,
+        START_MS + 20 * MINUTE_MS
+    );
+    assert_eq!(now(&sender).history_error, None);
+
+    // A second correction while replaying must move the replay position back.
+    hub.forget();
+    sender.source_mut().now_ms -= 3 * MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    sender.source_mut().now_ms += MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    assert_eq!(numbers(&hub.blocks()[0]), [8]);
+
+    hub.forget();
+    sender.source_mut().now_ms = START_MS + 22 * MINUTE_MS + 10_000;
+    sender.source_mut().stored_until_ms = START_MS + 22 * MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(30)).await;
+    assert_eq!(kept.lock().expect("lock").minutes.len(), 22);
     let status = now(&sender);
     assert_eq!((status.minutes_behind, status.history_error), (0, None));
 }

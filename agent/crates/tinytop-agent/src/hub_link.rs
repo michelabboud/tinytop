@@ -31,6 +31,7 @@ use tokio::{sync::watch, task::JoinHandle};
 
 const LINK_FILE: &str = "hub-link.json";
 const STATUS_FILE: &str = "hub-link-status.json";
+const LEGACY_OWNER_FILE: &str = "hub-link-owner.json";
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 const WRITE_STATUS_EVERY: Duration = Duration::from_secs(30);
 /// The mount whose use the one-minute tier keeps.
@@ -42,13 +43,62 @@ const NAME_CHARS: usize = 64;
 
 type Latest = watch::Receiver<Option<Arc<SystemSnapshot>>>;
 
-/// Next to the history database.
-pub(crate) fn link_path(database: &Path) -> PathBuf {
+fn with_suffix(database: &Path, suffix: &str) -> PathBuf {
+    let mut name = database.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+pub(crate) fn scoped_link_path(database: &Path) -> PathBuf {
+    with_suffix(database, ".hub-link.json")
+}
+
+pub(crate) fn legacy_link_path(database: &Path) -> PathBuf {
     database.with_file_name(LINK_FILE)
 }
 
+pub(crate) fn legacy_owner_path(database: &Path) -> PathBuf {
+    database.with_file_name(LEGACY_OWNER_FILE)
+}
+
+/// An explicit join/adopt/leave permanently chooses database-scoped state. Keep
+/// this marker after leaving, so the old shared credential cannot reactivate.
+pub(crate) fn mark_scoped(database: &Path) -> std::io::Result<()> {
+    replace_file(
+        &with_suffix(database, ".hub-link-managed"),
+        b"database-scoped\n",
+    )
+}
+
+fn exists(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        _ => true,
+    }
+}
+
+/// Preserve pre-upgrade links in place until their owner explicitly adopts
+/// them. The old file has no database identity, so guessing an owner is unsafe.
+pub(crate) fn link_path(database: &Path) -> PathBuf {
+    let scoped = scoped_link_path(database);
+    let legacy = legacy_link_path(database);
+    if !exists(&scoped)
+        && !exists(&with_suffix(database, ".hub-link-managed"))
+        && !exists(&legacy_owner_path(database))
+        && exists(&legacy)
+    {
+        legacy
+    } else {
+        scoped
+    }
+}
+
 pub(crate) fn status_path(database: &Path) -> PathBuf {
-    database.with_file_name(STATUS_FILE)
+    if link_path(database) == legacy_link_path(database) {
+        database.with_file_name(STATUS_FILE)
+    } else {
+        with_suffix(database, ".hub-link-status.json")
+    }
 }
 
 /// Reads the link file, but not one that somebody else put beside the database: it
@@ -483,6 +533,7 @@ impl Source for DaemonSource {
 /// A sending loop that is running now.
 struct Running {
     link: LinkState,
+    path: PathBuf,
     status: watch::Receiver<LinkStatus>,
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
@@ -504,6 +555,7 @@ impl Running {
         let (stop, stopped) = watch::channel(false);
         Self {
             link,
+            path: path.to_path_buf(),
             status: sender.status(),
             stop,
             task: tokio::spawn(sender.run(stopped)),
@@ -512,9 +564,10 @@ impl Running {
 
     /// The hub's address and certificate can change by themselves, which the
     /// loop does on its own. The rest only changes by the owner's hand.
-    fn is_same(&self, link: &LinkState) -> bool {
+    fn is_same(&self, link: &LinkState, path: &Path) -> bool {
         // A loop that ended by itself is started again.
         !self.task.is_finished()
+            && self.path == path
             && self.link.token == link.token
             && self.link.send_processes == link.send_processes
             && self.link.hide_mounts == link.hide_mounts
@@ -542,6 +595,7 @@ impl StatusWriter {
                 || last.revoked != status.revoked
                 || last.last_error != status.last_error
                 || last.history_error != status.history_error
+                || last.minutes_left_out != status.minutes_left_out
                 || at.elapsed() >= WRITE_STATUS_EVERY
         });
         if !is_news {
@@ -581,6 +635,17 @@ impl StatusWriter {
         {
             eprintln!("hub link: history waits: {error}");
         }
+        if status.minutes_left_out
+            > self
+                .last
+                .as_ref()
+                .map_or(0, |(last, _)| last.minutes_left_out)
+        {
+            eprintln!(
+                "hub link: the hub refused {} minutes; those minutes remain in local history",
+                status.minutes_left_out
+            );
+        }
         self.last = Some((status, Instant::now()));
     }
 }
@@ -598,7 +663,6 @@ pub(crate) fn spawn(
         if !database.is_file() {
             return;
         }
-        let link_path = link_path(&database);
         let mut writer = StatusWriter {
             path: status_path(&database),
             last: None,
@@ -606,11 +670,13 @@ pub(crate) fn spawn(
         let mut running: Option<Running> = None;
         let mut warned = false;
         loop {
+            let link_path = link_path(&database);
+            writer.path = status_path(&database);
             match load_link(&link_path, &database) {
                 Ok(link) => {
                     warned = false;
                     let is_same = match (&running, &link) {
-                        (Some(running), Some(link)) => running.is_same(link),
+                        (Some(running), Some(link)) => running.is_same(link, &link_path),
                         (None, None) => true,
                         _ => false,
                     };
@@ -624,11 +690,23 @@ pub(crate) fn spawn(
                     }
                 }
                 // Keep what runs: a damaged file is no reason to stop sending.
-                Err(error) if !warned => {
-                    warned = true;
-                    eprintln!("hub link warning: {}: {error}", link_path.display());
+                Err(error) => {
+                    // A malformed replacement of the same file can recover;
+                    // an explicit path change must never keep the old link.
+                    if running
+                        .as_ref()
+                        .is_some_and(|running| running.path != link_path)
+                    {
+                        if let Some(old) = running.take() {
+                            old.end().await;
+                        }
+                        writer.last = None;
+                    }
+                    if !warned {
+                        warned = true;
+                        eprintln!("hub link warning: {}: {error}", link_path.display());
+                    }
                 }
-                Err(_) => {}
             }
             if let Some(running) = &running {
                 writer.write(running);

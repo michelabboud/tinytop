@@ -15,6 +15,105 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+fn write_link(path: &std::path::Path, machine_name: &str) {
+    let link = tinytop_link::state::LinkState {
+        host: "127.0.0.1".to_string(),
+        port: 4280,
+        authorities: Vec::new(),
+        proven_authorities: Vec::new(),
+        machine_id: format!("id-{machine_name}"),
+        machine_name: machine_name.to_string(),
+        token: "a-private-token-that-must-stay-private".to_string(),
+        send_processes: false,
+        hide_mounts: false,
+        name_salt: "salt".to_string(),
+        floor: tinytop_link::Pace::default(),
+    };
+    link.save(path).expect("save fixture link");
+}
+
+fn status_document(folder: &tempfile::TempDir, database: &str) -> serde_json::Value {
+    let database = folder.path().join(database);
+    let output = hub(
+        folder,
+        &[
+            "status",
+            "--json",
+            "--sqlite",
+            database.to_str().expect("path"),
+        ],
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert!(!text(&output.stdout).contains("a-private-token"));
+    serde_json::from_slice(&output.stdout).expect("status JSON")
+}
+
+#[test]
+fn databases_in_one_folder_keep_separate_links_and_leaving_does_not_reactivate_legacy() {
+    let folder = tempfile::tempdir().expect("folder");
+    write_link(&folder.path().join("history.sqlite.hub-link.json"), "first");
+    write_link(&folder.path().join("other.sqlite.hub-link.json"), "second");
+    write_link(&folder.path().join("hub-link.json"), "legacy");
+    assert_eq!(
+        status_document(&folder, "history.sqlite")["machineName"],
+        "first"
+    );
+    assert_eq!(
+        status_document(&folder, "other.sqlite")["machineName"],
+        "second"
+    );
+    let output = hub(&folder, &["leave"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(status_document(&folder, "history.sqlite")["joined"], false);
+    assert_eq!(
+        status_document(&folder, "other.sqlite")["machineName"],
+        "second"
+    );
+    assert!(
+        folder.path().join("hub-link.json").is_file(),
+        "legacy recovery artifact is preserved"
+    );
+}
+
+#[test]
+fn legacy_ownership_requires_explicit_adoption_and_cannot_be_claimed_twice() {
+    let folder = tempfile::tempdir().expect("folder");
+    let legacy = folder.path().join("hub-link.json");
+    write_link(&legacy, "legacy");
+    let before = std::fs::read(&legacy).expect("original");
+    assert_eq!(
+        status_document(&folder, "history.sqlite")["legacySharedLink"],
+        true
+    );
+    assert_eq!(
+        status_document(&folder, "other.sqlite")["legacySharedLink"],
+        true
+    );
+    assert!(
+        !folder.path().join("hub-link-owner.json").exists(),
+        "status never guesses an owner"
+    );
+
+    let output = hub(&folder, &["adopt", "--json"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(std::fs::read(&legacy).expect("preserved"), before);
+    let status = status_document(&folder, "history.sqlite");
+    assert_eq!(status["machineName"], "legacy");
+    assert_eq!(status["legacySharedLink"], false);
+    assert_eq!(status_document(&folder, "other.sqlite")["joined"], false);
+
+    let other = folder.path().join("other.sqlite");
+    let duplicate = hub(
+        &folder,
+        &["adopt", "--sqlite", other.to_str().expect("path")],
+    );
+    assert!(!duplicate.status.success());
+    assert!(text(&duplicate.stderr).contains("already adopted"));
+    assert!(!folder.path().join("other.sqlite.hub-link.json").exists());
+    assert!(hub(&folder, &["leave"]).status.success());
+    assert_eq!(status_document(&folder, "history.sqlite")["joined"], false);
+}
+
 #[test]
 fn a_machine_without_a_hub_says_so() {
     let folder = tempfile::tempdir().expect("folder");

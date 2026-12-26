@@ -1,4 +1,4 @@
-//! `tinytop hub join|status|set|leave`.
+//! `tinytop hub join|adopt|status|set|leave`.
 
 use std::{io::Read, path::Path};
 
@@ -8,11 +8,14 @@ use tinytop_link::{
     limits::{MAX_FAST_SECONDS, MIN_FAST_SECONDS},
     state::LinkState,
 };
-use tinytop_store::database_path_from_url;
+use tinytop_store::{database_path_from_url, inspect_database_path};
 
 use crate::{
-    create_sqlite_parent, default_sqlite_url,
-    hub_link::{SavedStatus, link_path, load_link, status_path},
+    default_sqlite_url,
+    hub_link::{
+        SavedStatus, legacy_link_path, legacy_owner_path, link_path, load_link, mark_scoped,
+        scoped_link_path, status_path,
+    },
     normalize_sqlite_url, require_value,
     settings_token::is_memory_url,
 };
@@ -132,11 +135,14 @@ impl Options {
 }
 
 pub(crate) async fn run(args: &[String]) -> Outcome<()> {
-    let usage = "usage: tinytop hub join|status|set|leave (see tinytop hub --help)";
+    let usage = "usage: tinytop hub join|adopt|status|set|leave (see tinytop hub --help)";
     let Some((command, rest)) = args.split_first() else {
         return Err(usage.into());
     };
-    if !matches!(command.as_str(), "join" | "status" | "set" | "leave") {
+    if !matches!(
+        command.as_str(),
+        "join" | "adopt" | "status" | "set" | "leave"
+    ) {
         return Err(usage.into());
     }
     let options = parse(command, rest)?;
@@ -147,9 +153,13 @@ pub(crate) async fn run(args: &[String]) -> Outcome<()> {
                 .into(),
         );
     }
-    let database = database_path_from_url(&url)?;
+    let database = match inspect_database_path(&url)? {
+        Some(path) => path,
+        None => database_path_from_url(&url)?,
+    };
     match command.as_str() {
         "join" => join(&options, &database).await,
+        "adopt" => adopt(&options, &database),
         "set" => set(&options, &database),
         "leave" => leave(&options, &database),
         _ => status(&options, &database),
@@ -175,7 +185,7 @@ fn read_line(given: &str) -> Outcome<JoinLine> {
 }
 
 async fn join(options: &Options, database: &Path) -> Outcome<()> {
-    let path = &link_path(database);
+    let path = &scoped_link_path(database);
     let line = read_line(
         options
             .line
@@ -183,7 +193,7 @@ async fn join(options: &Options, database: &Path) -> Outcome<()> {
             .ok_or("tinytop hub join needs the line that the hub made")?,
     )?;
     // Before the code is used up, which works only once.
-    if let Some(old) = load_link(path, database)?
+    if let Some(old) = load_link(&link_path(database), database)?
         && !options.replace
     {
         return Err(format!(
@@ -192,14 +202,24 @@ async fn join(options: &Options, database: &Path) -> Outcome<()> {
         )
         .into());
     }
-    create_sqlite_parent(&options.database_url()?)?;
+    if let Some(parent) = database
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        tinytop_store::private_files::create_private_dir_all(parent)?;
+    }
     // The hub uses its own name for this computer and shows this one beside it.
     let hostname = tinytop_collectors::host_name().unwrap_or_else(|| "unknown".to_string());
     let mut link = client::join(&line, &hostname, env!("CARGO_PKG_VERSION")).await?;
     options.apply(&mut link);
     {
         let _lock = LinkState::lock(path)?;
-        link.save(path)?;
+        if !options.replace && load_link(path, database)?.is_some() {
+            return Err("another join saved a link while this join was in progress; that link is preserved. This join line has already been used; make a fresh one before trying again".into());
+        }
+        save_scoped(&link, database).map_err(|error| {
+            format!("the hub accepted the join, but local saving failed: {error}. The join line has already been used; inspect `tinytop hub status` before making a fresh one")
+        })?;
     }
     let document = json!({
         "status": "ok",
@@ -217,6 +237,48 @@ async fn join(options: &Options, database: &Path) -> Outcome<()> {
         what_is_sent(&link)
     );
     options.print(&document, &text)
+}
+
+/// Do not disable a working legacy link until its replacement is durable.
+fn save_scoped(link: &LinkState, database: &Path) -> Outcome<()> {
+    link.save(&scoped_link_path(database))?;
+    mark_scoped(database).map_err(|error| {
+        format!("the new link is saved and active, but its legacy-fallback marker could not be saved: {error}")
+    })?;
+    Ok(())
+}
+
+/// The old link cannot identify its database. Only this explicit command binds
+/// it to one; the original remains available for recovery.
+fn adopt(options: &Options, database: &Path) -> Outcome<()> {
+    let legacy = legacy_link_path(database);
+    let path = scoped_link_path(database);
+    load_link(&legacy, database)?.ok_or("there is no legacy hub-link.json to adopt")?;
+    let _legacy_lock = LinkState::lock(&legacy)?;
+    let owner = legacy_owner_path(database);
+    if std::fs::symlink_metadata(&owner).is_ok() {
+        return Err(
+            "the legacy hub link was already adopted; use `tinytop hub status` for this database"
+                .into(),
+        );
+    }
+    let link = load_link(&legacy, database)?.ok_or("there is no legacy hub-link.json to adopt")?;
+    let _lock = LinkState::lock(&path)?;
+    if let Some(existing) = load_link(&path, database)?
+        && existing != link
+    {
+        return Err("this database already has a different hub link; leave it before adopting the legacy link".into());
+    }
+    let name = database
+        .file_name()
+        .ok_or("the database has no file name")?;
+    let owner_record = serde_json::to_vec(
+        &json!({ "database": name.to_str().ok_or("the database name is not UTF-8")? }),
+    )?;
+    save_scoped(&link, database)?;
+    tinytop_link::state::replace_file(&owner, &owner_record)?;
+    options.print(&json!({ "status": "ok", "machineName": link.machine_name, "link": path }),
+        "Adopted the legacy hub link for this database. The original file is preserved; other databases need their own join.")
 }
 
 fn what_is_sent(link: &LinkState) -> String {
@@ -259,7 +321,10 @@ fn leave(options: &Options, database: &Path) -> Outcome<()> {
     load(database)?;
     let _lock = LinkState::lock(path)?;
     let link = load(database)?;
-    std::fs::remove_file(path)?;
+    mark_scoped(database)?;
+    if *path == scoped_link_path(database) {
+        std::fs::remove_file(path)?;
+    }
     match std::fs::remove_file(status_path(database)) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
@@ -323,6 +388,7 @@ fn status(options: &Options, database: &Path) -> Outcome<()> {
         "hidesMounts": link.hide_mounts,
         "fastestSeconds": link.floor.fast_seconds,
         "daemon": saved,
+        "legacySharedLink": link_path(database) == legacy_link_path(database),
     });
     let state = match &saved {
         None => {
@@ -337,12 +403,43 @@ fn status(options: &Options, database: &Path) -> Outcome<()> {
         link.machine_name,
         what_is_sent(&link)
     );
+    let text = if link_path(database) == legacy_link_path(database) {
+        format!(
+            "{text}\nThis legacy link is shared by databases in this folder. Run `tinytop hub adopt --sqlite PATH` to assign it explicitly to one database."
+        )
+    } else {
+        text
+    };
     options.print(&document, &text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_link_replacement_does_not_publish_a_scoped_marker() {
+        let folder = tempfile::tempdir().expect("folder");
+        let database = folder.path().join("history.sqlite");
+        let link: LinkState = serde_json::from_value(json!({
+            "host": "localhost", "port": 4280, "authorities": [],
+            "machineId": "m-1", "machineName": "nas", "token": "secret",
+            "nameSalt": "salt"
+        }))
+        .expect("link fixture");
+        let legacy = legacy_link_path(&database);
+        link.save(&legacy).expect("original legacy link");
+        let original = std::fs::read(&legacy).expect("original bytes");
+        std::fs::create_dir(scoped_link_path(&database)).expect("block replacement");
+        save_scoped(&link, &database).expect_err("cannot replace a directory");
+        assert!(
+            !folder
+                .path()
+                .join("history.sqlite.hub-link-managed")
+                .exists()
+        );
+        assert_eq!(std::fs::read(legacy).expect("legacy retained"), original);
+    }
 
     fn saved() -> SavedStatus {
         SavedStatus {

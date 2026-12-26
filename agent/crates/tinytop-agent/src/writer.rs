@@ -2796,9 +2796,27 @@ fn shutdown_signal() -> impl Future<Output = ()> {
     }
 }
 
-/// Unlike the one above, this listens from the first `await`, so a stop in the
-/// moment before that is not a clean one.
-#[cfg(not(unix))]
+/// Register synchronously, as on Unix, before the daemon announces readiness.
+#[cfg(windows)]
+fn shutdown_signal() -> impl Future<Output = ()> {
+    let signal = match tokio::signal::windows::ctrl_c() {
+        Ok(signal) => Some(signal),
+        Err(error) => {
+            eprintln!("failed to listen for Ctrl+C shutdown signal: {error}");
+            None
+        }
+    };
+    async move {
+        match signal {
+            Some(mut signal) => {
+                signal.recv().await;
+            }
+            None => std::future::pending().await,
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 async fn shutdown_signal() {
     if let Err(error) = tokio::signal::ctrl_c().await {
         eprintln!("failed to listen for Ctrl+C shutdown signal: {error}");

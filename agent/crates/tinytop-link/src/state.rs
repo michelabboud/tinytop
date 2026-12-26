@@ -5,7 +5,7 @@
 
 use std::{
     fmt, fs, io,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -89,17 +89,23 @@ impl LinkState {
     /// until the change is written, so that the daemon and a command don't undo
     /// what the other one did.
     pub fn lock(path: &Path) -> io::Result<LinkLock> {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            // Whoever can open it could hold it forever.
-            options.mode(PRIVATE_MODE);
-        }
         let mut name = path.file_name().unwrap_or_default().to_os_string();
         name.push(".lock");
-        let file = options.open(path.with_file_name(name))?;
+        let path = path.with_file_name(name);
+        #[cfg(not(windows))]
+        let file = {
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create(true).truncate(false);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                // Whoever can open it could hold it forever.
+                options.mode(PRIVATE_MODE);
+            }
+            options.open(path)?
+        };
+        #[cfg(windows)]
+        let file = crate::windows_private::lock(&path)?;
         match file.lock() {
             // Some network file systems have no locks. Two changes in the same
             // moment are rare, so that is no reason to refuse to work.
@@ -114,7 +120,16 @@ impl LinkState {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             checked => checked?,
         }
-        let text = match fs::read_to_string(path) {
+        let read = || -> io::Result<String> {
+            #[cfg(windows)]
+            let mut file = crate::windows_private::read(path)?;
+            #[cfg(not(windows))]
+            let mut file = fs::File::open(path)?;
+            let mut text = String::new();
+            file.read_to_string(&mut text)?;
+            Ok(text)
+        };
+        let text = match read() {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
@@ -172,8 +187,8 @@ fn keep_name(path: &Path) {
 fn keep_name(_path: &Path) {}
 
 /// Refuses a file that is not a plain one, and closes one that others can read.
-/// Closing somebody else's file fails, so that one is refused too. On Windows the
-/// file inherits the access rules of its folder.
+/// Closing somebody else's file fails, so that one is refused too. Windows
+/// protection is applied to the open handle before reading any bytes.
 fn check_and_tighten(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_file() {
@@ -202,14 +217,19 @@ fn check_and_tighten(path: &Path) -> io::Result<()> {
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(PRIVATE_MODE);
-    }
-    let mut file = options.open(path)?;
+    #[cfg(not(windows))]
+    let mut file = {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(PRIVATE_MODE);
+        }
+        options.open(path)?
+    };
+    #[cfg(windows)]
+    let mut file = crate::windows_private::create(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }

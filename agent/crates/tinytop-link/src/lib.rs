@@ -21,6 +21,8 @@ mod discover;
 pub mod sender;
 #[cfg(feature = "client")]
 pub mod state;
+#[cfg(all(feature = "client", windows))]
+pub mod windows_private;
 
 pub use join_line::{JoinLine, JoinLineError, Trust};
 pub use wire::*;

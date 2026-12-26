@@ -2222,16 +2222,6 @@ async fn connect_for_db_diagnostic(
     .into())
 }
 
-fn create_sqlite_parent(sqlite_url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let database_path = database_path_from_url(sqlite_url)?;
-    if let Some(parent) = database_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    Ok(())
-}
-
 fn expand_home(value: &str) -> Result<PathBuf, Box<dyn std::error::Error>> {
     if value == "~" {
         return Ok(PathBuf::from(std::env::var("HOME")?));
