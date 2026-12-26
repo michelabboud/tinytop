@@ -8,7 +8,10 @@ loopback port is 4274 on Linux, WSL and macOS and 4275 on native Windows.
 Headless mode has no HTTP listener.
 
 If startup fails, inspect `tinytop service logs`, the configured path, directory
-permissions and available space. Confirm port ownership before stopping anything.
+permissions and available space. On Windows, the logs command prints a hint.
+For startup diagnostics, check the Scheduled Task status and run `tinytop serve`
+in the foreground only after confirming the managed instance is stopped.
+Confirm port ownership before stopping anything.
 For a healthy daemon with stale charts, compare the embedded version at
 `/api/version` and sample times at `/api/history/coverage`. For a missing hub,
 run `tinytop hub status` and consult [hub recovery](docs/guides/HUB.md).

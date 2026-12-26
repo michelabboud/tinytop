@@ -96,7 +96,8 @@ def isolated_environment(root: Path) -> dict[str, str]:
     root.mkdir(parents=True, exist_ok=True)
     env = {
         key: value for key, value in os.environ.items()
-        if not key.upper().startswith(("TINYTOP_", "HISTORY_"))
+        if key.upper() not in {"HOST", "PORT"}
+        and not key.upper().startswith(("TINYTOP_", "HISTORY_"))
     }
     for key in ("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
                 "XDG_DATA_HOME", "XDG_CONFIG_HOME"):

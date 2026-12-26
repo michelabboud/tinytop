@@ -104,7 +104,7 @@ Manual backups and migration pre-images need hard links on their destination fil
 
 ## Reset History
 
-To start a separate history, make a verified backup, stop the service and select a fresh path with `tinytop serve --sqlite /path/to/new.sqlite`. Keep the original database and its sidecars together. A new database has separate settings and credentials. Check [hub link ownership](HUB.md) before using an existing directory.
+Make a verified backup and stop the service. Keep the original database and its sidecars together. To start a separate history, choose a **new, empty directory** and run `tinytop serve --sqlite /path/to/fresh-directory/history.sqlite`. A different filename in an existing directory can still pick up an unadopted legacy `hub-link.json` and report under the old machine identity. See [hub link ownership](HUB.md) before reusing a directory. The foreground command leaves the installed service configuration unchanged.
 
 ## Port Conflicts
 
