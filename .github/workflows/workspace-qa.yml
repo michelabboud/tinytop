@@ -45,6 +45,9 @@ jobs:
       - name: Run native tests
         if: success() || failure()
         run: cargo test --workspace --locked --no-fail-fast
+      - name: Measure history response size with synthetic sensors
+        if: runner.os == 'Linux' && (success() || failure())
+        run: cargo test --locked -p tinytop history_sensor_payload_profile -- --ignored --nocapture
       - name: Build packaged crates without uploading
         if: runner.os == 'Linux' && (success() || failure())
         run: cargo publish --workspace --locked --registry crates-io --dry-run
