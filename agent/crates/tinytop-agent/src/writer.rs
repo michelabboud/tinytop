@@ -4705,20 +4705,24 @@ pub(crate) mod tests {
         );
         drop(held_writer);
         tokio::time::timeout(Duration::from_secs(2), async {
-            while state
-                .completed_captures
-                .lock()
-                .expect("completion")
-                .sequence
-                == 0
-            {
+            loop {
+                let completed = state
+                    .completed_captures
+                    .lock()
+                    .expect("completion")
+                    .sequence;
+                if completed != 0 {
+                    break;
+                }
                 tokio::task::yield_now().await;
             }
         })
         .await
         .expect("owned insertion drains after caller cancellation");
         assert_eq!(state.store.stats().await.expect("stats").sample_count, 1);
-        assert!(state.collector.try_lock().is_ok());
+        let _released = tokio::time::timeout(Duration::from_secs(2), state.collector.lock())
+            .await
+            .expect("completed insertion releases the guard");
     }
 
     #[tokio::test]
@@ -4731,7 +4735,10 @@ pub(crate) mod tests {
         caller.abort();
         assert!(caller.await.unwrap_err().is_cancelled());
         drop(held_capture);
-        assert!(state.collector.try_lock().is_ok());
+        tokio::task::yield_now().await;
+        let _released = tokio::time::timeout(Duration::from_secs(2), state.collector.lock())
+            .await
+            .expect("a cancelled queued caller leaves no capture worker");
         assert!(state.latest_snapshot.borrow().is_none());
         assert_eq!(
             state

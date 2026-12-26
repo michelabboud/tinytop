@@ -518,7 +518,7 @@ fn count(samples: i64) -> u32 {
 impl DaemonSource {
     fn arm_commit_barrier(&mut self) {
         // try_lock keeps live reports moving while an earlier capture drains.
-        // Hold the same guard as capture+insert while reading the generation:
+        // Hold the same guard as capture+insert while reading completion:
         // no old daemon capture can commit after this baseline is established.
         let Ok(_capture) = self.capture.try_lock() else {
             return;
