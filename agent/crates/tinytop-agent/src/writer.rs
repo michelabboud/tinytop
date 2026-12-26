@@ -386,7 +386,7 @@ pub(crate) struct AppState {
     pub(crate) allow_remote: bool,
     host_guard: Arc<HostGuard>,
     pub(crate) interfaces: Arc<InterfaceRuntime>,
-    /// The token, or why settings cannot be changed over HTTP.
+    /// The token, or why protected HTTP writes are unavailable.
     settings_token: Arc<Result<SettingsToken, String>>,
     pub(crate) otel: Arc<Mutex<OtelStatus>>,
     pub(crate) alerts: Arc<AlertRuntime>,
@@ -809,7 +809,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
                 token.path.display()
             ),
             Err(reason) => {
-                eprintln!("tinytop: settings cannot be changed over HTTP: {reason}");
+                eprintln!("tinytop: protected HTTP writes are unavailable: {reason}");
             }
         }
 
@@ -851,7 +851,10 @@ fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/snapshot/latest", get(latest_snapshot))
-        .route("/snapshot/collect", get(collect_snapshot))
+        .route(
+            "/snapshot/collect",
+            get(collect_snapshot).route_layer(needs_token.clone()),
+        )
         .route("/history", get(history))
         .route("/version", get(version))
         .route("/api/version", get(version))
@@ -923,7 +926,14 @@ async fn enforce_host_guard(
     request: Request,
     next: Next,
 ) -> Response {
-    match state.host_guard.check(request.method(), request.headers()) {
+    // The legacy collection GET (including its implicit HEAD) writes a sample.
+    // Apply the same Origin policy as writes without changing its HTTP method.
+    let guard_method = if request.uri().path() == "/snapshot/collect" {
+        &axum::http::Method::POST
+    } else {
+        request.method()
+    };
+    match state.host_guard.check(guard_method, request.headers()) {
         Ok(()) => next.run(request).await,
         Err(refusal) => no_store((
             StatusCode::FORBIDDEN,
@@ -934,8 +944,8 @@ async fn enforce_host_guard(
     }
 }
 
-/// Guards the routes that change settings or make the daemon send data to a
-/// configured address. `code` lets the dashboard tell this refusal from the 401
+/// Guards the routes that change settings, store a sample or make the daemon
+/// send data to a configured address. `code` distinguishes this from the 401
 /// of a proxy in front of the daemon.
 async fn require_settings_token(
     State(state): State<AppState>,
@@ -949,7 +959,7 @@ async fn require_settings_token(
             return no_store((
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({
-                    "error": format!("Settings cannot be changed over HTTP: {reason}. Restart TinyTop after fixing this."),
+                    "error": format!("Protected HTTP writes are unavailable: {reason}. Restart TinyTop after fixing this."),
                     "code": "settings_token_unavailable",
                 })),
             ));
@@ -3140,13 +3150,20 @@ pub(crate) mod tests {
     }
 
     async fn request_json(app: Router, uri: &str) -> (StatusCode, JsonValue) {
+        request_json_with_token(app, uri, None).await
+    }
+
+    async fn request_json_with_token(
+        app: Router,
+        uri: &str,
+        token: Option<&str>,
+    ) -> (StatusCode, JsonValue) {
+        let mut request = Request::builder().uri(uri);
+        if let Some(token) = token {
+            request = request.header(SETTINGS_TOKEN_HEADER, token);
+        }
         let response = app
-            .oneshot(
-                Request::builder()
-                    .uri(uri)
-                    .body(Body::empty())
-                    .expect("request should build"),
-            )
+            .oneshot(request.body(Body::empty()).expect("request should build"))
             .await
             .expect("router request should complete");
         let status = response.status();
@@ -5369,7 +5386,12 @@ pub(crate) mod tests {
             let (status, body) = put_json(router(state.clone()), "/api/settings", document).await;
             assert_eq!(status, StatusCode::OK, "{body}");
             for _ in 0..60 {
-                let (status, body) = request_json(router(state.clone()), "/snapshot/collect").await;
+                let (status, body) = request_json_with_token(
+                    router(state.clone()),
+                    "/snapshot/collect",
+                    Some(TEST_SETTINGS_TOKEN),
+                )
+                .await;
                 assert_eq!(status, StatusCode::OK, "{body}");
                 let body = body.to_string();
                 assert!(!redact || !body.contains(&secret), "the secret got out");
@@ -5382,6 +5404,123 @@ pub(crate) mod tests {
         };
         collect_until(false, format!("{flag} {secret}")).await;
         collect_until(true, format!("{flag} [redacted]")).await;
+    }
+
+    #[tokio::test]
+    async fn legacy_collect_requires_a_token_and_a_permitted_origin_before_collecting() {
+        let (_fixture, state) = test_state("collect-write-guard").await;
+        let before = state.store.stats().await.expect("stats").sample_count;
+        for (method, uri, token, origin, expected) in [
+            (
+                "GET",
+                "/snapshot/collect",
+                None,
+                None,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "GET",
+                "/snapshot/collect?compatibility=true",
+                Some("wrong"),
+                None,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "HEAD",
+                "/snapshot/collect",
+                None,
+                None,
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                "GET",
+                "/snapshot/collect",
+                Some(TEST_SETTINGS_TOKEN),
+                Some("https://foreign.example"),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "GET",
+                "/snapshot/collect",
+                Some(TEST_SETTINGS_TOKEN),
+                Some("null"),
+                StatusCode::FORBIDDEN,
+            ),
+        ] {
+            let mut request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header(header::HOST, "127.0.0.1:4274")
+                .header(UI_TOKEN_HEADER, state.interfaces.ui_token());
+            if let Some(token) = token {
+                request = request.header(SETTINGS_TOKEN_HEADER, token);
+            }
+            if let Some(origin) = origin {
+                request = request.header(header::ORIGIN, origin);
+            }
+            let response = router(state.clone())
+                .oneshot(request.body(Body::empty()).expect("request"))
+                .await
+                .expect("response");
+            assert_eq!(response.status(), expected, "{method} {uri} {origin:?}");
+            assert!(state.latest_snapshot.borrow().is_none());
+            assert_eq!(
+                state.store.stats().await.expect("stats").sample_count,
+                before,
+                "a refused collection must not write history"
+            );
+        }
+
+        let response = router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/snapshot/collect?compatibility=true")
+                    .header(header::HOST, "localhost:4274")
+                    .header(header::ORIGIN, "http://localhost:4274")
+                    .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = response.into_body().collect().await.expect("body");
+        let snapshot: JsonValue = serde_json::from_slice(&bytes.to_bytes()).expect("snapshot JSON");
+        assert!(
+            snapshot["cpu"].is_object(),
+            "the legacy response remains a snapshot"
+        );
+        assert!(state.latest_snapshot.borrow().is_some());
+        assert_eq!(
+            state.store.stats().await.expect("stats").sample_count,
+            before + 1
+        );
+
+        // Reading that stored snapshot still needs no write credential.
+        for uri in ["/api/snapshot", "/snapshot/latest", "/history"] {
+            let (status, body) = request_json(router(state.clone()), uri).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn allow_remote_does_not_remove_collection_authentication() {
+        let (_fixture, mut state) = test_state("collect-remote-token").await;
+        state.host_guard = Arc::new(HostGuard::new(true, Vec::new()));
+        let response = router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri("/snapshot/collect")
+                    .header(header::HOST, "foreign.example")
+                    .header(header::ORIGIN, "https://foreign.example")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(state.store.stats().await.expect("stats").sample_count, 0);
+        assert!(state.latest_snapshot.borrow().is_none());
     }
 
     #[tokio::test]
@@ -5450,6 +5589,7 @@ pub(crate) mod tests {
             ("GET", "/api/settings/export", StatusCode::OK),
             ("DELETE", "/api/settings", StatusCode::METHOD_NOT_ALLOWED),
             ("GET", "/api/alerts/test", StatusCode::METHOD_NOT_ALLOWED),
+            ("POST", "/snapshot/collect", StatusCode::METHOD_NOT_ALLOWED),
             ("POST", "/api/missing", StatusCode::NOT_FOUND),
         ] {
             let (status, body) = send(method, uri, None).await;
@@ -5478,6 +5618,16 @@ pub(crate) mod tests {
         }
         let (status, _) = put_json(router(state.clone()), "/api/settings", json!({})).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let (status, body) = request_json_with_token(
+            router(state.clone()),
+            "/snapshot/collect",
+            Some(TEST_SETTINGS_TOKEN),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["code"], "settings_token_unavailable");
+        assert!(state.latest_snapshot.borrow().is_none());
+        assert_eq!(state.store.stats().await.expect("stats").sample_count, 0);
         let (status, _) = request_json(router(state), "/api/settings").await;
         assert_eq!(status, StatusCode::OK, "reading stays open");
     }

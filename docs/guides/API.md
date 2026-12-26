@@ -10,11 +10,11 @@ This guide documents the local HTTP APIs used by TinyTop.
 | Rust collector/dashboard daemon on native Windows | `http://127.0.0.1:4275` | Browser dashboard, local API clients, MCP `2026-07-28` (`/mcp`) |
 | Headless writer (`tinytop serve-writer`) | `http://127.0.0.1:4276` | Headless collector/API without embedded dashboard HTML |
 
-Most TinyTop APIs are `GET` requests. `PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`, and `POST /mcp` are the supported write/RPC endpoints. Unsupported methods return JSON errors with HTTP `405`.
+Most TinyTop APIs are `GET` requests. `PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`, and `POST /mcp` are the supported write/RPC endpoints. Legacy `GET /snapshot/collect` also writes a sample and uses the write safeguards below. Unsupported methods return JSON errors with HTTP `405`.
 
-Every route checks `Host`: it must be `localhost`, a `127.x` address, `[::1]`, or a name listed with `--allowed-host` / `TINYTOP_ALLOWED_HOSTS`. A write that carries an `Origin` must come from one of those too. Anything else returns HTTP `403`, and the message says which of the two was refused. A browser behind a reverse proxy sends the public name as `Origin`, so changing settings there needs that name listed whatever `Host` the proxy sends. `--allow-remote` skips both checks (ADR 0044).
+Every route checks `Host`: it must be `localhost`, a `127.x` address, `[::1]`, or a name listed with `--allowed-host` / `TINYTOP_ALLOWED_HOSTS`. A write that carries an `Origin`, including legacy `GET /snapshot/collect`, must come from one of those too. Anything else returns HTTP `403`, and the message says which of the two was refused. A browser behind a reverse proxy sends the public name as `Origin`, so changing settings there needs that name listed whatever `Host` the proxy sends. `--allow-remote` skips both checks but still requires the settings token on protected routes (ADRs 0044, 0049).
 
-The four routes that change settings or make the daemon send something (`PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`) need the settings token in an `X-TinyTop-Token` header. `tinytop token` prints it on the machine that runs the daemon. Without it they return HTTP `401`:
+The five routes that change settings, store a sample or make the daemon send something (`PUT /api/settings`, `POST /api/settings/import`, `POST /api/alerts/test`, `POST /api/export/test`, `GET /snapshot/collect`) need the settings token in an `X-TinyTop-Token` header. `tinytop token` prints it on the machine that runs the daemon. Without it they return HTTP `401`:
 
 ```json
 { "error": "This request needs the settings token. …", "code": "settings_token_required" }
@@ -28,7 +28,9 @@ tinytop token --header | curl -fsS -X POST http://127.0.0.1:4274/api/export/test
 
 The token is stored in `<database>.token`, for example `~/.local/share/tinytop/history.sqlite.token`, readable only by its owner, and stays the same across restarts. Delete the file and restart the daemon to get a new one.
 
-When the daemon has no usable token, the four routes return HTTP `503` with `"code": "settings_token_unavailable"` and the reason in `error`, for example that the file could not be created. A database in memory (`--sqlite sqlite::memory:`) has no file to keep a token beside, so its settings can't be changed over HTTP; start the daemon with a database file to get a token (ADR 0046).
+The dashboard keeps an entered token only in the current page's memory; reloading or opening another page asks again on its first protected action. It removes the obsolete `tinytop.settingsToken` local-storage entry without reading it, leaving browser preferences intact. If browser policy blocks removal, a fixed browser-console warning asks you to clear that origin's site data (ADR 0049).
+
+When the daemon has no usable token, the five routes return HTTP `503` with `"code": "settings_token_unavailable"` and the reason in `error`, for example that the file could not be created. A database in memory (`--sqlite sqlite::memory:`) has no file to keep a token beside, so these HTTP writes are unavailable; start the daemon with a database file to get a token (ADR 0046). The timer still collects directly, and read-only routes remain available under their usual policy.
 
 ## Dashboard-Only Mode & Interface Controls
 
@@ -520,6 +522,7 @@ The Settings dialog separates browser-local choices from daemon defaults:
 | Scope | Storage |
 | --- | --- |
 | Active theme, graph mode, history window, visible series, process table state, filesystem system-mount toggle, and last section for this browser | `localStorage` |
+| Settings token for protected HTTP actions | Current page memory only; never browser storage |
 | Default theme, graph mode, refresh interval, retention/rollup defaults, target DB budget, warning/critical thresholds, and enabled sections | SQLite `app_settings` |
 
 ### POST /api/settings/import
@@ -945,7 +948,11 @@ Uses the same handler and in-memory rule as `/api/snapshot`: it returns the late
 
 ### GET /snapshot/collect
 
-Collects a new live snapshot, stores it in SQLite, and returns it. The collector timer uses this route internally.
+Collects a new live snapshot, stores it in SQLite, and returns it. On the Rust daemon this legacy GET requires `X-TinyTop-Token` and the write Origin policy; rejected requests do not collect or store anything. The GET method and snapshot response are retained for compatibility. The collector timer calls the collection code directly, without HTTP authentication.
+
+```bash
+tinytop token --header | curl -fsS http://127.0.0.1:4274/snapshot/collect -H @-
+```
 
 ### GET /history
 

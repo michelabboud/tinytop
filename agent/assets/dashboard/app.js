@@ -135,7 +135,6 @@ const STORAGE_KEYS = {
   thermalCollapsed: "tinytop.thermalCollapsed",
   lastSection: "tinytop.lastSection",
   settingsTab: "tinytop.settingsTab",
-  settingsToken: "tinytop.settingsToken",
   // One object keyed by parent tab, not one key per row: the Metrics row is
   // built from the daemon's registry, so its members are not known in advance.
   settingsSubTabs: "tinytop.settingsSubTabs",
@@ -1504,13 +1503,22 @@ function requestSettingsToken({ rejected }) {
   });
 }
 
-let settingsToken = readStoredString(STORAGE_KEYS.settingsToken, "");
+// Credentials belong only to this loaded page, never to a later program on
+// the same origin. Remove only the credential cached by older dashboards.
+let settingsToken = "";
+const LEGACY_SETTINGS_TOKEN_KEY = "tinytop.settingsToken";
+try {
+  window.localStorage.removeItem(LEGACY_SETTINGS_TOKEN_KEY);
+} catch {
+  // Storage policy can deny even removal; never read the old value or include
+  // the browser's error text, which can contain sensitive data, in the warning.
+  console.warn("TinyTop could not remove an older saved settings token. Clear TinyTop's site data in this browser to remove it.");
+}
 const settingsFetch = createSettingsFetch({
   send: (url, init) => fetch(url, init),
   readToken: () => settingsToken,
   saveToken: (token) => {
     settingsToken = token;
-    storeValue(STORAGE_KEYS.settingsToken, token);
   },
   askToken: requestSettingsToken,
 });

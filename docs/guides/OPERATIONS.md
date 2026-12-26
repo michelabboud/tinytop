@@ -234,8 +234,12 @@ Check the database:
 If the daemon is healthy but the count is zero, wait a few seconds or call:
 
 ```bash
-curl -fsS http://127.0.0.1:4274/snapshot/collect
+./tinytop token --header | curl -fsS http://127.0.0.1:4274/snapshot/collect -H @-
 ```
+
+Forced collection writes history, so the Rust daemon requires the settings token even though this compatibility route uses GET. A supplied Origin must also pass the write Origin check. Read `/api/snapshot` or `/snapshot/latest` without a settings token when you only need the latest collected sample.
+
+The dashboard asks for the settings token once per loaded page that performs a protected action. Reloading asks again; the token stays in page memory and is never saved to browser storage. Older dashboards cached `tinytop.settingsToken` in local storage. The current page removes only that obsolete entry. If its browser console reports that removal was blocked, clear site data for the exact TinyTop origin in browser settings; this manual step also resets that origin's interface preferences. Other host names or ports are separate origins and need their own cleanup.
 
 ## Browser Shows Old UI
 

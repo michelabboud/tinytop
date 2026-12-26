@@ -45,6 +45,8 @@ The supported Linux/WSL operator entrypoint is the root `./tinytop` Bash command
 1. The browser loads the shared dashboard assets: `index.html`, `styles.css`, `/vendor/echarts.min.js`, `app.js`, and `ladder-rules.js`.
 2. `app.js` requests `/api/settings` for SQLite-backed daemon defaults.
 3. `app.js` reads browser-local theme, graph-mode, history-range, visible-series, process-table, filesystem-toggle, and last-section overrides from `localStorage`.
+
+   Settings credentials stay only in the current page's memory. On startup the dashboard removes the obsolete `tinytop.settingsToken` local-storage entry without reading it; browser policy failures produce a fixed warning with manual site-data cleanup instructions (ADR 0049).
 4. The frontend requests `/api/history` with explicit `since_ms` and `until_ms` bounds for the raw Live, 15m, and 1h ranges.
 5. For 6h, 24h, 7d, 30d, 90d, 1y, and All, the frontend makes one `/api/history/points?source=auto&limit=10000` request and renders the tier reported by `source` and `resolutionMs`.
 6. The Rust read surface also exposes `/api/history/filesystems`, `/api/history/gpus`, `/api/history/sensors`, and `/api/history/processes` for typed historical detail.
@@ -170,7 +172,7 @@ The Rust daemon exposes these routes on `127.0.0.1:4274`. The legacy split Bun c
 - `GET /health`
 - `GET /version`
 - `GET /snapshot/latest`
-- `GET /snapshot/collect`
+- `GET /snapshot/collect` (Rust daemon: settings-token header and write Origin policy required, ADR 0049)
 - `GET /history?limit=&window_seconds=&since_ms=&until_ms=`
 
 The legacy collector API is internal. It binds to loopback by default and should not be exposed publicly.
