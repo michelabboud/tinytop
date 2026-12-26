@@ -449,6 +449,8 @@ struct HistoryParams {
     since_ms: Option<i64>,
     #[serde(alias = "until_ms")]
     until_ms: Option<i64>,
+    #[serde(alias = "include_sensors")]
+    include_sensors: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1210,6 +1212,11 @@ async fn history(
     Query(params): Query<HistoryParams>,
 ) -> Result<Response, ServeError> {
     let mut samples = read_history_with_backfill(&state, params).await?;
+    if params.include_sensors == Some(false) {
+        for sample in &mut samples {
+            sample.snapshot.sensors.clear();
+        }
+    }
     if state.interfaces.redacts_commands() {
         redact_samples(&mut samples);
     }
@@ -2647,6 +2654,7 @@ impl From<HistoryMarkersParams> for HistoryParams {
             window_seconds: params.window_seconds,
             since_ms: params.since_ms,
             until_ms: params.until_ms,
+            include_sensors: None,
         }
     }
 }
@@ -2804,6 +2812,7 @@ impl Default for HistoryParams {
             window_seconds: Some(DEFAULT_WINDOW_SECONDS),
             since_ms: None,
             until_ms: None,
+            include_sensors: None,
         }
     }
 }
@@ -3421,6 +3430,172 @@ pub(crate) mod tests {
         assert_eq!(
             body,
             json!({ "error": "sinceMs must be less than or equal to untilMs; observed sinceMs=200, untilMs=100" })
+        );
+    }
+
+    #[tokio::test]
+    async fn history_sensor_omission_is_explicit_and_preserves_stored_readings() {
+        // Break caught: a payload optimization changes default/legacy thermals,
+        // clears another snapshot field, or removes stored sensor readings.
+        let (_fixture, state) = test_state("history-sensor-omission").await;
+        let mut sample = insert_fixture_snapshot(&state.store, 1_000).await;
+        sample.snapshot.sensors = synthetic_history_sensors(2);
+        for captured_at_ms in [2_000, 3_000] {
+            state
+                .store
+                .insert_snapshot(captured_at_ms, &sample.snapshot)
+                .await
+                .expect("sensor fixture should insert");
+        }
+
+        for path in ["/api/history", "/history"] {
+            let base = format!("{path}?sinceMs=2000&untilMs=3000&limit=2");
+            let (status, default_body) = request_json(router(state.clone()), &base).await;
+            assert_eq!(status, StatusCode::OK);
+            let samples = default_body["samples"].as_array().expect("history samples");
+            assert_eq!(samples.len(), 2);
+            assert_eq!(samples[0]["capturedAtMs"], 2_000);
+            assert_eq!(samples[1]["capturedAtMs"], 3_000);
+            for sample in samples {
+                assert_eq!(sample["snapshot"]["sensors"].as_array().unwrap().len(), 2);
+            }
+            let (status, explicit_body) = request_json(
+                router(state.clone()),
+                &format!("{base}&includeSensors=true"),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(explicit_body, default_body);
+
+            let mut expected = default_body.clone();
+            for sample in expected["samples"].as_array_mut().unwrap() {
+                sample["snapshot"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("sensors");
+            }
+            for parameter in ["includeSensors=false", "include_sensors=false"] {
+                let (status, omitted_body) =
+                    request_json(router(state.clone()), &format!("{base}&{parameter}")).await;
+                assert_eq!(status, StatusCode::OK);
+                assert_eq!(omitted_body, expected, "{path}: {parameter}");
+            }
+            let (status, after_body) = request_json(router(state.clone()), &base).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(after_body, default_body, "omission must be response-local");
+        }
+
+        let (status, sensors) = request_json(
+            router(state),
+            "/api/history/sensors?sinceMs=2000&untilMs=3000",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(sensors["sensors"].as_array().unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn history_sensor_omission_rejects_invalid_and_duplicate_booleans() {
+        // Break caught: a misspelled/ambiguous opt-out silently changes a response.
+        let (_fixture, state) = test_state("history-sensor-invalid-query").await;
+        for path in ["/api/history", "/history"] {
+            for parameter in [
+                "includeSensors=0",
+                "includeSensors=FALSE",
+                "includeSensors=",
+                "includeSensors=true&includeSensors=false",
+                "includeSensors=true&include_sensors=false",
+            ] {
+                let response = router(state.clone())
+                    .oneshot(
+                        Request::builder()
+                            .uri(format!("{path}?sinceMs=2000&untilMs=3000&{parameter}"))
+                            .body(Body::empty())
+                            .expect("request"),
+                    )
+                    .await
+                    .expect("response");
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{parameter}");
+            }
+        }
+    }
+
+    fn synthetic_history_sensors(count: usize) -> Vec<tinytop_types::SensorReading> {
+        (0..count)
+            .map(|index| tinytop_types::SensorReading {
+                stable_id: format!("synthetic-coretemp-0-temp{index}"),
+                chip: "synthetic-coretemp".to_string(),
+                kind: tinytop_types::SensorKind::Temp,
+                label: format!("Core {index}"),
+                value: 50.0 + index as f64 / 2.0,
+                max: Some(90.0),
+                crit: Some(100.0),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    #[ignore = "bounded synthetic response profile; run explicitly with --ignored --nocapture"]
+    async fn history_sensor_payload_profile() {
+        const SAMPLES: usize = 120;
+        const SENSORS: usize = 32;
+        const REPETITIONS: usize = 7;
+
+        async fn measure(app: Router, uri: &str) -> (usize, Duration) {
+            let started = Instant::now();
+            let response = app
+                .oneshot(
+                    Request::builder()
+                        .uri(uri)
+                        .body(Body::empty())
+                        .expect("request"),
+                )
+                .await
+                .expect("response");
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = response
+                .into_body()
+                .collect()
+                .await
+                .expect("response body")
+                .to_bytes();
+            (bytes.len(), started.elapsed())
+        }
+
+        let (_fixture, state) = test_state("history-sensor-payload-profile").await;
+        let mut sample = insert_fixture_snapshot(&state.store, 1_000).await;
+        sample.snapshot.sensors = synthetic_history_sensors(SENSORS);
+        for index in 0..SAMPLES {
+            state
+                .store
+                .insert_snapshot(2_000 + index as i64 * 1_500, &sample.snapshot)
+                .await
+                .expect("synthetic sensor sample");
+        }
+        let app = router(state);
+        let default_uri = "/api/history?sinceMs=2000&untilMs=180500&limit=120";
+        let omitted_uri = format!("{default_uri}&includeSensors=false");
+        // Warm both routes once, then alternate the variants to limit order bias.
+        measure(app.clone(), default_uri).await;
+        measure(app.clone(), &omitted_uri).await;
+        let mut defaults = Vec::with_capacity(REPETITIONS);
+        let mut omitted = Vec::with_capacity(REPETITIONS);
+        for _ in 0..REPETITIONS {
+            defaults.push(measure(app.clone(), default_uri).await);
+            omitted.push(measure(app.clone(), &omitted_uri).await);
+        }
+        let default_bytes = defaults[0].0;
+        let omitted_bytes = omitted[0].0;
+        assert!(default_bytes > omitted_bytes);
+        assert!(defaults.iter().all(|(bytes, _)| *bytes == default_bytes));
+        assert!(omitted.iter().all(|(bytes, _)| *bytes == omitted_bytes));
+        defaults.sort_by_key(|(_, elapsed)| *elapsed);
+        omitted.sort_by_key(|(_, elapsed)| *elapsed);
+        eprintln!(
+            "history sensor payload profile: samples={SAMPLES} sensors_per_sample={SENSORS} repetitions={REPETITIONS} default_bytes={default_bytes} omitted_bytes={omitted_bytes} reduction_percent={:.2} default_median_ms={:.3} omitted_median_ms={:.3}; store assembly included",
+            100.0 * (default_bytes - omitted_bytes) as f64 / default_bytes as f64,
+            defaults[REPETITIONS / 2].1.as_secs_f64() * 1_000.0,
+            omitted[REPETITIONS / 2].1.as_secs_f64() * 1_000.0,
         );
     }
 

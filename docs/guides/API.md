@@ -543,6 +543,7 @@ Query parameters:
 | `window_seconds` | integer | collector default `300` | Relative time window when `since_ms` is absent |
 | `since_ms` | integer | derived from `window_seconds` | Inclusive Unix epoch millisecond lower bound |
 | `until_ms` | integer | none | Inclusive Unix epoch millisecond upper bound |
+| `includeSensors` | boolean | `true` | Rust daemon: explicit `false` omits the `sensors` property from each response snapshot; `include_sensors` is an alias |
 
 Example:
 
@@ -566,6 +567,12 @@ Response:
 ```
 
 Samples are returned oldest first.
+
+The Rust daemon's legacy `/history` alias accepts the same parameters. Omitted or `includeSensors=true` preserves sensor readings and existing response behavior. Use `includeSensors=false` when the client does not need historic thermals; the dashboard keeps its readings for history scrubbing. This controls response bytes only: sensor collection, stored history, database assembly, exports, `/api/history/sensors`, and all other snapshot fields are unchanged. Hosts with no stored sensor readings have no bytes to omit. Boolean values must be exactly `true` or `false`; invalid values or repeated spellings of this parameter return HTTP `400`. The legacy Bun runtime does not implement this opt-out.
+
+```bash
+curl -fsS 'http://127.0.0.1:4274/api/history?limit=120&window_seconds=300&includeSensors=false'
+```
 
 Retention note: The API default window is 300 seconds when no explicit window is supplied. In Rust, `/api/history` is assembled from typed tables and returns assembleable L1 rows through the ladder horizon; assembled samples carry the GPU rows stored for the same capture. `retentionHours` is only the derived L1 compatibility mirror. Each sample's `snapshot.processes` holds the process objects described under `GET /api/snapshot` ("The process object"), with `swapBytes`, `cpuRank` and `memoryRank` as stored for that capture; a capture written before schema v6 has `cpuRank` on every row and no `memoryRank` or `swapBytes`. History snapshots omit `cpu.times` and every `pressure.*.{some,full}` line. `load.runnable`, `load.totalThreads`, and `load.lastPid` are absent keys—not `null`—when the collector has no source. The legacy Bun split path keeps raw SQLite rows until manual archive/reset.
 
