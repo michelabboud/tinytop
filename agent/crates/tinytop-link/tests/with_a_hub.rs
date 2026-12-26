@@ -378,6 +378,11 @@ struct Machine {
     problem: Option<String>,
     /// How many minutes each read wanted.
     reads: Vec<usize>,
+    /// Optional storage lag, independent of the simulated wall clock.
+    require_fresh_commit: bool,
+    commit_generation: u64,
+    replay_after_generation: Option<u64>,
+    rollbacks: usize,
 }
 
 impl Machine {
@@ -393,6 +398,10 @@ impl Machine {
             label: "CPU".to_string(),
             problem: None,
             reads: Vec::new(),
+            require_fresh_commit: false,
+            commit_generation: 1,
+            replay_after_generation: None,
+            rollbacks: 0,
         }
     }
 }
@@ -402,6 +411,14 @@ impl Source for Machine {
         self.shared_clock
             .as_ref()
             .map_or(self.now_ms, |clock| clock.load(Ordering::Relaxed))
+    }
+
+    async fn clock_rolled_back(&mut self) -> Result<(), String> {
+        self.rollbacks += 1;
+        if self.require_fresh_commit {
+            self.replay_after_generation = Some(self.commit_generation);
+        }
+        Ok(())
     }
 
     async fn reading(&mut self) -> Option<Reading> {
@@ -447,6 +464,13 @@ impl Source for Machine {
         if let Some(problem) = &self.problem {
             return Err(problem.clone());
         }
+        if self
+            .replay_after_generation
+            .is_some_and(|generation| self.commit_generation <= generation)
+        {
+            return Ok(MinuteBuilder::default().build(from_ms, from_ms));
+        }
+        self.replay_after_generation = None;
         let to_ms = to_ms.min(self.stored_until_ms).max(from_ms);
         let mut builder = MinuteBuilder::default();
         let mut at_ms = from_ms.max(START_MS);
@@ -1196,9 +1220,44 @@ async fn new_minutes_after_a_clock_rollback_are_replayed_behind_the_hub_cursor()
 }
 
 #[tokio::test]
+async fn clock_catch_up_does_not_release_replay_before_a_new_commit() {
+    let kept = kept_from(START_MS);
+    let hub = FakeHub::start(HUB_A, keeping(&kept, |_| None)).await;
+    let mut machine = Machine::with_minutes(20);
+    machine.require_fresh_commit = true;
+    let previous_now = machine.now_ms;
+    let mut sender = sender(&hub, machine);
+    run_for(&mut sender, Duration::from_secs(30)).await;
+    hub.forget();
+
+    sender.source_mut().now_ms -= 10 * MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    assert_eq!(sender.source_mut().rollbacks, 1);
+    sender.source_mut().now_ms = previous_now + MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(20)).await;
+    assert!(
+        hub.blocks().is_empty(),
+        "wall-clock catch-up is not a commit"
+    );
+    assert_eq!(
+        kept.lock().expect("lock").next_ms,
+        START_MS + 20 * MINUTE_MS
+    );
+
+    sender.source_mut().commit_generation += 1;
+    run_for(&mut sender, Duration::from_secs(20)).await;
+    assert_eq!(
+        hub.blocks().iter().map(numbers).collect::<Vec<_>>(),
+        [(10..20).collect::<Vec<_>>()]
+    );
+    assert_eq!(now(&sender).history_error, None);
+}
+
+#[tokio::test]
 async fn a_rollback_during_a_request_replays_minutes_behind_its_acknowledgment() {
     let kept = kept_from(START_MS);
     let mut machine = Machine::with_minutes(20);
+    machine.require_fresh_commit = true;
     let clock = Arc::new(AtomicI64::new(machine.now_ms));
     machine.shared_clock = Some(Arc::clone(&clock));
     let hub_clock = Arc::clone(&clock);
@@ -1225,6 +1284,13 @@ async fn a_rollback_during_a_request_replays_minutes_behind_its_acknowledgment()
     hub.forget();
 
     clock.store(rolled_back_ms + MINUTE_MS, Ordering::Relaxed);
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    assert!(
+        hub.blocks().is_empty(),
+        "the reply must arm the source's commit barrier"
+    );
+    assert_eq!(sender.source_mut().rollbacks, 1);
+    sender.source_mut().commit_generation += 1;
     run_for(&mut sender, Duration::from_secs(10)).await;
     assert_eq!(
         hub.blocks().iter().map(numbers).collect::<Vec<_>>(),

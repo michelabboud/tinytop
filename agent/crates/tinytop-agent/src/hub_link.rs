@@ -73,6 +73,40 @@ pub(crate) fn resolve_database_path(database: &Path) -> std::io::Result<PathBuf>
     }
 }
 
+/// Scoped state follows the real database; 0.33 legacy state follows the
+/// configured file name. Resolving only the parent preserves a database-file
+/// symlink's original legacy hub instead of silently choosing another folder.
+pub(crate) struct HubPaths {
+    database: PathBuf,
+    configured_database: PathBuf,
+}
+
+impl HubPaths {
+    pub(crate) fn new(configured: &Path) -> std::io::Result<Self> {
+        let database = resolve_database_path(configured)?;
+        let name = configured
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("the configured database has no file name"))?;
+        let parent = configured
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let configured_database = resolve_database_path(parent)?.join(name);
+        Ok(Self {
+            database,
+            configured_database,
+        })
+    }
+}
+
+impl std::ops::Deref for HubPaths {
+    type Target = Path;
+
+    fn deref(&self) -> &Self::Target {
+        &self.database
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct LegacyOwner {
     pub(crate) database: String,
@@ -80,7 +114,7 @@ pub(crate) struct LegacyOwner {
     pub(crate) stopped: bool,
 }
 
-pub(crate) fn legacy_owner(database: &Path) -> std::io::Result<Option<LegacyOwner>> {
+pub(crate) fn legacy_owner(database: &HubPaths) -> std::io::Result<Option<LegacyOwner>> {
     use std::io::Read;
     let path = legacy_owner_path(database);
     match std::fs::symlink_metadata(&path) {
@@ -115,8 +149,9 @@ pub(crate) fn legacy_owner(database: &Path) -> std::io::Result<Option<LegacyOwne
     Ok(Some(owner))
 }
 
-pub(crate) fn write_legacy_owner(database: &Path, stopped: bool) -> std::io::Result<()> {
+pub(crate) fn write_legacy_owner(database: &HubPaths, stopped: bool) -> std::io::Result<()> {
     let name = database
+        .configured_database
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| std::io::Error::other("the database has no UTF-8 file name"))?;
@@ -134,21 +169,23 @@ fn with_suffix(database: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-pub(crate) fn scoped_link_path(database: &Path) -> PathBuf {
+pub(crate) fn scoped_link_path(database: &HubPaths) -> PathBuf {
     with_suffix(database, ".hub-link.json")
 }
 
-pub(crate) fn legacy_link_path(database: &Path) -> PathBuf {
-    database.with_file_name(LINK_FILE)
+pub(crate) fn legacy_link_path(database: &HubPaths) -> PathBuf {
+    database.configured_database.with_file_name(LINK_FILE)
 }
 
-pub(crate) fn legacy_owner_path(database: &Path) -> PathBuf {
-    database.with_file_name(LEGACY_OWNER_FILE)
+pub(crate) fn legacy_owner_path(database: &HubPaths) -> PathBuf {
+    database
+        .configured_database
+        .with_file_name(LEGACY_OWNER_FILE)
 }
 
 /// An explicit scoped join/leave permanently chooses database-scoped state. Keep
 /// this marker after leaving, so the old shared credential cannot reactivate.
-pub(crate) fn mark_scoped(database: &Path) -> std::io::Result<()> {
+pub(crate) fn mark_scoped(database: &HubPaths) -> std::io::Result<()> {
     replace_file(
         &with_suffix(database, ".hub-link-managed"),
         b"database-scoped\n",
@@ -161,34 +198,33 @@ fn exists(path: &Path) -> bool {
 
 /// Preserve pre-upgrade links in place until their owner explicitly adopts
 /// them. The old file has no database identity, so guessing an owner is unsafe.
-pub(crate) fn link_path(database: &Path) -> PathBuf {
+pub(crate) fn link_path(database: &HubPaths) -> PathBuf {
     let scoped = scoped_link_path(database);
     let legacy = legacy_link_path(database);
-    if exists(&scoped) {
+    if exists(&scoped) || exists(&with_suffix(database, ".hub-link-managed")) {
         return scoped;
     }
     match legacy_owner(database) {
         Ok(Some(owner))
-            if !owner.stopped && database.file_name() == Some(owner.database.as_ref()) =>
+            if !owner.stopped
+                && database.configured_database.file_name() == Some(owner.database.as_ref()) =>
         {
             legacy
         }
-        Ok(None) if !exists(&with_suffix(database, ".hub-link-managed")) && exists(&legacy) => {
-            legacy
-        }
+        Ok(None) if exists(&legacy) => legacy,
         // Missing ownership is shared for compatibility. Damaged, inaccessible,
         // stopped and differently owned markers never permit legacy reporting.
         _ => scoped,
     }
 }
 
-pub(crate) fn legacy_is_shared(database: &Path) -> bool {
+pub(crate) fn legacy_is_shared(database: &HubPaths) -> bool {
     link_path(database) == legacy_link_path(database) && matches!(legacy_owner(database), Ok(None))
 }
 
-pub(crate) fn status_path(database: &Path) -> PathBuf {
+pub(crate) fn status_path(database: &HubPaths) -> PathBuf {
     if link_path(database) == legacy_link_path(database) {
-        database.with_file_name(STATUS_FILE)
+        database.configured_database.with_file_name(STATUS_FILE)
     } else {
         with_suffix(database, ".hub-link-status.json")
     }
@@ -452,6 +488,13 @@ pub(crate) struct DaemonSource {
     latest: Latest,
     /// See [`DISK_ROWS`].
     disk_rows: i64,
+    replay_commit: Option<CommitBarrier>,
+}
+
+#[derive(Clone, Copy)]
+enum CommitBarrier {
+    NeedsBaseline,
+    After(u64),
 }
 
 fn disk_series(mount: &str) -> SeriesDef {
@@ -464,7 +507,7 @@ fn count(samples: i64) -> u32 {
 
 impl DaemonSource {
     async fn block(
-        &self,
+        &mut self,
         from_ms: i64,
         to_ms: i64,
         most: usize,
@@ -473,7 +516,7 @@ impl DaemonSource {
     }
 
     async fn block_at(
-        &self,
+        &mut self,
         from_ms: i64,
         to_ms: i64,
         most: usize,
@@ -484,12 +527,24 @@ impl DaemonSource {
         // Commit order matters after rollback, including replacement of an old
         // timestamp. A still-future watermark predates the correction: wait for
         // its first committed sample without advancing the replay cursor.
-        let Some(committed_ms) = self.store.last_committed_sample_ms().await? else {
+        let Some(commit) = self.store.last_sample_commit().await? else {
             return Ok(MinuteBuilder::default().build(from_ms, from_ms));
         };
+        match self.replay_commit {
+            Some(CommitBarrier::NeedsBaseline) => {
+                self.replay_commit = Some(CommitBarrier::After(commit.generation));
+                return Ok(MinuteBuilder::default().build(from_ms, from_ms));
+            }
+            Some(CommitBarrier::After(generation)) if commit.generation <= generation => {
+                return Ok(MinuteBuilder::default().build(from_ms, from_ms));
+            }
+            _ => {}
+        }
+        let committed_ms = commit.captured_at_ms;
         if committed_ms > now_ms {
             return Ok(MinuteBuilder::default().build(from_ms, from_ms));
         }
+        self.replay_commit = None;
         let to_ms = to_ms
             .min(committed_ms - committed_ms.rem_euclid(MINUTE_MS))
             .max(from_ms);
@@ -614,6 +669,19 @@ impl Source for DaemonSource {
         now_ms()
     }
 
+    async fn clock_rolled_back(&mut self) -> Result<(), String> {
+        // Arm before the read: a failed baseline must never release replay.
+        self.replay_commit = Some(CommitBarrier::NeedsBaseline);
+        let generation = self
+            .store
+            .last_sample_commit()
+            .await
+            .map_err(|error| error.to_string())?
+            .map_or(0, |commit| commit.generation);
+        self.replay_commit = Some(CommitBarrier::After(generation));
+        Ok(())
+    }
+
     async fn reading(&mut self) -> Option<Reading> {
         let snapshot = self.latest.borrow().clone();
         reading(&*snapshot?)
@@ -655,6 +723,7 @@ impl Running {
             store: store.clone(),
             latest: latest.clone(),
             disk_rows: DISK_ROWS,
+            replay_commit: None,
         };
         let sender = Sender::new(
             source,
@@ -773,7 +842,7 @@ pub(crate) fn spawn(
         if !configured_database.is_file() {
             return;
         }
-        let database = match resolve_database_path(configured_database) {
+        let database = match HubPaths::new(configured_database) {
             Ok(database) => database,
             Err(error) => {
                 eprintln!("hub link: cannot resolve the history database path: {error}");
@@ -847,6 +916,65 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_daemon_keeps_the_legacy_hub_beside_its_configured_database_symlink() {
+        let folder = tempfile::tempdir().expect("folder");
+        let actual = folder.path().join("actual");
+        let configured = folder.path().join("configured");
+        std::fs::create_dir(&actual).expect("actual folder");
+        std::fs::create_dir(&configured).expect("configured folder");
+        let actual_store = SqliteHistoryStore::connect(&format!(
+            "sqlite://{}",
+            actual.join("history.sqlite").display()
+        ))
+        .await
+        .expect("actual store");
+        let actual_database =
+            std::fs::canonicalize(actual_store.database_path()).expect("real database");
+        let alias = configured.join("alias.sqlite");
+        std::os::unix::fs::symlink(&actual_database, &alias).expect("database symlink");
+        let store = SqliteHistoryStore::connect(&format!("sqlite://{}", alias.display()))
+            .await
+            .expect("configured store");
+        let original: LinkState = serde_json::from_value(serde_json::json!({
+            "host": "127.0.0.1", "port": 9, "authorities": [],
+            "machineId": "configured-identity", "machineName": "original", "token": "test-token",
+            "nameSalt": "salt"
+        }))
+        .expect("fixture");
+        original
+            .save(&configured.join(LINK_FILE))
+            .expect("original link");
+        let mut unrelated = original.clone();
+        unrelated.machine_id = "unrelated-target-identity".to_string();
+        unrelated.token = "different-token".to_string();
+        unrelated
+            .save(&actual.join(LINK_FILE))
+            .expect("unrelated target link");
+        let (_latest, latest) = watch::channel(None);
+        let (stop, shutdown) = watch::channel(false);
+        let task = spawn(store, latest, shutdown);
+        let expected_status = configured.join(STATUS_FILE);
+        let appeared = tokio::time::timeout(Duration::from_secs(5), async {
+            while !expected_status.is_file() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        stop.send(true).expect("stop");
+        task.await.expect("daemon link task");
+        appeared.expect("configured legacy status written");
+        let saved: SavedStatus =
+            serde_json::from_slice(&std::fs::read(expected_status).expect("status"))
+                .expect("status JSON");
+        assert_eq!(saved.machine_id, "configured-identity");
+        assert!(
+            !actual.join(STATUS_FILE).exists(),
+            "the unrelated target hub was never selected"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_daemon_using_a_database_symlink_reads_and_updates_the_canonical_link() {
         let folder = tempfile::tempdir().expect("folder");
         let actual = folder.path().join("actual");
@@ -863,6 +991,7 @@ mod tests {
             std::fs::canonicalize(canonical_store.database_path()).expect("canonical database");
         let alias = aliases.join("different.sqlite");
         std::os::unix::fs::symlink(&database, &alias).expect("database symlink");
+        let paths = HubPaths::new(&alias).expect("hub paths");
         let store = SqliteHistoryStore::connect(&format!("sqlite://{}", alias.display()))
             .await
             .expect("store through alias");
@@ -876,12 +1005,12 @@ mod tests {
             "nameSalt": "salt"
         }))
         .expect("link fixture");
-        link.save(&scoped_link_path(&database))
+        link.save(&scoped_link_path(&paths))
             .expect("canonical link");
         let (_latest, latest) = watch::channel(None);
         let (stop, shutdown) = watch::channel(false);
         let task = spawn(store, latest, shutdown);
-        let expected_status = status_path(&database);
+        let expected_status = status_path(&paths);
         let appeared = tokio::time::timeout(Duration::from_secs(5), async {
             while !expected_status.is_file() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1034,6 +1163,7 @@ mod tests {
             store: store.clone(),
             latest: watch::channel(None).1,
             disk_rows: DISK_ROWS,
+            replay_commit: None,
         }
     }
 
@@ -1072,13 +1202,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_replay_waits_for_a_new_commit_even_after_the_clock_catches_up() {
+        let folder = tempfile::tempdir().expect("folder");
+        let store = store_in(&folder).await;
+        for offset_ms in [1_000, 59_000, 301_000] {
+            insert(&store, START_MS + offset_ms, |_| {}).await;
+        }
+        let baseline = store.last_sample_commit().await.expect("commit").unwrap();
+        let mut history = source(&store);
+        history
+            .clock_rolled_back()
+            .await
+            .expect("rollback baseline");
+        let held_writer = store.acquire_writer_for_test().await.expect("hold writer");
+        let pending_store = store.clone();
+        let (started, waiting) = tokio::sync::oneshot::channel();
+        let pending = tokio::spawn(async move {
+            started.send(()).expect("started");
+            insert(&pending_store, START_MS + 59_000, |sample| {
+                sample.cpu.usage_percent = 99.0;
+            })
+            .await;
+            insert(&pending_store, START_MS + 61_000, |_| {}).await;
+        });
+        waiting.await.expect("pending correction started");
+        for now_ms in [START_MS + 301_000, START_MS + 361_000] {
+            let waits = history
+                .block_at(
+                    START_MS,
+                    START_MS + MINUTE_MS,
+                    MAX_MINUTES_PER_BATCH,
+                    now_ms,
+                )
+                .await
+                .expect("clock catch-up must not release uncommitted history");
+            assert_eq!((waits.to_ms, waits.minutes.len()), (START_MS, 0));
+            assert_eq!(
+                store
+                    .last_sample_commit()
+                    .await
+                    .expect("commit")
+                    .unwrap()
+                    .generation,
+                baseline.generation
+            );
+        }
+        drop(held_writer);
+        tokio::time::timeout(Duration::from_secs(2), pending)
+            .await
+            .expect("corrected samples commit")
+            .expect("insert task");
+        let committed = store.last_sample_commit().await.expect("commit").unwrap();
+        assert!(committed.generation > baseline.generation);
+        let complete = history
+            .block_at(
+                START_MS,
+                START_MS + MINUTE_MS,
+                MAX_MINUTES_PER_BATCH,
+                START_MS + 361_000,
+            )
+            .await
+            .expect("freshly committed correction");
+        assert_eq!(
+            (complete.to_ms, complete.minutes.len()),
+            (START_MS + MINUTE_MS, 1)
+        );
+        let cpu = complete
+            .series
+            .iter()
+            .position(|series| series.key == "cpu.percent")
+            .unwrap();
+        let cpu_row = complete.minutes[0]
+            .rows
+            .iter()
+            .find(|row| row.series() == cpu)
+            .unwrap();
+        assert_eq!(cpu_row.3, 99.0);
+
+        history
+            .clock_rolled_back()
+            .await
+            .expect("second rollback baseline");
+        let waits = history
+            .block_at(
+                START_MS,
+                START_MS + MINUTE_MS,
+                MAX_MINUTES_PER_BATCH,
+                START_MS + 361_000,
+            )
+            .await
+            .expect("second rollback needs another commit");
+        assert_eq!((waits.to_ms, waits.minutes.len()), (START_MS, 0));
+        store.close().await.expect("close");
+    }
+
+    #[tokio::test]
     async fn history_replay_waits_for_corrected_commits_and_survives_reopen() {
         let folder = tempfile::tempdir().expect("folder");
         let store = store_in(&folder).await;
         for offset_ms in [1_000, 59_000, 61_000, 301_000] {
             insert(&store, START_MS + offset_ms, |_| {}).await;
         }
-        let history = source(&store);
+        let mut history = source(&store);
         let to_ms = START_MS + MINUTE_MS;
         let corrected_now = START_MS + 61_000;
 
@@ -1155,7 +1380,7 @@ mod tests {
             .await
             .expect("expire fixture raw rows");
         assert_eq!(store.newest_sample_ms().await.expect("raw maximum"), None);
-        let history = source(&store);
+        let mut history = source(&store);
         let complete = history
             .block_at(
                 START_MS,
@@ -1190,11 +1415,28 @@ mod tests {
             insert(&store, START_MS + offset_ms, |_| {}).await;
         }
         let mut connection = store.acquire_writer_for_test().await.expect("writer");
-        sqlx::query("DELETE FROM history_state WHERE state_key = 'lastCommittedSampleMs'")
+        sqlx::query("DELETE FROM history_state WHERE state_key = 'lastSampleCommit'")
             .execute(&mut *connection)
             .await
             .expect("simulate a database written before the watermark");
         drop(connection);
+        store
+            .history_state_set(
+                "lastCommittedSampleMs",
+                &(START_MS + 61_000),
+                START_MS + 61_000,
+            )
+            .await
+            .expect("legacy scalar watermark");
+        assert_eq!(
+            store
+                .last_sample_commit()
+                .await
+                .expect("legacy commit")
+                .unwrap()
+                .generation,
+            0
+        );
         let block = source(&store)
             .block_at(
                 START_MS,
@@ -1210,7 +1452,7 @@ mod tests {
         );
         assert_eq!(
             store
-                .history_state_get::<i64>("lastCommittedSampleMs")
+                .history_state_get::<serde_json::Value>("lastSampleCommit")
                 .await
                 .expect("legacy watermark"),
             None,
@@ -1227,7 +1469,7 @@ mod tests {
         let mut connection = store.acquire_writer_for_test().await.expect("writer");
         sqlx::query(
             "CREATE TRIGGER reject_fixture_watermark BEFORE UPDATE ON history_state
-             WHEN NEW.state_key = 'lastCommittedSampleMs'
+             WHEN NEW.state_key = 'lastSampleCommit'
              BEGIN SELECT RAISE(ABORT, 'fixture commit failure'); END",
         )
         .execute(&mut *connection)

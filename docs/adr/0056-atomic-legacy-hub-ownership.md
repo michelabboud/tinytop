@@ -22,15 +22,23 @@ database path while the command line resolved symbolic links.
 - A legacy leave atomically writes a stopped owner marker. Every database stops
   using the shared credential; the original credential stays available for
   recovery. A scoped leave continues to affect only that database.
-- Final join publication, adoption, set and leave take the legacy lock first,
-  then a scoped lock when needed. Set and leave compare the selected path after
-  obtaining the lock and refuse a changed selection before any mutation. They
+- Final join publication, adoption, set and leave take the configured legacy
+  lock first, then the canonical scoped lock, including when modifying a legacy
+  file. Set and leave compare the selected path and the original registration's
+  token, machine ID and name salt after obtaining both locks. They refuse a
+  changed selection or credential before any mutation. They
   read and write the exact locked file. Sender certificate saves retain their
   existing single-file lock and never acquire the legacy coordination lock
   after a scoped lock.
-- The daemon and command line share database path resolution: resolve existing
-  database symlinks, and resolve the nearest existing parent for a database that
-  does not exist yet. Invalid or inaccessible paths fail closed.
+- The daemon and command line share a two-path context. Scoped state follows the
+  canonical database. Legacy state follows the configured database file name
+  with only its parent resolved, preserving the location used by version 0.33
+  when the database file is a symlink. Never inherit a legacy hub from the
+  symlink target's folder. Resolve the nearest existing parent for a database
+  that does not exist yet. Invalid or inaccessible paths fail closed.
+- A canonical managed marker takes precedence over every legacy owner record.
+  Replacing an adopted link with a new scoped registration and then leaving
+  must never reactivate the adopted credential.
 
 ## Alternatives rejected (and why)
 
@@ -40,6 +48,9 @@ database path while the command line resolved symbolic links.
   joined hub. A clear retry error preserves that choice for the caller.
 - A per-database legacy-leave marker leaves other databases sending under the
   same machine identity while claiming that the machine has left.
+- Resolving legacy state beside a symlink's target silently stops an existing
+  link or chooses an unrelated hub in that folder. Only scoped state moves to
+  the canonical location; the legacy credential stays where it was.
 
 ## Consequences
 

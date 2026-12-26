@@ -16,8 +16,8 @@ use tinytop_store::database_path_from_url;
 use crate::{
     default_sqlite_url,
     hub_link::{
-        SavedStatus, legacy_is_shared, legacy_link_path, legacy_owner, link_path, load_link,
-        mark_scoped, resolve_database_path, scoped_link_path, status_path, write_legacy_owner,
+        HubPaths, SavedStatus, legacy_is_shared, legacy_link_path, legacy_owner, link_path,
+        load_link, mark_scoped, scoped_link_path, status_path, write_legacy_owner,
     },
     normalize_sqlite_url, require_value,
     settings_token::is_memory_url,
@@ -156,7 +156,7 @@ pub(crate) async fn run(args: &[String]) -> Outcome<()> {
                 .into(),
         );
     }
-    let database = resolve_database_path(&database_path_from_url(&url)?)?;
+    let database = HubPaths::new(&database_path_from_url(&url)?)?;
     match command.as_str() {
         "join" => join(&options, &database).await,
         "adopt" => adopt(&options, &database),
@@ -168,32 +168,40 @@ pub(crate) async fn run(args: &[String]) -> Outcome<()> {
 
 const NOT_JOINED: &str =
     "this machine has not joined a hub: run `tinytop hub join` with a line from the hub";
-const LINK_CHANGED: &str = "the active hub link changed while this command waited; no changes were made. Check `tinytop hub status`, then retry";
+const LINK_CHANGED: &str = "the active hub link or credential changed while this command waited; no changes were made. Check `tinytop hub status`, then retry";
 
 struct LockedLink {
     path: PathBuf,
     link: LinkState,
-    _scoped: Option<LinkLock>,
+    _scoped: LinkLock,
     _legacy: LinkLock,
 }
 
 /// Every CLI mutation takes the legacy coordination lock before any scoped
 /// lock. A sender only takes its own file lock and never takes them in reverse.
-fn lock_selected(database: &Path, expected: &Path) -> Outcome<LockedLink> {
+fn lock_selected(
+    database: &HubPaths,
+    expected: &Path,
+    original: &LinkState,
+) -> Outcome<LockedLink> {
     let legacy = legacy_link_path(database);
     let global_lock = LinkState::lock(&legacy)?;
     if link_path(database) != expected {
         return Err(LINK_CHANGED.into());
     }
-    let scoped_lock = if expected != legacy {
-        Some(LinkState::lock(expected)?)
-    } else {
-        None
-    };
+    // All aliases share this lock, even while using different configured legacy
+    // folders. It also serializes canonical joins against a legacy set/leave.
+    let scoped_lock = LinkState::lock(&scoped_link_path(database))?;
     if link_path(database) != expected {
         return Err(LINK_CHANGED.into());
     }
     let link = load_link(expected, database)?.ok_or(NOT_JOINED)?;
+    if link.token != original.token
+        || link.machine_id != original.machine_id
+        || link.name_salt != original.name_salt
+    {
+        return Err(LINK_CHANGED.into());
+    }
     Ok(LockedLink {
         path: expected.to_path_buf(),
         link,
@@ -214,7 +222,7 @@ fn read_line(given: &str) -> Outcome<JoinLine> {
     Ok(text.trim().parse()?)
 }
 
-async fn join(options: &Options, database: &Path) -> Outcome<()> {
+async fn join(options: &Options, database: &HubPaths) -> Outcome<()> {
     let path = &scoped_link_path(database);
     let line = read_line(
         options
@@ -271,7 +279,7 @@ async fn join(options: &Options, database: &Path) -> Outcome<()> {
 }
 
 /// Do not disable a working legacy link until its replacement is durable.
-fn save_scoped(link: &LinkState, database: &Path) -> Outcome<()> {
+fn save_scoped(link: &LinkState, database: &HubPaths) -> Outcome<()> {
     link.save(&scoped_link_path(database))?;
     mark_scoped(database).map_err(|error| {
         format!("the new link is saved and active, but its legacy-fallback marker could not be saved: {error}")
@@ -281,7 +289,7 @@ fn save_scoped(link: &LinkState, database: &Path) -> Outcome<()> {
 
 /// The old link cannot identify its database. Only this explicit command binds
 /// it to one; the original remains available for recovery.
-fn adopt(options: &Options, database: &Path) -> Outcome<()> {
+fn adopt(options: &Options, database: &HubPaths) -> Outcome<()> {
     let legacy = legacy_link_path(database);
     let path = scoped_link_path(database);
     load_link(&legacy, database)?.ok_or("there is no legacy hub-link.json to adopt")?;
@@ -294,7 +302,7 @@ fn adopt(options: &Options, database: &Path) -> Outcome<()> {
     }
     let link = load_link(&legacy, database)?.ok_or("there is no legacy hub-link.json to adopt")?;
     let _lock = LinkState::lock(&path)?;
-    if load_link(&path, database)?.is_some() {
+    if link_path(database) != legacy {
         return Err("this database already has a scoped hub link; adoption never copies or overwrites credentials".into());
     }
     write_legacy_owner(database, false)?;
@@ -315,11 +323,11 @@ fn what_is_sent(link: &LinkState) -> String {
     )
 }
 
-fn set(options: &Options, database: &Path) -> Outcome<()> {
+fn set(options: &Options, database: &HubPaths) -> Outcome<()> {
     let path = link_path(database);
     // Without a link there is nothing to lock, and no file to leave behind.
-    load_link(&path, database)?.ok_or(NOT_JOINED)?;
-    let mut locked = lock_selected(database, &path)?;
+    let original = load_link(&path, database)?.ok_or(NOT_JOINED)?;
+    let mut locked = lock_selected(database, &path, &original)?;
     let link = &mut locked.link;
     options.apply(link);
     link.save(&locked.path)?;
@@ -337,10 +345,10 @@ fn set(options: &Options, database: &Path) -> Outcome<()> {
     options.print(&document, &text)
 }
 
-fn leave(options: &Options, database: &Path) -> Outcome<()> {
+fn leave(options: &Options, database: &HubPaths) -> Outcome<()> {
     let path = link_path(database);
-    load_link(&path, database)?.ok_or(NOT_JOINED)?;
-    let locked = lock_selected(database, &path)?;
+    let original = load_link(&path, database)?.ok_or(NOT_JOINED)?;
+    let locked = lock_selected(database, &path, &original)?;
     let link = &locked.link;
     let old_status_path = status_path(database);
     let was_legacy = locked.path == legacy_link_path(database);
@@ -402,7 +410,7 @@ fn describe(saved: &SavedStatus) -> String {
     text
 }
 
-fn status(options: &Options, database: &Path) -> Outcome<()> {
+fn status(options: &Options, database: &HubPaths) -> Outcome<()> {
     let Some(link) = load_link(&link_path(database), database)? else {
         return options.print(
             &json!({ "joined": false }),
@@ -452,11 +460,108 @@ mod tests {
     use super::*;
 
     #[test]
+    fn waiting_set_or_leave_rejects_same_path_credential_replacement() {
+        for scoped in [false, true] {
+            let folder = tempfile::tempdir().expect("folder");
+            let database = HubPaths::new(&folder.path().join("history.sqlite")).expect("paths");
+            let original: LinkState = serde_json::from_value(json!({
+                "host": "localhost", "port": 4280, "authorities": [],
+                "machineId": "m-1", "machineName": "original", "token": "old-credential",
+                "nameSalt": "salt"
+            }))
+            .expect("fixture");
+            if scoped {
+                save_scoped(&original, &database).expect("scoped original");
+            } else {
+                original
+                    .save(&legacy_link_path(&database))
+                    .expect("legacy original");
+            }
+            let expected = link_path(&database);
+            let legacy_lock = LinkState::lock(&legacy_link_path(&database)).expect("legacy lock");
+            let mut replacement = original.clone();
+            // A credential can change while the hub retains the same machine ID.
+            replacement.token = "replacement-credential".to_string();
+            std::thread::scope(|scope| {
+                let (ready, waiting) = std::sync::mpsc::channel();
+                let (database_ref, expected_ref, original_ref) = (&database, &expected, &original);
+                let worker = scope.spawn(move || {
+                    ready.send(()).expect("ready");
+                    lock_selected(database_ref, expected_ref, original_ref)
+                        .map(|_| ())
+                        .map_err(|error| error.to_string())
+                });
+                waiting
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("waiting");
+                {
+                    let _scoped =
+                        LinkState::lock(&scoped_link_path(&database)).expect("canonical lock");
+                    replacement.save(&expected).expect("credential replaced");
+                }
+                drop(legacy_lock);
+                let error = worker
+                    .join()
+                    .expect("worker")
+                    .expect_err("stale identity refused");
+                assert!(
+                    error.contains("credential changed while this command waited"),
+                    "{error}"
+                );
+            });
+            assert_eq!(
+                load_link(&expected, &database).expect("read"),
+                Some(replacement)
+            );
+        }
+    }
+
+    #[test]
+    fn replacing_an_adopted_link_then_leaving_never_reactivates_legacy() {
+        let folder = tempfile::tempdir().expect("folder");
+        let database = HubPaths::new(&folder.path().join("history.sqlite")).expect("paths");
+        let original: LinkState = serde_json::from_value(json!({
+            "host": "localhost", "port": 4280, "authorities": [],
+            "machineId": "legacy", "machineName": "legacy", "token": "legacy-credential",
+            "nameSalt": "salt"
+        }))
+        .expect("fixture");
+        let legacy = legacy_link_path(&database);
+        original.save(&legacy).expect("legacy link");
+        adopt(&Options::default(), &database).expect("adopt");
+        let mut replacement = original.clone();
+        replacement.machine_id = "new-registration".to_string();
+        replacement.token = "new-credential".to_string();
+        {
+            let _legacy = LinkState::lock(&legacy).expect("legacy lock");
+            let _scoped = LinkState::lock(&scoped_link_path(&database)).expect("scoped lock");
+            // The final publication used by `hub join --replace`.
+            save_scoped(&replacement, &database).expect("replacement");
+        }
+        leave(&Options::default(), &database).expect("leave replacement");
+        let selected = link_path(&database);
+        assert_eq!(selected, scoped_link_path(&database));
+        assert_eq!(
+            load_link(&selected, &database).expect("scoped stopped"),
+            None
+        );
+        assert_eq!(
+            load_link(&legacy, &database).expect("recovery legacy"),
+            Some(original)
+        );
+        assert!(
+            adopt(&Options::default(), &database).is_err(),
+            "leave does not silently resurrect the old identity"
+        );
+    }
+
+    #[test]
     fn waiting_commands_reject_adoption_replacement_and_leave_before_mutating() {
         for transition in ["adopt", "replace", "leave"] {
             let folder = tempfile::tempdir().expect("folder");
-            let owner_database = folder.path().join("owner.sqlite");
-            let database = folder.path().join("other.sqlite");
+            let owner_database =
+                HubPaths::new(&folder.path().join("owner.sqlite")).expect("owner paths");
+            let database = HubPaths::new(&folder.path().join("other.sqlite")).expect("paths");
             let legacy = legacy_link_path(&database);
             let link: LinkState = serde_json::from_value(json!({
                 "host": "localhost", "port": 4280, "authorities": [],
@@ -470,10 +575,10 @@ mod tests {
             let legacy_lock = LinkState::lock(&legacy).expect("hold legacy lock");
             std::thread::scope(|scope| {
                 let (ready, waiting) = std::sync::mpsc::channel();
-                let (database_ref, expected_ref) = (&database, &expected);
+                let (database_ref, expected_ref, original) = (&database, &expected, &link);
                 let worker = scope.spawn(move || {
                     ready.send(()).expect("ready");
-                    lock_selected(database_ref, expected_ref)
+                    lock_selected(database_ref, expected_ref, original)
                         .map(|_| ())
                         .map_err(|error| error.to_string())
                 });
@@ -523,7 +628,7 @@ mod tests {
     #[test]
     fn a_failed_link_replacement_does_not_publish_a_scoped_marker() {
         let folder = tempfile::tempdir().expect("folder");
-        let database = folder.path().join("history.sqlite");
+        let database = HubPaths::new(&folder.path().join("history.sqlite")).expect("paths");
         let link: LinkState = serde_json::from_value(json!({
             "host": "localhost", "port": 4280, "authorities": [],
             "machineId": "m-1", "machineName": "nas", "token": "secret",

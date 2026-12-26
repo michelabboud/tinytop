@@ -163,6 +163,133 @@ fn legacy_leave_stops_the_shared_identity_for_every_database_and_keeps_recovery_
 }
 
 #[test]
+fn leaving_a_replacement_after_adoption_keeps_the_legacy_identity_stopped() {
+    let folder = tempfile::tempdir().expect("folder");
+    write_link(&folder.path().join("hub-link.json"), "legacy");
+    assert!(hub(&folder, &["adopt"]).status.success());
+    // Persisted result of a successful `hub join --replace` publication.
+    write_link(
+        &folder.path().join("history.sqlite.hub-link.json"),
+        "replacement",
+    );
+    std::fs::write(
+        folder.path().join("history.sqlite.hub-link-managed"),
+        "database-scoped\n",
+    )
+    .expect("scoped choice");
+    assert_eq!(
+        status_document(&folder, "history.sqlite")["machineName"],
+        "replacement"
+    );
+    let left = hub(&folder, &["leave"]);
+    assert!(left.status.success(), "{}", text(&left.stderr));
+    assert_eq!(status_document(&folder, "history.sqlite")["joined"], false);
+    assert!(
+        folder.path().join("hub-link.json").is_file(),
+        "preserved only for recovery"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_symlink_configuration_keeps_its_original_hub_instead_of_the_targets_hub() {
+    let folder = tempfile::tempdir().expect("folder");
+    let actual = folder.path().join("actual");
+    let configured = folder.path().join("configured");
+    std::fs::create_dir(&actual).expect("actual folder");
+    std::fs::create_dir(&configured).expect("configured folder");
+    let database = actual.join("history.sqlite");
+    std::fs::write(&database, "").expect("database");
+    let alias = configured.join("alias.sqlite");
+    std::os::unix::fs::symlink(&database, &alias).expect("database symlink");
+    write_link(&configured.join("hub-link.json"), "original-configured-hub");
+    assert_eq!(
+        status_document(&folder, "configured/alias.sqlite")["machineName"],
+        "original-configured-hub",
+        "an upgrade must keep a legacy link even when the target has none"
+    );
+    write_link(&actual.join("hub-link.json"), "unrelated-target-hub");
+    assert_eq!(
+        status_document(&folder, "configured/alias.sqlite")["machineName"],
+        "original-configured-hub"
+    );
+    let set = hub(
+        &folder,
+        &[
+            "set",
+            "--processes",
+            "on",
+            "--sqlite",
+            alias.to_str().expect("path"),
+        ],
+    );
+    assert!(set.status.success(), "{}", text(&set.stderr));
+    assert!(
+        tinytop_link::state::LinkState::load(&configured.join("hub-link.json"))
+            .expect("original")
+            .expect("link")
+            .send_processes
+    );
+    assert!(
+        !tinytop_link::state::LinkState::load(&actual.join("hub-link.json"))
+            .expect("target")
+            .expect("link")
+            .send_processes
+    );
+    let adopt = hub(
+        &folder,
+        &["adopt", "--sqlite", alias.to_str().expect("path")],
+    );
+    assert!(adopt.status.success(), "{}", text(&adopt.stderr));
+    let owner: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(configured.join("hub-link-owner.json")).expect("configured owner"),
+    )
+    .expect("owner");
+    assert_eq!(owner["database"], "alias.sqlite");
+    assert!(!actual.join("hub-link-owner.json").exists());
+    assert_eq!(
+        status_document(&folder, "configured/alias.sqlite")["machineName"],
+        "original-configured-hub"
+    );
+    assert!(
+        !actual.join("history.sqlite.hub-link.json").exists(),
+        "adoption never copies credentials"
+    );
+    let left = hub(
+        &folder,
+        &["leave", "--sqlite", alias.to_str().expect("path")],
+    );
+    assert!(left.status.success(), "{}", text(&left.stderr));
+    assert_eq!(
+        status_document(&folder, "configured/alias.sqlite")["joined"],
+        false
+    );
+    assert_eq!(
+        status_document(&folder, "actual/history.sqlite")["machineName"],
+        "unrelated-target-hub"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_configured_database_symlink_without_a_legacy_link_does_not_inherit_the_targets_hub() {
+    let folder = tempfile::tempdir().expect("folder");
+    let actual = folder.path().join("actual");
+    let configured = folder.path().join("configured");
+    std::fs::create_dir(&actual).expect("actual folder");
+    std::fs::create_dir(&configured).expect("configured folder");
+    let database = actual.join("history.sqlite");
+    std::fs::write(&database, "").expect("database");
+    std::os::unix::fs::symlink(&database, configured.join("alias.sqlite"))
+        .expect("database symlink");
+    write_link(&actual.join("hub-link.json"), "unrelated");
+    assert_eq!(
+        status_document(&folder, "configured/alias.sqlite")["joined"],
+        false
+    );
+}
+
+#[test]
 fn a_damaged_owner_marker_fails_closed_without_copying_credentials() {
     let folder = tempfile::tempdir().expect("folder");
     write_link(&folder.path().join("hub-link.json"), "legacy");

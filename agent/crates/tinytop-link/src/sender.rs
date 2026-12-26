@@ -90,6 +90,13 @@ pub struct Facts {
 pub trait Source: Send {
     /// The machine's clock.
     fn now_ms(&self) -> i64;
+    /// Observed clock rollback, before the sender reads history again. Storage
+    /// sources can require a new committed generation before replay advances.
+    /// Already-complete simulators need no barrier. Errors must leave storage
+    /// sources waiting until readiness can be established again.
+    fn clock_rolled_back(&mut self) -> impl Future<Output = Result<(), String>> + Send {
+        std::future::ready(Ok(()))
+    }
     /// `None` when there is no sample yet.
     fn reading(&mut self) -> impl Future<Output = Option<Reading>> + Send;
     fn facts(&mut self) -> impl Future<Output = Option<Facts>> + Send;
@@ -430,24 +437,27 @@ impl<S: Source> Sender<S> {
         })
     }
 
-    fn observe_clock(&mut self, now_ms: i64) {
-        if now_ms < self.last_clock_ms
-            && let Some(until_ms) = self.next_minute_ms
-        {
-            let next_ms = floor_minute(now_ms).max(0);
-            if next_ms < until_ms {
-                self.replay = Some(Replay {
-                    next_ms: self
-                        .replay
-                        .as_ref()
-                        .map_or(next_ms, |old| old.next_ms.min(next_ms)),
-                    until_ms: self
-                        .replay
-                        .as_ref()
-                        .map_or(until_ms, |old| old.until_ms.max(until_ms)),
-                });
-                self.clear_refusals();
-                self.history_after = None;
+    async fn observe_clock(&mut self, now_ms: i64) {
+        if now_ms < self.last_clock_ms {
+            if let Err(error) = self.source.clock_rolled_back().await {
+                self.history_error = Some(format!("history waits after clock rollback: {error}"));
+            }
+            if let Some(until_ms) = self.next_minute_ms {
+                let next_ms = floor_minute(now_ms).max(0);
+                if next_ms < until_ms {
+                    self.replay = Some(Replay {
+                        next_ms: self
+                            .replay
+                            .as_ref()
+                            .map_or(next_ms, |old| old.next_ms.min(next_ms)),
+                        until_ms: self
+                            .replay
+                            .as_ref()
+                            .map_or(until_ms, |old| old.until_ms.max(until_ms)),
+                    });
+                    self.clear_refusals();
+                    self.history_after = None;
+                }
             }
         }
         self.last_clock_ms = now_ms;
@@ -506,7 +516,8 @@ impl<S: Source> Sender<S> {
                 self.refill_minutes = (self.refill_minutes * 2).min(MAX_MINUTES_PER_BATCH);
             }
         }
-        self.accept(reply, sent_catalog, was_live, block.as_ref());
+        self.accept(reply, sent_catalog, was_live, block.as_ref())
+            .await;
         Ok(())
     }
 
@@ -594,7 +605,7 @@ impl<S: Source> Sender<S> {
     }
 
     async fn next_batch(&mut self, is_live_due: bool) -> Batch {
-        self.observe_clock(self.source.now_ms());
+        self.observe_clock(self.source.now_ms()).await;
         let now = Instant::now();
         let mut batch = Batch {
             agent_version: self.agent_version.clone(),
@@ -820,7 +831,7 @@ impl<S: Source> Sender<S> {
         block
     }
 
-    fn accept(
+    async fn accept(
         &mut self,
         reply: BatchReply,
         sent_catalog: Option<String>,
@@ -844,7 +855,7 @@ impl<S: Source> Sender<S> {
         if reply.want_slow {
             self.known_catalog = None;
         }
-        self.continue_at(reply.next_minute_ms, sent);
+        self.continue_at(reply.next_minute_ms, sent).await;
         let trust_problem = self
             .confirm_trust()
             .and_then(|()| self.trust(reply.authorities))
@@ -868,7 +879,7 @@ impl<S: Source> Sender<S> {
     }
 
     /// Follows the hub to the minute it wants next, unless that makes no sense.
-    fn continue_at(&mut self, next_ms: i64, sent: Option<&SentBlock>) {
+    async fn continue_at(&mut self, next_ms: i64, sent: Option<&SentBlock>) {
         let now_ms = self.source.now_ms();
         let rolled_back = now_ms < self.last_clock_ms;
         // The reply can acknowledge a minute that was complete when we sent it.
@@ -881,7 +892,7 @@ impl<S: Source> Sender<S> {
                     .as_ref()
                     .map_or(latest_ms, |replay| replay.until_ms.max(latest_ms));
         if !is_possible {
-            self.observe_clock(now_ms);
+            self.observe_clock(now_ms).await;
             self.clear_refusals();
             self.next_minute_ms = None;
             self.history_error =
@@ -890,7 +901,7 @@ impl<S: Source> Sender<S> {
         }
         let previous_cursor = self.history_cursor();
         self.next_minute_ms = Some(next_ms);
-        self.observe_clock(now_ms);
+        self.observe_clock(now_ms).await;
         // Keep the new replay at its start when the request crossed a rollback.
         if !rolled_back && let (Some(sent), Some(replay)) = (sent, &mut self.replay) {
             if next_ms >= sent.to_ms {
