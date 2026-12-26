@@ -3254,6 +3254,17 @@ async fn create_pre_image(pool: &SqlitePool, pre_image_path: &Path) -> Result<()
                 .to_string(),
         });
     };
+    crate::private_files::create_private_file(pre_image_path).map_err(|error| {
+        StoreError::Migration {
+            reason: format!(
+                "cannot create pre-image {}: {error}",
+                pre_image_path.display()
+            ),
+            remedy:
+                "choose a writable directory and preserve any existing pre-image before retrying"
+                    .to_string(),
+        }
+    })?;
     sqlx::query("VACUUM INTO ?")
         .bind(pre_image_sql_path)
         .execute(pool)

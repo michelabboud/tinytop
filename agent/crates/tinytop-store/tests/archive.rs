@@ -1086,6 +1086,23 @@ async fn cold_export_writes_verified_month_files() {
     ];
     seed_archive(&store, &paths, &starts).await;
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&paths.directory)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&paths.db).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
     let written = export_cold_months(&store, &paths, &ladder, AUG_29_2026_MS)
         .await
         .expect("all three old months should export in one pass");
@@ -1113,6 +1130,13 @@ async fn cold_export_writes_verified_month_files() {
         );
         #[cfg(unix)]
         {
+            use std::os::unix::fs::PermissionsExt;
+            for path in [&file, &sidecar] {
+                assert_eq!(
+                    std::fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
             let status = Command::new("sha256sum")
                 .current_dir(&paths.directory)
                 .args([

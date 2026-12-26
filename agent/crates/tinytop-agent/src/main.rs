@@ -344,7 +344,6 @@ async fn collect_to<W: Write>(
 
     let mut collector = NativeCollector::default();
     let store = if let Some(database_url) = sqlite_url.as_deref() {
-        create_sqlite_parent(database_url)?;
         let store = SqliteHistoryStore::connect(database_url).await?;
         let settings = store.get_settings().await?;
         collector.configure(writer::collector_config_from(&settings));
@@ -1041,7 +1040,6 @@ async fn run_mode_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error>>
             )
             .into());
         }
-        create_sqlite_parent(&sqlite_url)?;
         let store = SqliteHistoryStore::connect(&sqlite_url).await?;
         let operation: Result<
             (String, DashboardSettings, Vec<&'static str>),
@@ -1444,14 +1442,7 @@ async fn run_export_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error
         }
         Some(path_str) => {
             let target = PathBuf::from(path_str);
-            if let Some(parent) = target.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
-            let tmp = suffixed_path(&target, ".tmp");
-            std::fs::write(&tmp, &payload.bytes)?;
-            std::fs::rename(&tmp, &target)?;
+            exporter::write_local_export(&target, &payload.bytes)?;
             let display_path = target.canonicalize().unwrap_or(target);
             if json_output {
                 println!(
@@ -1952,7 +1943,6 @@ fn pre_image_remove_allowed(
 
 async fn serve(args: &[String], defaults: ServeDefaults) -> Result<(), Box<dyn std::error::Error>> {
     let options = parse_serve_options(args, defaults)?;
-    create_sqlite_parent(&options.sqlite_url)?;
     writer::serve(options).await?;
     Ok(())
 }

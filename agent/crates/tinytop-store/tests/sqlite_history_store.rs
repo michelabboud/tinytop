@@ -33,6 +33,53 @@ async fn sqlite_store_creates_missing_database_file() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn history_and_backup_create_private_paths_without_changing_existing_modes() {
+    use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("tinytop-private-{}-{stamp}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    let unrelated = root.join("unrelated");
+    fs::write(&unrelated, b"keep").unwrap();
+    fs::set_permissions(&unrelated, fs::Permissions::from_mode(0o644)).unwrap();
+
+    let dir = root.join("data");
+    let path = dir.join("history.sqlite");
+    let store = SqliteHistoryStore::connect(&format!("sqlite://{}", path.display()))
+        .await
+        .unwrap();
+    store
+        .insert_snapshot(1_000, &snapshot("2026-06-24T12:00:01Z", 10.0))
+        .await
+        .unwrap();
+
+    assert_eq!(mode(&dir), 0o700);
+    for name in ["history.sqlite", "history.sqlite-wal", "history.sqlite-shm"] {
+        assert_eq!(mode(&dir.join(name)), 0o600, "{name}");
+    }
+    let backup_dir = root.join("backups");
+    let backup = backup_dir.join("history.sqlite");
+    assert!(store.backup_to(&backup).await.unwrap() > 0);
+    assert_eq!(mode(&backup_dir), 0o700);
+    assert_eq!(mode(&backup), 0o600);
+    assert!(store.backup_to(&unrelated).await.is_err());
+    assert_eq!(mode(&root), 0o755);
+    assert_eq!(mode(&unrelated), 0o644);
+    assert_eq!(fs::read(unrelated).unwrap().as_slice(), b"keep");
+
+    store.close().await.unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 fn snapshot(timestamp: &str, cpu: f64) -> SystemSnapshot {
     SystemSnapshot {
         timestamp: timestamp.to_string(),

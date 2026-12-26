@@ -436,6 +436,14 @@ async fn populated_v6_creates_verified_pre_v6_backup_and_migrates_preserving_his
         backup_path.exists(),
         "verified .pre-v6.sqlite backup must exist"
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&backup_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
     let backup_pool = SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(

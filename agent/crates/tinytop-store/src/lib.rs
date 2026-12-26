@@ -10,6 +10,7 @@ pub mod maintenance;
 pub mod migration;
 pub mod minute_summaries;
 pub mod otel_settings;
+pub mod private_files;
 pub mod retention_ladder;
 pub mod settings_transfer;
 pub mod thermal_settings;
@@ -31,7 +32,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value as JsonValue;
 use sqlx::{
-    AssertSqlSafe, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
+    AssertSqlSafe, ConnectOptions, Row, Sqlite, SqliteConnection, SqlitePool, Transaction,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -1692,16 +1693,52 @@ async fn upsert_volume_sample(
     Ok(())
 }
 
-fn is_in_memory_sqlite(database_url: &str, db_path: &Path) -> bool {
-    database_url.contains(":memory:")
-        || db_path.as_os_str().is_empty()
-        || db_path == Path::new(":memory:")
+fn sqlite_mode(options: &SqliteConnectOptions) -> String {
+    // Ask SQLx for the parsed mode, including URI-encoded parameters. Use a
+    // fixed filename so rendering the options as a URL cannot fail on a path.
+    options
+        .clone()
+        .filename("history.sqlite")
+        .to_url_lossy()
+        .query_pairs()
+        .find(|(key, _)| key == "mode")
+        .map_or_else(String::new, |(_, mode)| mode.into_owned())
 }
 
 impl SqliteHistoryStore {
     pub async fn connect(database_url: &str) -> Result<Self, StoreError> {
-        let options = SqliteConnectOptions::from_str(database_url)?.create_if_missing(true);
+        let options = SqliteConnectOptions::from_str(database_url)?;
         let db_path = options.get_filename().to_path_buf();
+        let mode = sqlite_mode(&options);
+        let in_memory = mode == "memory"
+            || db_path.as_os_str().is_empty()
+            || db_path == Path::new("file::memory:");
+        if !in_memory && mode != "ro" {
+            #[cfg(unix)]
+            let options_path_is_uri = db_path.as_os_str().as_encoded_bytes().starts_with(b"file:");
+            #[cfg(unix)]
+            if options_path_is_uri {
+                return Err(StoreError::Validation(
+                    "use a filesystem path after sqlite://, without a nested file: URI".into(),
+                ));
+            }
+            if let Some(parent) = db_path.parent() {
+                private_files::create_private_dir_all(parent).map_err(|error| {
+                    StoreError::Validation(format!(
+                        "cannot create history directory {}: {error}",
+                        parent.display()
+                    ))
+                })?;
+            }
+            #[cfg(unix)]
+            private_files::prepare_sqlite_file(&db_path).map_err(|error| {
+                StoreError::Validation(format!(
+                    "cannot create private history database {}: {error}",
+                    db_path.display()
+                ))
+            })?;
+        }
+        let options = options.create_if_missing(in_memory || (!cfg!(unix) && mode != "ro"));
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
             .acquire_timeout(WRITER_ACQUIRE_TIMEOUT)
@@ -1725,7 +1762,7 @@ impl SqliteHistoryStore {
         let _migration_report = migration::ensure_schema(&store.pool, &db_path, now_ms()).await?;
         store.migrate_runtime_kind_to_canonical().await?;
         store.prime_writer_state().await?;
-        if !is_in_memory_sqlite(database_url, &db_path) {
+        if !in_memory {
             let read_options = SqliteConnectOptions::from_str(database_url)?
                 .create_if_missing(false)
                 .read_only(true)
@@ -4742,44 +4779,43 @@ impl SqliteHistoryStore {
     /// `VACUUM INTO`, refuse to overwrite an existing file, and verify the
     /// created backup with `PRAGMA integrity_check`.
     pub async fn backup_to(&self, destination: &Path) -> Result<u64, StoreError> {
-        match std::fs::symlink_metadata(destination) {
-            Ok(_) => {
-                return Err(StoreError::Validation(format!(
-                    "backup destination already exists: {}",
-                    destination.display()
-                )));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(StoreError::Validation(format!(
-                    "cannot inspect backup destination {}: {error}",
-                    destination.display()
-                )));
-            }
-        }
+        let destination = std::path::absolute(destination).map_err(|error| {
+            StoreError::Validation(format!("cannot resolve backup destination: {error}"))
+        })?;
         let Some(destination_sql) = destination.to_str() else {
             return Err(StoreError::Validation(format!(
                 "backup destination is not valid UTF-8: {}",
                 destination.display()
             )));
         };
-        if let Some(parent) = destination.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(|error| {
+        if let Some(parent) = destination.parent() {
+            private_files::create_private_dir_all(parent).map_err(|error| {
                 StoreError::Validation(format!(
                     "cannot create backup parent directory {}: {error}",
                     parent.display()
                 ))
             })?;
         }
+        private_files::create_private_file(&destination).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                StoreError::Validation(format!(
+                    "backup destination already exists: {}",
+                    destination.display()
+                ))
+            } else {
+                StoreError::Validation(format!(
+                    "cannot create backup destination {}: {error}",
+                    destination.display()
+                ))
+            }
+        })?;
         sqlx::query("VACUUM INTO ?")
             .bind(destination_sql)
             .execute(&self.pool)
             .await?;
 
         let verify_options = SqliteConnectOptions::new()
-            .filename(destination)
+            .filename(&destination)
             .read_only(true);
         let verify_pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -4799,7 +4835,7 @@ impl SqliteHistoryStore {
             )));
         }
 
-        let bytes = std::fs::metadata(destination)
+        let bytes = std::fs::metadata(&destination)
             .map_err(|error| {
                 StoreError::Validation(format!(
                     "cannot stat created backup {}: {error}",
