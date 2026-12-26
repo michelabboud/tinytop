@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.33.2 - Development checkpoint
+
+- Keep pending clock corrections across daemon restarts and reporting preference changes. The private hub link records outstanding minutes until acknowledged.
+
 ## 0.33.1 - Development checkpoint
 
 - Map the five release binaries for cargo-binstall and isolate Windows path tests. Track verified binary versions separately from source checkpoints.

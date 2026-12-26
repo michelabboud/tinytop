@@ -20,6 +20,23 @@ const PRIVATE_MODE: u32 = 0o600;
 #[cfg(unix)]
 const OTHERS_MODE: u32 = 0o077;
 
+/// Half-open range of corrected minutes still owed to the hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Replay {
+    pub(crate) next_ms: i64,
+    pub(crate) until_ms: i64,
+}
+
+impl Replay {
+    fn valid(self) -> bool {
+        self.next_ms >= 0
+            && self.next_ms < self.until_ms
+            && self.next_ms % limits::MINUTE_MS == 0
+            && self.until_ms % limits::MINUTE_MS == 0
+    }
+}
+
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkState {
@@ -46,6 +63,9 @@ pub struct LinkState {
     /// The fastest this machine will send, whatever the hub suggests.
     #[serde(default = "protocol_floor")]
     pub floor: Pace,
+    /// Local correction progress for this registration. Empty on join.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_replay: Option<Replay>,
 }
 
 pub(crate) fn pins_of(authorities: &[String]) -> Vec<String> {
@@ -135,9 +155,13 @@ impl LinkState {
             Err(error) => return Err(error),
         };
         // The parser's message can quote the file, and the file holds a token.
-        serde_json::from_str(&text)
+        serde_json::from_str::<Self>(&text)
+            .ok()
+            .filter(|link| link.pending_replay.is_none_or(Replay::valid))
             .map(Some)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the hub link file is damaged"))
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "the hub link file is damaged")
+            })
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -251,6 +275,28 @@ mod tests {
             hide_mounts: false,
             name_salt: "salt".to_string(),
             floor: protocol_floor(),
+            pending_replay: None,
+        }
+    }
+
+    #[test]
+    fn invalid_replay_cannot_extend_the_clock_bound() {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("hub-link.json");
+        let minute = limits::MINUTE_MS;
+        for (next_ms, until_ms) in [
+            (-minute, minute),
+            (1, minute),
+            (0, minute + 1),
+            (minute, minute),
+            (minute, 0),
+        ] {
+            let mut state = example();
+            state.pending_replay = Some(Replay { next_ms, until_ms });
+            state.save(&path).expect("write malformed range");
+            let error = LinkState::load(&path).expect_err("invalid replay");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(!error.to_string().contains(&state.token));
         }
     }
 

@@ -373,6 +373,7 @@ struct Machine {
     shared_clock: Option<Arc<AtomicI64>>,
     /// Its history ends here.
     stored_until_ms: i64,
+    history_cpu: f64,
     disks: Vec<String>,
     label: String,
     problem: Option<String>,
@@ -394,6 +395,7 @@ impl Machine {
             now_ms: end_ms + 10_000,
             shared_clock: None,
             stored_until_ms: end_ms,
+            history_cpu: 1.0,
             disks: Vec::new(),
             label: "CPU".to_string(),
             problem: None,
@@ -475,7 +477,7 @@ impl Source for Machine {
         let mut builder = MinuteBuilder::default();
         let mut at_ms = from_ms.max(START_MS);
         while at_ms < to_ms && builder.minute_count() <= 120 {
-            builder.add(at_ms, &series("cpu.percent"), 1.0);
+            builder.add(at_ms, &series("cpu.percent"), self.history_cpu);
             for disk in &self.disks {
                 builder.add(at_ms, &series(&format!("disk.percent:{disk}")), 2.0);
             }
@@ -1298,6 +1300,198 @@ async fn a_rollback_during_a_request_replays_minutes_behind_its_acknowledgment()
     );
     let status = now(&sender);
     assert_eq!((status.minutes_behind, status.history_error), (0, None));
+}
+
+/// The hub already holds twenty minutes when the clock moves back to minute ten.
+async fn before_rollback(path: &std::path::Path) -> (FakeHub, SharedKept, Sender<Machine>) {
+    let kept = kept_from(START_MS);
+    let hub = FakeHub::start(HUB_A, keeping(&kept, |_| None)).await;
+    let link = hub.joined();
+    link.save(path).expect("save link");
+    let mut sender = Sender::new(Machine::with_minutes(20), link, Some(path.into()), VERSION);
+    run_for(&mut sender, Duration::from_secs(30)).await;
+    assert_eq!(kept.lock().expect("lock").minutes.len(), 20);
+    hub.forget();
+    (hub, kept, sender)
+}
+
+async fn interrupt_replay(mut sender: Sender<Machine>, hub: &FakeHub, kept: &SharedKept) {
+    sender.source_mut().now_ms -= 10 * MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    assert_eq!(sender.source_mut().rollbacks, 1);
+    assert!(hub.blocks().is_empty());
+    assert_eq!(
+        kept.lock().expect("lock").next_ms,
+        START_MS + 20 * MINUTE_MS
+    );
+}
+
+#[tokio::test]
+async fn a_failed_replay_save_is_reported_and_retried_while_live_reports_continue() {
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("hub-link.json");
+    let (hub, kept, mut sender) = before_rollback(&path).await;
+    let lock = folder.path().join("hub-link.json.lock");
+    std::fs::create_dir(&lock).expect("block the lock file");
+    sender.source_mut().now_ms -= 10 * MINUTE_MS;
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    let status = now(&sender);
+    assert!(status.connected);
+    assert!(
+        status
+            .history_error
+            .expect("a warning")
+            .contains("not saved")
+    );
+    assert!(hub.seen().iter().any(|r| r.batch().fast.is_some()));
+    let load = || LinkState::load(&path).expect("read").expect("link");
+    assert_eq!(load(), hub.joined());
+
+    std::fs::remove_dir(&lock).expect("allow saving again");
+    run_for(&mut sender, Duration::from_secs(10)).await;
+    assert_eq!(now(&sender).history_error, None);
+    drop(sender);
+    let mut machine = Machine::with_minutes(11);
+    machine.history_cpu = 42.0;
+    let mut restarted = Sender::new(machine, load(), Some(path.clone()), VERSION);
+    run_for(&mut restarted, Duration::from_secs(20)).await;
+    assert_eq!(
+        kept.lock().expect("lock").minutes[&(START_MS + 10 * MINUTE_MS)],
+        42.0,
+        "a restart must recover the retried save"
+    );
+}
+
+#[tokio::test]
+async fn a_changed_registration_never_inherits_the_old_senders_replay() {
+    for change_token in [true, false] {
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("hub-link.json");
+        let (hub, kept, old) = before_rollback(&path).await;
+        let snapshot = LinkState::load(&path).expect("read").expect("link");
+        let mut replacement = snapshot.clone();
+        if change_token {
+            replacement.token.push_str("-rotated");
+        } else {
+            replacement.machine_id = "m-2".to_string();
+        }
+        replacement.save(&path).expect("replace registration");
+        interrupt_replay(old, &hub, &kept).await;
+        assert_eq!(LinkState::load(&path).expect("read"), Some(replacement));
+
+        hub.forget();
+        let mut stale = Sender::new(Machine::with_minutes(11), snapshot, Some(path), VERSION);
+        stale.step().await;
+        let status = now(&stale);
+        assert!(!status.connected);
+        assert!(
+            status
+                .last_error
+                .expect("stale link")
+                .contains("registration changed")
+        );
+        assert!(hub.seen().is_empty(), "no report for a stale registration");
+    }
+}
+
+#[tokio::test]
+async fn settings_change_preserves_pending_replay_behind_the_hub_cursor() {
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("hub-link.json");
+    let (hub, kept, old) = before_rollback(&path).await;
+    interrupt_replay(old, &hub, &kept).await;
+    let mut link = LinkState::load(&path).expect("read").expect("link");
+    link.hide_mounts = true;
+    link.save(&path).expect("save settings");
+    let updated = LinkState::load(&path).expect("read").expect("updated link");
+    let mut machine = Machine::with_minutes(11);
+    machine.history_cpu = 42.0;
+    machine.disks.push("/private".to_string());
+    machine.require_fresh_commit = true;
+    let mut sender = Sender::new(machine, updated, Some(path), VERSION);
+    run_for(&mut sender, Duration::from_secs(20)).await;
+    assert!(hub.blocks().is_empty(), "wait for a fresh commit");
+    sender.source_mut().commit_generation += 1;
+    run_for(&mut sender, Duration::from_secs(20)).await;
+    let blocks = hub.blocks();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(numbers(&blocks[0]), [10]);
+    assert_eq!(blocks[0].series.len(), 2);
+    assert!(blocks[0].series.iter().all(|s| !s.key.contains("/private")));
+    assert_eq!(now(&sender).history_error, None);
+    let kept = kept.lock().expect("lock");
+    assert_eq!(kept.next_ms, START_MS + 20 * MINUTE_MS);
+    assert_eq!(kept.minutes[&(START_MS + 10 * MINUTE_MS)], 42.0);
+}
+
+#[tokio::test]
+async fn replacement_recovers_replay_saved_after_its_settings_were_read() {
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("hub-link.json");
+    let (hub, kept, old) = before_rollback(&path).await;
+    // The supervisor reads the new settings before the old sender stops.
+    let mut link = LinkState::load(&path).expect("read").expect("link");
+    link.hide_mounts = true;
+    link.save(&path).expect("save settings");
+    let snapshot = LinkState::load(&path).expect("read").expect("updated link");
+    interrupt_replay(old, &hub, &kept).await;
+    assert!(
+        LinkState::load(&path)
+            .expect("read")
+            .expect("link")
+            .hide_mounts
+    );
+
+    let mut machine = Machine::with_minutes(11);
+    machine.history_cpu = 42.0;
+    let mut replacement = Sender::new(machine, snapshot, Some(path), VERSION);
+    run_for(&mut replacement, Duration::from_secs(20)).await;
+    assert_eq!(now(&replacement).history_error, None);
+    assert_eq!(
+        kept.lock().expect("lock").minutes[&(START_MS + 10 * MINUTE_MS)],
+        42.0
+    );
+}
+
+#[tokio::test]
+async fn restart_after_clock_catch_up_corrects_minutes_behind_the_hub_cursor() {
+    let folder = tempfile::tempdir().expect("folder");
+    let path = folder.path().join("hub-link.json");
+    let (hub, kept, old) = before_rollback(&path).await;
+    interrupt_replay(old, &hub, &kept).await;
+    let load = || LinkState::load(&path).expect("read").expect("link");
+    let mut machine = Machine::with_minutes(21);
+    machine.history_cpu = 42.0;
+    machine.require_fresh_commit = true;
+    let mut sender = Sender::new(machine, load(), Some(path.clone()), VERSION);
+    run_for(&mut sender, Duration::from_secs(20)).await;
+    assert!(hub.blocks().is_empty(), "catch-up is not a fresh commit");
+    sender.source_mut().commit_generation += 1;
+    run_for(&mut sender, Duration::from_secs(20)).await;
+    assert_eq!(now(&sender).history_error, None);
+    {
+        let kept = kept.lock().expect("lock");
+        assert_eq!(kept.next_ms, START_MS + 21 * MINUTE_MS);
+        for minute in 0..21 {
+            assert_eq!(
+                kept.minutes[&(START_MS + minute * MINUTE_MS)],
+                if minute < 10 { 1.0 } else { 42.0 },
+                "minute {minute}"
+            );
+        }
+    }
+
+    drop(sender);
+    hub.forget();
+    let mut restarted = Sender::new(
+        Machine::with_minutes(21),
+        load(),
+        Some(path.clone()),
+        VERSION,
+    );
+    run_for(&mut restarted, Duration::from_secs(20)).await;
+    assert!(now(&restarted).connected);
+    assert!(hub.blocks().is_empty(), "completed replay stays complete");
 }
 
 #[tokio::test]

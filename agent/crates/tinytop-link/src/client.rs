@@ -307,6 +307,7 @@ pub async fn join(
         hide_mounts: false,
         name_salt: to_hex(&salt),
         floor: protocol_floor(),
+        pending_replay: None,
     })
 }
 

@@ -28,6 +28,7 @@ fn write_link(path: &std::path::Path, machine_name: &str) {
         hide_mounts: false,
         name_salt: "salt".to_string(),
         floor: tinytop_link::Pace::default(),
+        pending_replay: None,
     };
     link.save(path).expect("save fixture link");
 }

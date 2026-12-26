@@ -18,7 +18,7 @@ use crate::{
         MAX_ROWS_PER_BATCH, MAX_SERIES, MAX_TEXT_BYTES, MINUTE_MS,
     },
     sha256,
-    state::{LinkState, pins_of},
+    state::{LinkState, Replay, pins_of},
     to_hex,
 };
 
@@ -152,12 +152,6 @@ struct RefusedMinutes {
     count: u64,
 }
 
-#[derive(Debug)]
-struct Replay {
-    next_ms: i64,
-    until_ms: i64,
-}
-
 /// What a request said about the history.
 struct SentBlock {
     from_ms: i64,
@@ -183,6 +177,8 @@ pub struct Sender<S> {
     /// A backwards clock puts new samples behind the hub's cursor. Replay those
     /// minutes independently until the clock reaches the old cursor again.
     replay: Option<Replay>,
+    starting: bool,
+    replay_save_error: Option<String>,
     history_after: Option<Instant>,
     /// Minutes in one refill request, adjusted to what the hub manages.
     refill_minutes: usize,
@@ -281,6 +277,8 @@ impl<S: Source> Sender<S> {
             next_minute_ms: None,
             last_clock_ms,
             replay: None,
+            starting: true,
+            replay_save_error: None,
             history_after: None,
             refill_minutes: MAX_MINUTES_PER_BATCH,
             history_goes_alone: false,
@@ -355,7 +353,7 @@ impl<S: Source> Sender<S> {
         };
         let _lock = LinkState::lock(path)?;
         match LinkState::load(path)? {
-            Some(mut saved) if saved.token == self.state.token => {
+            Some(mut saved) if self.same_registration(&saved) => {
                 change(&mut saved);
                 saved.save(path)
             }
@@ -437,29 +435,70 @@ impl<S: Source> Sender<S> {
         })
     }
 
-    async fn observe_clock(&mut self, now_ms: i64) {
-        if now_ms < self.last_clock_ms {
-            if let Err(error) = self.source.clock_rolled_back().await {
-                self.history_error = Some(format!("history waits after clock rollback: {error}"));
+    fn same_registration(&self, link: &LinkState) -> bool {
+        link.token == self.state.token && link.machine_id == self.state.machine_id
+    }
+
+    /// Settings may have been read before the previous sender stopped. Pick
+    /// up even its last rewind, but never import another registration's range.
+    fn load_replay(&mut self) -> Result<(), LinkError> {
+        if let Some(path) = &self.state_path {
+            let saved = LinkState::load(path)
+                .map_err(|error| LinkError::Local(format!("cannot read hub link: {error}")))?
+                .filter(|link| self.same_registration(link))
+                .ok_or_else(|| LinkError::Local("the hub registration changed".to_string()))?;
+            self.state.pending_replay = saved.pending_replay;
+        }
+        self.replay = self.state.pending_replay;
+        Ok(())
+    }
+
+    /// The in-memory range may move ahead of the last successful write.
+    /// Retry on the next exchange while continuing to send live readings.
+    fn save_replay(&mut self) {
+        if self.replay == self.state.pending_replay {
+            self.replay_save_error = None;
+            return;
+        }
+        match self.save(|saved| saved.pending_replay = self.replay) {
+            Ok(()) => {
+                self.state.pending_replay = self.replay;
+                self.replay_save_error = None;
             }
-            if let Some(until_ms) = self.next_minute_ms {
-                let next_ms = floor_minute(now_ms).max(0);
-                if next_ms < until_ms {
-                    self.replay = Some(Replay {
-                        next_ms: self
-                            .replay
-                            .as_ref()
-                            .map_or(next_ms, |old| old.next_ms.min(next_ms)),
-                        until_ms: self
-                            .replay
-                            .as_ref()
-                            .map_or(until_ms, |old| old.until_ms.max(until_ms)),
-                    });
-                    self.clear_refusals();
-                    self.history_after = None;
-                }
+            Err(error) => {
+                let problem = format!("hub replay progress was not saved: {error}");
+                self.status
+                    .send_modify(|status| status.history_error = Some(problem.clone()));
+                self.replay_save_error = Some(problem);
             }
         }
+    }
+
+    async fn observe_clock(&mut self, now_ms: i64) {
+        let restoring = self.starting && self.replay.is_some();
+        let rollback = now_ms < self.last_clock_ms || restoring;
+        if rollback {
+            let next_ms = floor_minute(now_ms).max(0);
+            // A second rollback can precede even the first reply after restart.
+            let until_ms = self
+                .next_minute_ms
+                .unwrap_or_default()
+                .max(self.replay.map_or(0, |old| old.until_ms));
+            if next_ms < until_ms {
+                self.replay = Some(Replay {
+                    next_ms: self.replay.map_or(next_ms, |old| old.next_ms.min(next_ms)),
+                    until_ms,
+                });
+                self.clear_refusals();
+                self.history_after = None;
+            }
+        }
+        // A stop can cancel the next await. Record the correction first.
+        self.save_replay();
+        if rollback && let Err(error) = self.source.clock_rolled_back().await {
+            self.history_error = Some(format!("history waits after clock rollback: {error}"));
+        }
+        self.starting = false;
         self.last_clock_ms = now_ms;
     }
 
@@ -472,6 +511,9 @@ impl<S: Source> Sender<S> {
     }
 
     async fn exchange(&mut self) -> Result<(), LinkError> {
+        if self.starting {
+            self.load_replay()?;
+        }
         if self.client.is_none() {
             // A new client also looks the address up again.
             let mut state = self.state.clone();
@@ -872,7 +914,10 @@ impl<S: Source> Sender<S> {
                 revoked: false,
                 pace: self.pace,
                 minutes_behind: behind,
-                history_error: self.history_error.clone(),
+                history_error: self
+                    .replay_save_error
+                    .clone()
+                    .or_else(|| self.history_error.clone()),
                 minutes_left_out: self.minutes_left_out,
             };
         });
@@ -910,6 +955,7 @@ impl<S: Source> Sender<S> {
             if replay.next_ms >= replay.until_ms {
                 self.replay = None;
             }
+            self.save_replay();
         }
         // Pending refusals belong to the range scanned from the previous cursor.
         let cursor_changed = self.history_cursor() != previous_cursor;
