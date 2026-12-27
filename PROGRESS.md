@@ -1,6 +1,10 @@
 # Progress
 
-## Current work · 2026-12-26
+## Current work · 2026-12-28
+
+Verified the five published crates against the tagged source and registry checksums. See the [distribution record](docs/plans/2026-12-27-distribution.md). Microsoft still has the winget submission under review.
+
+## Release · 2026-12-26
 
 [TinyTop 0.34.0](https://github.com/michelabboud/tinytop/releases/tag/v0.34.0) shipped from PR 5. The [release handoff](docs/handoffs/2026-12-26-release-0.34.0.md) records four-platform QA, two-host recovery, artifact checksums and the verified local upgrade. The five crates passed dry runs without publication.
 

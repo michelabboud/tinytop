@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.34.1 - Development checkpoint
+
+- Reconcile the backlog against the 0.34.0 release and record distribution status. No collector behavior changed.
+
 ## 0.34.0 - 2026-12-26
 
 - **HTTP change** — Immediate collection now requires the settings token. The dashboard asks again after a reload.
