@@ -1,0 +1,22 @@
+# TinyTop: consent-based self-update
+
+**Status:** Proposed, December 28, 2026. Separate from Packwatch. No updater, service change, deployment, or automatic installation is introduced by this proposal.
+
+## User experience
+
+- Offer **Check for updates** without requiring an account. Periodic checking may be enabled explicitly, at a low frequency, with backoff and caching. Offline mode or a failed check does not interrupt monitoring. A notification shows installed and available versions, release notes, and whether a service restart is required.
+- **Install and restart** requires an authorized local operator to confirm the exact version and artifact, after seeing the restart and possible database migration. CLI and authenticated local dashboard share the same plan and approval logic. A periodic check never schedules installation. Dismissing the prompt leaves the current version running. No Hub or mesh peer can authorize installation or define an update source.
+- For Homebrew, Scoop or WinGet installs, display the supported package-manager route and do not replace its files. Unknown, cargo-installed or source-built binaries are check-only until their install provenance is safely recognized. Start with a documented standalone install layout; do not guess ownership from a directory name.
+
+## Implementation slices
+
+1. **Detection only.** Resolve the current build and installed platform/architecture, then look up only published stable releases from the official project unless the operator has explicitly selected another supported channel. Ignore drafts, prereleases on the stable channel, and accidental downgrades. Follow the distinction between a source checkpoint and a published asset in [ADR 0054](../adr/0054-release-manifest-version.md). Never accept a download URL or command from a Hub, peer, release notes, or arbitrary user input.
+2. **Stage and verify.** Use pinned release identity and platform-specific metadata. Verify the published digest and the release's authenticity before executing or replacing anything. The present checksum files cover integrity; a checksum served alongside its binary is not independent publisher authentication. Define a verifiable publisher-provenance mechanism before enabling in-product replacement. Stage with restrictive file permissions, check available space, and fail closed on mismatches, unsupported platforms, or an unrecognized install layout.
+3. **Apply after consent.** Have the locally authorized updater supervise stopping and starting the existing service; do not overwrite a running executable in place. Keep the previous version, service configuration, and SQLite data. For migrations, quiesce all writers and create and verify a pre-upgrade backup as described in [the install guide](../../INSTALL.md#upgrade), before starting code that could change the schema. Persist a transaction marker so an interrupted apply can resume or recover without guessing what happened. Respect Windows executable locking and native service manager behavior; qualify each OS separately.
+4. **Verify and recover.** Check that the expected new binary is serving locally and that the database opens and monitoring resumes before reporting success. On failure, restore the old binary together with a schema-compatible database if the new binary migrated it. Do not point the old binary at a potentially incompatible database. Retain failed state and backups for diagnosis; if safe automated recovery is not possible, report that clearly and stop retrying. Never delete user history to make an update pass.
+
+## Initial scope and release gates
+
+- Ship detection and authenticated notification first. Qualify explicit apply for a standalone install on one platform in a disposable test environment before enabling it elsewhere. Keep failed attempts and maintenance downtime visible; no unattended rollout or fleet-wide approval.
+- Cover no new release, source version ahead of artifacts, draft/prerelease, offline lookup, wrong architecture, invalid authenticity or digest, package-manager ownership, denied/expired consent, service lock, insufficient space, interruption before and after swap, migration failure and rollback. A Hub or mesh message must have no path to invoke update.
+- Exercise the real service restart and database recovery against disposable copies, with native Windows, Linux/WSL and macOS qualification before implying cross-platform support. Existing telemetry, cadence, UI, and install paths should remain unchanged when checks are disabled.
