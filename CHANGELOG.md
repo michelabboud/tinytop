@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.34.7 - PackWatch qualification
+
+- Exercise PackWatch on native runners and document separate release, private site and local recovery checks.
+
 ## 0.34.6 - Settings focus and validation
 
 - Keep the keyboard destination visible when leaving More or opening PackWatch in a short window.

@@ -27,6 +27,8 @@ pub(crate) mod sysinfo_helpers;
 pub mod thermal;
 #[cfg(all(feature = "windows-collector", target_os = "windows"))]
 pub mod windows;
+#[cfg(all(feature = "windows-collector", target_os = "windows"))]
+pub mod windows_service;
 
 use std::{fmt, time::Duration};
 

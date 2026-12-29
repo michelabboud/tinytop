@@ -6,6 +6,7 @@ on:
       - "agent/**"
       - "tests/**"
       - "scripts/ci-windows-shutdown.py"
+      - "scripts/packwatch-native-qa.py"
       - ".github/workflows/workspace-qa.yml"
   workflow_dispatch:
 
@@ -49,6 +50,26 @@ jobs:
       - name: Verify Ctrl+C shutdown in a private Windows console
         if: runner.os == 'Windows'
         run: python ../scripts/ci-windows-shutdown.py target/debug/tinytop.exe
+      - name: PackWatch native process, HTTP, systemd and restart
+        id: pw_linux
+        if: runner.os == 'Linux'
+        run: python3 ../scripts/packwatch-native-qa.py target/debug/tinytop --service systemd-journald.service --report "$RUNNER_TEMP/packwatch.json"
+      - name: PackWatch native process, HTTP, Windows service and restart
+        id: pw_windows
+        if: runner.os == 'Windows'
+        run: python ../scripts/packwatch-native-qa.py target/debug/tinytop.exe --service EventLog --report "$env:RUNNER_TEMP/packwatch.json"
+      - name: Upload sanitized PackWatch receipt
+        if: always() && (steps.pw_linux.outputs.receipt == 'true' || steps.pw_windows.outputs.receipt == 'true')
+        uses: actions/upload-artifact@v7
+        with:
+          name: packwatch-${{ matrix.os }}
+          path: ${{ runner.temp }}/packwatch.json
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Verify PackWatch without Windows service support
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p tinytop --no-default-features --bin tinytop -- windows_service_reports_unsupported
       - name: Check optional hub discovery
         run: cargo check --locked -p tinytop --features hub-discovery
       - name: Measure history response size with synthetic sensors

@@ -199,6 +199,23 @@ impl Config {
         ) * self.freshness_intervals
     }
     fn summary(&self) -> Value {
+        let service_adapter = match std::env::consts::OS {
+            "windows" if cfg!(feature = "windows-collector") => "SCM",
+            "linux" => "systemctl",
+            "macos" => "launchctl",
+            _ => "unsupported",
+        };
+        let mut supported_checks = vec!["agent", "http"];
+        if cfg!(any(
+            target_os = "linux",
+            target_os = "windows",
+            target_os = "macos"
+        )) {
+            supported_checks.push("process");
+        }
+        if service_adapter != "unsupported" {
+            supported_checks.push("service");
+        }
         json!({"failure_zone":self.failure_zone,"freshness_intervals":self.freshness_intervals,
         "platform":std::env::consts::OS,
         "startup_coverage":match std::env::consts::OS {
@@ -207,8 +224,7 @@ impl Config {
             "macos"=>"User LaunchAgent. Verify login and sleep coverage.",
             _=>"Manual startup. Service checks unavailable on this platform."
         },
-        "service_adapter":match std::env::consts::OS {"windows"=>"sc.exe","linux"=>"systemctl","macos"=>"launchctl",_=>"unsupported"},
-        "supported_checks":if cfg!(any(target_os="linux",target_os="windows",target_os="macos")) {vec!["agent","http","process","service"]}else{vec!["agent","http"]},
+        "service_adapter":service_adapter, "supported_checks":supported_checks,
         "profile":self.profile,"interval_seconds":self.interval,"timeout_seconds":self.timeout,
         "failures":self.failures,"recoveries":self.recoveries,"alerts":self.alerts,"mesh_enabled":self.profile!=Profile::Monitor&&self.listen.is_some(),
         "checks":self.checks.iter().map(|c|json!({"id":c.id,"kind":c.kind,"version":c.version,"privacy":c.privacy,"enabled":c.enabled,

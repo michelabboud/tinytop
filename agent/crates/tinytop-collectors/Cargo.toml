@@ -1,6 +1,6 @@
 [package]
 name = "tinytop-collectors"
-version = "0.34.6"
+version = "0.34.7"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -20,7 +20,7 @@ windows-collector = ["dep:windows"]
 serde_json.workspace = true
 sysinfo.workspace = true
 time.workspace = true
-tinytop-types = { version = "=0.34.6", path = "../tinytop-types" }
+tinytop-types = { version = "=0.34.7", path = "../tinytop-types" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 procfs = { workspace = true, optional = true }
@@ -29,12 +29,13 @@ procfs = { workspace = true, optional = true }
 rustix = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-# Already locked via `sysinfo =0.39.5` (ADR 0042): native DXGI + PDH GPU telemetry.
+# Already locked via `sysinfo =0.39.5` (ADR 0042): GPU telemetry and local service queries.
 windows = { version = "=0.62.2", optional = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_System_Performance",
+    "Win32_System_Services",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

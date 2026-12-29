@@ -64,7 +64,7 @@ or hyphens. Only share labels suitable for the other operator to see.
   Multiple name matches are ambiguous. PID reuse can change identity.
 - `check add service --id server --name nginx.service` uses systemd.
   Prefix a user unit with `user:`. Use a service name such as `EventLog`
-  on Windows and a launchd domain and label such as
+  on Windows. The native Windows collector queries the local Service Control Manager without parsing translated output. Builds without that collector report service checks as unsupported. Use a launchd domain and label such as
   `system/com.example.worker` on macOS.
 - `check add http --id edge --url https://example.org/health --expected 200`
   checks the HTTP response status. Supply `--token-env TINYTOP_PACKWATCH_PROBE_EDGE`

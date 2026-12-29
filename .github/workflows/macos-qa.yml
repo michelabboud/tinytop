@@ -24,6 +24,7 @@ on:
     paths:
       - "agent/**"
       - "scripts/macos-*"
+      - "scripts/packwatch-native-qa.py"
       - ".github/workflows/macos-qa.yml"
 
 permissions:
@@ -77,6 +78,19 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release --manifest-path agent/Cargo.toml -p tinytop
+
+      - name: PackWatch native process, HTTP, launchd and restart
+        id: pw_macos
+        run: python3 scripts/packwatch-native-qa.py agent/target/release/tinytop --service system/com.apple.logd --report "$RUNNER_TEMP/packwatch.json"
+
+      - name: Upload sanitized PackWatch receipt
+        if: always() && steps.pw_macos.outputs.receipt == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: packwatch-${{ matrix.name }}
+          path: ${{ runner.temp }}/packwatch.json
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Node UI contract tests
         run: |
