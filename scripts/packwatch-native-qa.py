@@ -147,14 +147,17 @@ def exercise(binary, service, root, server, worker, env, steps):
     failed = dict(healthy)
     failed["local/ready"] = ("unhealthy", "http_unexpected_status")
 
-    def wait_for(phase, agent, expected, incidents):
+    def wait_for(phase, agent, expected, incidents, *, newer_than=None):
         deadline = time.monotonic() + PHASE_SECONDS
         while True:
             require(agent.poll() is None, f"{phase}: agent exited with {agent.returncode}")
             status = cli("status")
             observed = {s["key"]: (s["state"], s["reason"]) for s in status["states"]}
             current = {i["key"]: i["state"] for i in status["incidents"]}
-            if status["running"] and observed == expected and current == incidents:
+            fresh = newer_than is None or all(
+                row["observed_at"] > newer_than[row["key"]] for row in status["states"]
+            )
+            if status["running"] and observed == expected and current == incidents and fresh:
                 return status
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"{phase} timed out: {observed}, incidents {current}")
@@ -184,7 +187,8 @@ def exercise(binary, service, root, server, worker, env, steps):
     steps["restart_during_outage"] = "started"
 
     with launch(command, root, env) as agent:
-        status = wait_for("restart during outage", agent, failed, opened)
+        previous = {row["key"]: row["observed_at"] for row in stopped["states"]}
+        status = wait_for("restart during outage", agent, failed, opened, newer_than=previous)
         require(status["observer_id"] == initial["observer_id"], "observer changed across restart")
         check_history(status, incident_id)
         steps["restart_during_outage"] = "passed"
