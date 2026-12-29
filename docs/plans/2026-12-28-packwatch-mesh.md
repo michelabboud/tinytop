@@ -140,3 +140,13 @@ The networking owner qualifies existing identities and contracts across explicit
 ## P3 future local recovery
 
 Recovery requires a separate future opt-in and plan after observation quality is proven. Permit locally configured service-manager actions with minimal privileges, grace periods, cooldowns, attempt caps, audit entries and post-action readiness checks. Peer messages remain observational. A missing heartbeat supplies insufficient recovery authority. Remote shell, peer-issued restarts and automatic host reboots remain outside proposed scope.
+
+## Implementation record, December 29
+
+Michel approved the mesh plan. Work is grouped by trust and review boundary.
+
+1. Configuration, private storage and local checks cover P0 and P1A. The PackWatch settings format lives with the agent and has its own versioned import and export commands. The service reads the selected profile on startup.
+2. Peer identity, transport, sharing grants and revocation cover P1B. Confirm fingerprints on both machines. The [operator commands](../guides/PACKWATCH.md) supersede the illustrative CLI above.
+3. Integration covers the scheduler, status, dashboard, delivery, performance and P1C drills. The [qualification record](../reports/packwatch-qualification.md) separates development observations from release requirements.
+
+The simulator remains a design aid. Optional Hub presentation, cross-site qualification and recovery are separate stages.

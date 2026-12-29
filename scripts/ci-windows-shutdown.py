@@ -18,7 +18,7 @@ import tempfile
 import threading
 import time
 
-READY_MESSAGE = "TinyTop Rust daemon running in headless mode (no TCP listener bound)"
+READY_MESSAGE = "TinyTop Rust daemon running in headless mode (no dashboard listener bound)"
 STARTUP_TIMEOUT_SECONDS = 30
 SENDER_TIMEOUT_SECONDS = 10
 SHUTDOWN_TIMEOUT_SECONDS = 20

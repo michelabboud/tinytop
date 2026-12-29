@@ -509,6 +509,79 @@ const SECTIONS: &[Section] = &[
             },
         ],
     },
+    Section {
+        title: "PACKWATCH",
+        rows: &[
+            Row {
+                usage: "tinytop packwatch status [--sqlite PATH] [--json]",
+                description: "Show effective checks, peers, incidents and deliveries. All commands accept --sqlite and print JSON.",
+            },
+            Row {
+                usage: "tinytop packwatch profile set monitor|watchdog-only|combined",
+                description: "Choose the startup profile. Restart the service after changing profiles. Monitor is the default.",
+            },
+            Row {
+                usage: "tinytop packwatch check add agent --id ID",
+                description: "Check the local scheduler. All checks accept --interval, --timeout, --failures, --recoveries and --privacy local-only|explicit-grant.",
+            },
+            Row {
+                usage: "tinytop packwatch check add process|service --id ID --name TARGET",
+                description: "Check an exact process name, pid:NUMBER or native service identifier.",
+            },
+            Row {
+                usage: "tinytop packwatch check add http --id ID --url URL [--expected STATUS] [--token-env NAME]",
+                description: "Probe a fixed URL without redirects. Token variables start with TINYTOP_PACKWATCH_PROBE_.",
+            },
+            Row {
+                usage: "tinytop packwatch check enable|disable|remove ID",
+                description: "Enable, disable or remove an unshared check. Preserve its event history.",
+            },
+            Row {
+                usage: "tinytop packwatch policy set [--interval SEC] [--timeout SEC] [--failures N] [--recoveries N] [--freshness-intervals N]",
+                description: "Defaults are 5 seconds, 2 seconds, 3 failures and 2 successes.",
+            },
+            Row {
+                usage: "tinytop packwatch zone set local|PEER_ID LABEL",
+                description: "Name a physical failure zone locally. Use one label for observers on the same machine.",
+            },
+            Row {
+                usage: "tinytop packwatch alerts on|off|test",
+                description: "Use TINYTOP_PACKWATCH_WEBHOOK and optional TINYTOP_PACKWATCH_HEADERS. Test sends a real event.",
+            },
+            Row {
+                usage: "tinytop packwatch enable --listen IP:PORT",
+                description: "Enable the separate mutual TLS listener on a private or loopback address.",
+            },
+            Row {
+                usage: "tinytop packwatch pairing create [--share ID,ID] [--expires 10m]",
+                description: "Exchange offers using a trusted channel. No shared checks means heartbeat only.",
+            },
+            Row {
+                usage: "tinytop packwatch peer pair --offer LOCAL_ID --fingerprint REMOTE_SHA256 --input -",
+                description: "Read the other offer from standard input. Confirm independently on both machines.",
+            },
+            Row {
+                usage: "tinytop packwatch peer revoke PEER_ID",
+                description: "Withdraw a peer grant and invalidate its results.",
+            },
+            Row {
+                usage: "tinytop packwatch mesh off",
+                description: "Stop peer exchange and keep local checks.",
+            },
+            Row {
+                usage: "tinytop packwatch config export",
+                description: "Write local check definitions including private targets. Protect the output.",
+            },
+            Row {
+                usage: "tinytop packwatch config import --input -",
+                description: "Read validated versioned policy and checks. Listener, alerts and profile must match.",
+            },
+            Row {
+                usage: "tinytop packwatch disable",
+                description: "Stop checks and mesh, retain history and pairing. Restart to resume normal collection.",
+            },
+        ],
+    },
 ];
 
 const NOTES: &[Note] = &[
@@ -677,6 +750,7 @@ pub(crate) fn subcommand_section(command: &str) -> Option<&'static Section> {
         "serve" | "start" | "serve-writer" | "mode" | "token" => Some(&SECTIONS[1]),
         "status" | "doctor" | "collect" | "export" | "port" => Some(&SECTIONS[2]),
         "hub" => Some(&SECTIONS[3]),
+        "packwatch" => Some(&SECTIONS[8]),
         "mcp" | "skill" | "integration" => Some(&SECTIONS[4]),
         "service" | "systemd" | "launchd" | "task" => Some(&SECTIONS[5]),
         "db" | "config" => Some(&SECTIONS[6]),

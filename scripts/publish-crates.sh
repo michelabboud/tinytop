@@ -15,8 +15,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../agent"
 crates=(
   "tinytop-types crates/tinytop-types"
   "tinytop-collectors crates/tinytop-collectors"
-  "tinytop-store crates/tinytop-store"
   "tinytop-link crates/tinytop-link"
+  "tinytop-store crates/tinytop-store"
   "tinytop ."
 )
 

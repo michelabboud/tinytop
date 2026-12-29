@@ -819,7 +819,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             .with_graceful_shutdown(stopped)
             .await
     } else {
-        println!("TinyTop Rust daemon running in headless mode (no TCP listener bound)");
+        println!("TinyTop Rust daemon running in headless mode (no dashboard listener bound)");
         println!("History database: {}", options.sqlite_url);
         if settings.export.enabled {
             println!(
@@ -865,6 +865,10 @@ fn router(state: AppState) -> Router {
             put(update_settings)
                 .route_layer(needs_token.clone())
                 .get(get_settings),
+        )
+        .route(
+            "/api/packwatch",
+            get(packwatch_status).route_layer(needs_token.clone()),
         )
         .route("/api/otel/metrics", get(get_otel_metrics))
         .route(
@@ -949,6 +953,18 @@ async fn enforce_host_guard(
 /// Guards the routes that change settings, store a sample or make the daemon
 /// send data to a configured address. `code` distinguishes this from the 401
 /// of a proxy in front of the daemon.
+async fn packwatch_status(State(state): State<AppState>) -> Response {
+    match crate::packwatch::dashboard_status(&state.daemon.storage.sqlite_url).await {
+        Ok(status) => no_store(Json(status)),
+        Err(_) => no_store((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(
+                json!({"error":"PackWatch status unavailable. Run tinytop packwatch status locally."}),
+            ),
+        )),
+    }
+}
+
 async fn require_settings_token(
     State(state): State<AppState>,
     request: Request,
@@ -2774,7 +2790,7 @@ fn now_ms() -> Result<i64, ServeError> {
 /// anything tells the outside that the daemon runs, or a stop that comes right
 /// after that ends the process without a clean shutdown.
 #[cfg(unix)]
-fn shutdown_signal() -> impl Future<Output = ()> {
+pub(crate) fn shutdown_signal() -> impl Future<Output = ()> {
     use tokio::signal::unix::{SignalKind, signal};
 
     let listen = |kind, name| match signal(kind) {
@@ -2802,7 +2818,7 @@ fn shutdown_signal() -> impl Future<Output = ()> {
 
 /// Register synchronously, as on Unix, before the daemon announces readiness.
 #[cfg(windows)]
-fn shutdown_signal() -> impl Future<Output = ()> {
+pub(crate) fn shutdown_signal() -> impl Future<Output = ()> {
     let signal = match tokio::signal::windows::ctrl_c() {
         Ok(signal) => Some(signal),
         Err(error) => {
@@ -2821,7 +2837,7 @@ fn shutdown_signal() -> impl Future<Output = ()> {
 }
 
 #[cfg(not(any(unix, windows)))]
-async fn shutdown_signal() {
+pub(crate) async fn shutdown_signal() {
     if let Err(error) = tokio::signal::ctrl_c().await {
         eprintln!("failed to listen for Ctrl+C shutdown signal: {error}");
     }
@@ -4453,6 +4469,38 @@ pub(crate) mod tests {
                 .as_str()
                 .is_some_and(|error| error.starts_with("alerts.webhookUrl"))
         );
+    }
+
+    #[tokio::test]
+    async fn packwatch_status_requires_a_settings_token_and_keeps_targets_private() {
+        let (fixture, state) = test_state("packwatch-status").await;
+        let app = router(state);
+        let path = "/api/packwatch";
+        let (status, body) = request_json(app.clone(), path).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        let (status, body) =
+            request_json_with_token(app.clone(), path, Some(TEST_SETTINGS_TOKEN)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["configuration"]["profile"], "monitor");
+        let dir = fixture.directory.join("history.sqlite.packwatch");
+        assert!(!dir.exists());
+        // Let the store create its own private directory with platform ACLs.
+        let db = tinytop_store::packwatch::HealthStore::open(&dir.join("packwatch.sqlite"))
+            .await
+            .unwrap();
+        db.compare_exchange_config(
+            0,
+            &json!({"version":1,"profile":"combined","checks":[{
+                "id":"localready","kind":"http","target":"https://example.org/private"
+            }]}),
+        )
+        .await
+        .unwrap();
+        let (status, body) = request_json_with_token(app, path, Some(TEST_SETTINGS_TOKEN)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["configuration"]["checks"][0]["id"], "localready");
+        assert!(!body.to_string().contains("example.org"));
+        assert!(!body.to_string().contains("private"));
     }
 
     #[tokio::test]

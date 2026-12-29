@@ -380,6 +380,16 @@ names `amdgpu`, `i915`, and `nvme` are rejected because those temperatures have
 dedicated GPU or later disk-temperature surfaces; validation returns
 `thermal.extraChips must not name a chip already reported elsewhere: amdgpu, i915, nvme`.
 
+### GET /api/packwatch
+
+The development build returns a read-only snapshot of local and paired health
+checks, recent incidents and notification counts. Requires the settings token
+in `X-TinyTop-Token` and the normal dashboard or external API access. Returns
+401 without a valid token and 503 if health state cannot be read. Responses
+are not cached. No peer certificates, private targets or alert destinations
+are returned. Watchdog-only mode does not run the dashboard HTTP server.
+See the [operator guide](PACKWATCH.md).
+
 ### GET /api/otel/metrics
 
 Returns the Rust daemon's metric registry in registry order. Each entry includes its current persisted `disabled` state. `unknown` contains disabled names that are well-formed but have no matching metric in this build; those names are inert and preserved. The route is read-only, accepts no query parameters, and is not served by the legacy Bun runtime.

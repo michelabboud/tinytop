@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 
 // The script runs with a `curl` that answers from a folder and a `cargo` that only
 // writes down what it was asked, so nothing here can publish anything.
-const CRATES = ["tinytop-types", "tinytop-collectors", "tinytop-store", "tinytop-link", "tinytop"];
+const CRATES = ["tinytop-types", "tinytop-collectors", "tinytop-link", "tinytop-store", "tinytop"];
 const FOLDERS: Record<string, string> = { tinytop: "agent" };
 const tempDirs: string[] = [];
 

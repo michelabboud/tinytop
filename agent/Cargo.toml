@@ -17,7 +17,7 @@ homepage = "https://github.com/michelabboud/tinytop"
 
 [package]
 name = "tinytop"
-version = "0.34.2"
+version = "0.34.4"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -87,6 +87,10 @@ path = "crates/tinytop-agent/tests/serve_contract.rs"
 name = "thermal_end_to_end"
 path = "crates/tinytop-agent/tests/thermal_end_to_end.rs"
 
+[[test]]
+name = "cli_packwatch"
+path = "crates/tinytop-agent/tests/cli_packwatch.rs"
+
 [features]
 default = ["linux-collector", "macos-collector", "windows-collector"]
 linux-collector = ["tinytop-collectors/linux-collector"]
@@ -103,14 +107,17 @@ opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 opentelemetry-otlp.workspace = true
 reqwest.workspace = true
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["aws_lc_rs"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["aws_lc_rs", "crypto"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 time.workspace = true
-tinytop-collectors = { version = "=0.34.2", path = "crates/tinytop-collectors", default-features = false }
-tinytop-link = { version = "=0.1.0", path = "crates/tinytop-link", features = ["client"] }
-tinytop-store = { version = "=0.34.2", path = "crates/tinytop-store" }
-tinytop-types = { version = "=0.34.2", path = "crates/tinytop-types" }
+tinytop-collectors = { version = "=0.34.4", path = "crates/tinytop-collectors", default-features = false }
+tinytop-link = { version = "=0.1.1", path = "crates/tinytop-link", features = ["client"] }
+tinytop-store = { version = "=0.34.4", path = "crates/tinytop-store" }
+tinytop-types = { version = "=0.34.4", path = "crates/tinytop-types" }
 tokio.workspace = true
 
 [dev-dependencies]
@@ -140,4 +147,4 @@ procfs = { version = "=0.18.0", default-features = false }
 rustix = { version = "=1.1.6", features = ["fs"] }
 tempfile = "=3.27.0"
 time = { version = "=0.3.51", features = ["formatting", "parsing"] }
-tokio = { version = "=1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "=1.54.1", features = ["macros", "io-util", "process", "net", "rt-multi-thread", "signal", "sync", "time"] }

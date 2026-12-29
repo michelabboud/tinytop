@@ -2205,6 +2205,114 @@ body[data-theme="thermal"] .thermal-card--critical {
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
 }
 
+.settings-group.packwatch-settings-group {
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.8rem;
+}
+
+.packwatch-toolbar {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+
+.packwatch-toolbar p,
+.packwatch-content p,
+.packwatch-delivery {
+  margin: 0;
+}
+
+.packwatch-toolbar button {
+  flex-shrink: 0;
+}
+
+.packwatch-content,
+.packwatch-content section,
+.packwatch-events {
+  display: grid;
+  min-width: 0;
+  gap: 0.6rem;
+}
+
+.packwatch-content[hidden] { display: none; }
+
+.packwatch-content h3 {
+  margin: 0.5rem 0 0;
+  font-size: 0.8rem;
+}
+
+.packwatch-summary {
+  font-weight: 700;
+  font-size: 0.84rem;
+}
+
+.packwatch-list {
+  display: grid;
+  gap: 0.45rem;
+  max-height: 22rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.packwatch-row {
+  min-width: 0;
+  padding: 0.65rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.packwatch-row-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.6rem;
+  font-size: 0.78rem;
+}
+
+.packwatch-row p {
+  margin-top: 0.4rem;
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+
+.packwatch-state {
+  flex-shrink: 0;
+  color: var(--amber);
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.packwatch-state[data-state="healthy"],
+.packwatch-state[data-state="recovered"],
+.packwatch-state[data-state="recovery"] { color: var(--green); }
+
+.packwatch-state[data-state="unhealthy"],
+.packwatch-state[data-state="open"],
+.packwatch-state[data-state="opening"] { color: var(--red); }
+
+.packwatch-delivery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(85px, 1fr));
+  gap: 0.6rem;
+  font-size: 0.75rem;
+}
+
+.packwatch-delivery dt { color: var(--muted); }
+.packwatch-delivery dd { margin: 0.2rem 0 0; font-weight: 700; }
+.packwatch-events summary { cursor: pointer; font-size: 0.78rem; }
+
+@media (max-width: 480px) {
+  .packwatch-toolbar { flex-direction: column; }
+  .packwatch-toolbar button { width: 100%; }
+}
+
 .history-ladder-settings-group {
   grid-column: 1 / -1;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
@@ -3747,12 +3855,20 @@ td {
   }
 
   .settings-card {
+    /* Let the health panel wrap within the dialog even when its footer
+       contains every settings action. */
+    grid-template-columns: minmax(0, 1fr);
     max-height: calc(100dvh - 1rem);
   }
 
   .settings-dialog-header,
   .settings-dialog-actions {
     padding: 0.85rem;
+  }
+
+  .settings-dialog-actions {
+    flex-wrap: wrap;
+    gap: 0.35rem;
   }
 
   .settings-dialog-header {

@@ -24,3 +24,9 @@ Operators must explicitly configure pairing and delivery. Some partitions can ca
 ## Status
 
 Accepted for planning on 2026-12-29. The [implementation plan](../plans/2026-12-28-packwatch-mesh.md) defines delivery and verification. No runtime changes ship with this record.
+
+## Implementation decision, December 29
+
+Both operators confirm an expiring offer and pin the other agent's certificate. The listener requires TLS 1.3 with mutual authentication. Each grant lists the local labels its holder can read. Revoke and re-pair to change identity or endpoint. A private trust file and the incident database are reconciled at startup and while running. See the [transport assessment](../reports/packwatch-transport.md) for the alternatives, limitations and rotation procedure.
+
+An agent shares only its own observations. Each observer distinguishes a failed path from an unhealthy application. A peer cannot request a new check or repair. The default monitor keeps the existing telemetry settings. The watchdog-only profile suspends telemetry and keeps a separate bounded incident database. Combined mode runs both schedules. The [operator guide](../guides/PACKWATCH.md) describes the resulting commands and restart requirements.
