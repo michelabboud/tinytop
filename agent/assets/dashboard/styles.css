@@ -2212,13 +2212,20 @@ body[data-theme="thermal"] .thermal-card--critical {
 }
 
 .packwatch-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--border);
+  padding: 0.4rem;
+  font-size: 0.85rem;
   display: flex;
-  align-items: start;
+  align-items: center;
   justify-content: space-between;
   gap: 0.8rem;
 }
 
-.packwatch-toolbar p,
+.packwatch-settings-group > p,
 .packwatch-content p,
 .packwatch-delivery {
   margin: 0;
@@ -2308,9 +2315,69 @@ body[data-theme="thermal"] .thermal-card--critical {
 .packwatch-delivery dd { margin: 0.2rem 0 0; font-weight: 700; }
 .packwatch-events summary { cursor: pointer; font-size: 0.78rem; }
 
-@media (max-width: 480px) {
-  .packwatch-toolbar { flex-direction: column; }
-  .packwatch-toolbar button { width: 100%; }
+#packwatch-warning:not([hidden]) {
+  display: block;
+  color: var(--amber);
+}
+
+.packwatch-guide {
+  font-size: 0.9rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.packwatch-guide summary {
+  cursor: pointer;
+  padding-block: 0.65rem;
+}
+
+.settings-header-buttons {
+  display: flex;
+  gap: 0.4rem;
+}
+
+#settings-secondary-actions { display: contents; }
+#settings-more-button { display: none; }
+#settings-dialog .settings-dialog-actions {
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+@media (max-width: 880px), (pointer: coarse) {
+  #settings-dialog :is(.settings-tab, .settings-subtab, .settings-dialog-actions button,
+    .settings-header-buttons button, .packwatch-toolbar button, .packwatch-guide summary) {
+    min-height: 44px;
+    padding-inline: 0.55rem;
+  }
+}
+
+@media (max-width: 880px) {
+  #settings-dialog .settings-dialog-header,
+  #settings-dialog .settings-dialog-actions {
+    padding: 0.5rem;
+    gap: 0.35rem;
+  }
+
+  #settings-dialog .settings-dialog-actions { position: relative; }
+  #settings-more-button { display: inline-flex; align-items: center; }
+  #settings-secondary-actions { display: none; }
+  #settings-more-button[aria-expanded="true"] + #settings-secondary-actions {
+    position: absolute;
+    bottom: 100%;
+    inset-inline: 0;
+    z-index: 3;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.4rem;
+    background: var(--surface-2);
+    border-top: 1px solid var(--border);
+    padding: 0.5rem;
+    max-height: 45dvh;
+    overflow: auto;
+  }
+  #settings-dialog .settings-dirty-indicator { flex-basis: 100%; }
+  #cancel-settings-button { white-space: normal; flex-shrink: 1; }
 }
 
 .history-ladder-settings-group {

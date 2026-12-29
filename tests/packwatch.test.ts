@@ -14,6 +14,8 @@ class Element {
   className = "";
   hidden = false;
   disabled = false;
+  focused = false;
+  focus() { this.focused = true; }
   ownText = "";
   readonly tagName: string;
   constructor(tagName = "div") { this.tagName = tagName; }
@@ -27,19 +29,25 @@ class Element {
 
 function dashboard(send: (url: string, init: RequestInit) => Promise<Response> = async () => Response.json({})) {
   const elements = Object.fromEntries([
-    "packwatchRefreshButton", "packwatchStatus", "packwatchContent", "packwatchSummary", "packwatchPolicy",
+    "packwatchRefreshButton", "packwatchStatus", "packwatchAge", "packwatchWarning", "packwatchContent", "packwatchSummary", "packwatchPolicy",
     "packwatchChecks", "packwatchChecksNote", "packwatchIncidents", "packwatchIncidentsNote",
     "packwatchTransitions", "packwatchTransitionsNote", "packwatchDelivery",
   ].map((name) => [name, new Element()]));
-  const api = runInNewContext(`${code}\n({ renderPackwatch, refreshPackwatch });`, {
+  const body = new Element();
+  const document = { body, activeElement: body, createElement: (tag: string) => new Element(tag) };
+  let clock = 0;
+  let tick: (() => void) | undefined;
+  const api = runInNewContext(`${code}\n({ renderPackwatch, refreshPackwatch, resetPackwatch });`, {
     elements,
-    document: { createElement: (tag: string) => new Element(tag) },
+    document, AbortController, performance: { now: () => clock },
+    setInterval: (fn: () => void) => { tick = fn; return 1; },
+    clearInterval: () => { tick = undefined; },
     setText: (element: Element, text: string) => { element.textContent = text; },
     setHidden: (element: Element, hidden: boolean) => { element.hidden = hidden; },
     settingsFetch: send,
     apiPath: (path: string) => `/agent-prefix${path}`,
   });
-  return { ...api, elements };
+  return { ...api, elements, document, advance(ms: number) { clock += ms; tick?.(); } };
 }
 
 const peerId = "a".repeat(64);
@@ -83,9 +91,11 @@ describe("PackWatch private read-only health panel", () => {
     expect(page.elements.packwatchIncidents.textContent).toContain("Delivery 1 delivered (2 attempts)");
   });
 
-  test("unconfigured agents show an honest empty state without needing optional arrays", () => {
-    const page = dashboard();
-    page.renderPackwatch({ configuration: { profile: "monitor", checks: [], interval_seconds: 5, timeout_seconds: 2, failures: 3, recoveries: 2, alerts: false, mesh_enabled: false }, running: false, peers: [] });
+  test("unconfigured agents show an honest empty state without needing optional arrays", async () => {
+    const page = dashboard(async () => Response.json({ configuration: { profile: "monitor", checks: [], interval_seconds: 5, timeout_seconds: 2, failures: 3, recoveries: 2, alerts: false, mesh_enabled: false }, running: false, peers: [] }));
+    await page.refreshPackwatch();
+    page.advance(11000);
+    expect(page.elements.packwatchWarning.hidden).toBe(true);
     expect(page.elements.packwatchSummary.textContent).toContain("Monitor · Stopped");
     expect(page.elements.packwatchPolicy.textContent).toContain("No PackWatch policy is configured");
     expect(page.elements.packwatchChecksNote.textContent).toContain("No observations yet");
@@ -187,6 +197,78 @@ describe("PackWatch private read-only health panel", () => {
       expect(page.elements.packwatchRefreshButton.disabled).toBe(false);
       expect(page.elements.packwatchContent.attributes.get("aria-busy")).toBe("false");
     }
+  });
+
+  test("warns after two intervals without polling and resets on manual refresh", async () => {
+    let calls = 0;
+    const page = dashboard(async () => { calls++; return Response.json(configured); });
+    await page.refreshPackwatch();
+    page.advance(9000);
+    expect(page.elements.packwatchAge.textContent).toContain("9s");
+    expect(page.elements.packwatchWarning.hidden).toBe(true);
+    page.advance(1000);
+    expect(page.elements.packwatchWarning.hidden).toBe(false);
+    expect(calls).toBe(1);
+    await page.refreshPackwatch();
+    expect(page.elements.packwatchWarning.hidden).toBe(true);
+    expect(page.elements.packwatchAge.textContent).toContain("0s");
+  });
+
+  test("a delayed response is already outdated when it arrives", async () => {
+    const page = dashboard(async () => Response.json(configured));
+    const pending = page.refreshPackwatch();
+    page.advance(11000);
+    await pending;
+    expect(page.elements.packwatchAge.textContent).toContain("11s");
+    expect(page.elements.packwatchWarning.hidden).toBe(false);
+  });
+
+  test("restores keyboard focus after a challenge without stealing it from another control", async () => {
+    for (const success of [true, false]) {
+      const page = dashboard(async () => {
+        page.document.activeElement = page.document.body;
+        return success ? Response.json(configured) : new Response("", { status: 401 });
+      });
+      page.document.activeElement = page.elements.packwatchRefreshButton;
+      await page.refreshPackwatch();
+      expect(page.elements.packwatchRefreshButton.focused).toBe(true);
+    }
+    const moved = dashboard(async () => {
+      moved.document.activeElement = new Element("button");
+      return Response.json(configured);
+    });
+    moved.document.activeElement = moved.elements.packwatchRefreshButton;
+    await moved.refreshPackwatch();
+    expect(moved.elements.packwatchRefreshButton.focused).toBe(false);
+  });
+
+  test("closing Settings cancels a pending challenge and ignores late health responses", async () => {
+    let asks = 0;
+    const fetch = createSettingsFetch({
+      send: async () => Response.json({ code: "settings_token_required" }, { status: 401 }),
+      readToken: () => "",
+      saveToken: () => {},
+      askToken: async () => { asks++; return ""; },
+    });
+    for (const send of [fetch, async () => Response.json(configured)]) {
+      const page = dashboard(send);
+      const pending = page.refreshPackwatch();
+      page.resetPackwatch();
+      await pending;
+      page.advance(30000);
+      expect(page.elements.packwatchContent.hidden).toBe(true);
+      expect(page.elements.packwatchAge.textContent).toBe("Manual snapshot");
+      expect(page.elements.packwatchChecks.textContent).toBe("");
+      expect(asks).toBe(0);
+    }
+  });
+
+  test("offers a direct shortcut and instructions without a write action", () => {
+    expect(html).toContain('id="packwatch-shortcut"');
+    expect(html).toContain("tinytop packwatch check add agent --id pulse");
+    expect(html).toContain("tinytop packwatch status");
+    expect(html).toContain("Saved immediately");
+    expect(html).toContain('aria-controls="settings-secondary-actions"');
   });
 
   test("concurrent refresh clicks produce one request", async () => {
