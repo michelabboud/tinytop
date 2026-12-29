@@ -150,3 +150,16 @@ Michel approved the mesh plan. Work is grouped by trust and review boundary.
 3. Integration covers the scheduler, status, dashboard, delivery, performance and P1C drills. The [qualification record](../reports/packwatch-qualification.md) separates development observations from release requirements.
 
 The simulator remains a design aid. Optional Hub presentation, cross-site qualification and recovery are separate stages.
+
+## Dashboard workflow follow-up · December 29
+
+Michel requested all six workflow audit fixes after PR #8 merged. Keep the existing read-only status boundary. The dashboard operator decides when to request private observations. Local browser preferences remain immediate. Daemon edits retain the existing confirmation and authorization checks.
+
+1. Restore keyboard position after token dismissal, success and retry. Respect focus moved to another control during a request.
+2. Keep snapshot age and refresh visible beside incident decisions. Warn after two configured intervals without making automatic requests. Invalidate private content on dismissal or failure.
+3. Provide a direct Settings shortcut that opens the existing panel without fetching data.
+4. Distinguish immediate browser preferences from discardable daemon edits.
+5. Explain first-check setup, restart and verification in the read-only interface.
+6. Improve touch targets and separate secondary file and reset controls on compact screens.
+
+Test the actual dashboard at desktop, phone and reduced viewport widths, including keyboard navigation, stale data, errors and re-entry. Preserve current monitoring behavior and review the integrated change before merge. No release or installation is part of this follow-up.

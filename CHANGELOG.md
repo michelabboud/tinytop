@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.34.5 - PackWatch dashboard workflows
+
+- Jump directly to PackWatch from Settings, follow the first-check guide and see when a snapshot needs refreshing.
+- Restore focus after authorization, distinguish browser preferences from daemon edits and give touch controls more room.
+
 ## 0.34.4 - Windows shutdown verification
 
 - Match the headless readiness message in the Windows console check. An explicitly enabled PackWatch peer listener can operate while the dashboard is off.

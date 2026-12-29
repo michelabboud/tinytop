@@ -2111,17 +2111,19 @@ async function isSettingsTokenRefusal(response) {
 // clients to send a header. A 503 (no usable token on the daemon's side)
 // is returned as it is, because no answer to the question could help.
 export function createSettingsFetch({ send, readToken, saveToken, askToken }) {
-  return async (url, init = {}) => {
+  return async (url, init = {}, onAttempt) => {
     let token = readToken();
     let entered = false;
     for (;;) {
       const headers = new Headers(init.headers);
       if (token) headers.set(SETTINGS_TOKEN_HEADER, token);
+      onAttempt?.();
       const response = await send(url, { ...init, headers });
       if (!(await isSettingsTokenRefusal(response))) {
         if (entered) saveToken(token);
         return response;
       }
+      init.signal?.throwIfAborted();
       const next = await askToken({ rejected: Boolean(token) });
       if (!next) {
         return Response.json(

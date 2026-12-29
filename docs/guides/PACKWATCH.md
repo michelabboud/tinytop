@@ -38,6 +38,20 @@ The normal `--headless` switch controls the dashboard. An explicit
 PackWatch listener can still be active. Watchdog-only does not depend
 on dashboard settings. An existing Hub link grants no peer permissions.
 
+### See the first heartbeat in the dashboard
+
+1. Stop the TinyTop service and run `tinytop packwatch profile set combined`.
+2. Run `tinytop packwatch check add agent --id pulse` if you haven't
+   already added it. Start TinyTop with the dashboard enabled.
+3. Choose **PackWatch** in the **Settings** header. The shortcut focuses
+   **Refresh health** without loading private data. Select **Refresh health**
+   to fetch an authenticated snapshot. Look for **This agent / pulse**.
+   If the first check is still pending, wait one interval and refresh again.
+
+The panel shows elapsed time since the last refresh. Check ages describe
+the moment of capture. After two policy intervals, a warning reminds you
+to refresh manually. Dismissing **Settings** clears the private snapshot.
+
 ## Choose the signal
 
 Use a unique public label of 1–48 ASCII letters, digits, dots, underscores
@@ -152,8 +166,7 @@ The observer stores one opening and one recovery per check incident.
 Receivers should deduplicate on `event_id`. Separate observers can alert on
 the same outage. Retries are bounded and a lost acknowledgement can
 produce duplicate delivery. Inspect notification counts and event history
-with `status`. The combined dashboard has an authenticated **Refresh health**
-button under **PackWatch health**. It shows a point-in-time snapshot.
+with `status` or [refresh the dashboard snapshot](#see-the-first-heartbeat-in-the-dashboard).
 
 A heartbeat failure means this observer cannot reach the peer. It cannot
 establish whether power, routing or the agent failed. Peer observations

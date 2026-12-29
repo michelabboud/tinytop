@@ -713,6 +713,8 @@ const elements = {
   webhookTestButton: document.querySelector("#alerts-test-button"),
   webhookTestStatus: document.querySelector("#alerts-test-status"),
   webhookStatusLine: document.querySelector("#alerts-status-line"),
+  packwatchAge: document.querySelector("#packwatch-age"),
+  packwatchWarning: document.querySelector("#packwatch-warning"),
   packwatchRefreshButton: document.querySelector("#packwatch-refresh-button"),
   packwatchStatus: document.querySelector("#packwatch-status"),
   packwatchContent: document.querySelector("#packwatch-content"),
@@ -1536,6 +1538,8 @@ const settingsFetch = createSettingsFetch({
 });
 
 function closeSettingsDialog() {
+  resetPackwatch();
+  settingsMore?.setAttribute("aria-expanded", "false");
   if (elements.settingsDialog?.open) {
     elements.settingsDialog.close();
   } else {
@@ -4045,6 +4049,7 @@ function renderSettingsStatus(message) {
 }
 
 function renderSettingsDirtyIndicator() {
+  setText(elements.cancelSettingsButton, state.settingsDirty ? "Discard daemon edits" : "Cancel");
   setHidden(elements.settingsDirtyIndicator, !state.settingsDirty);
 }
 
@@ -6130,18 +6135,58 @@ function renderPackwatch(snapshot) {
   setHidden(elements.packwatchContent, false);
 }
 
-async function refreshPackwatch() {
-  const button = elements.packwatchRefreshButton;
-  if (!button || button.disabled) return;
-  button.disabled = true;
+let packwatchTimer;
+let packwatchRequest;
+let packwatchGeneration = 0;
+
+function resetPackwatch() {
+  packwatchGeneration++;
+  packwatchRequest?.abort();
+  packwatchRequest = undefined;
+  clearInterval(packwatchTimer);
+  setText(elements.packwatchAge, "Manual snapshot");
+  setHidden(elements.packwatchWarning, true);
+  setText(elements.packwatchStatus, "Refresh to load health. This snapshot does not update automatically.");
+  elements.packwatchContent?.setAttribute("aria-busy", "false");
+  if (elements.packwatchRefreshButton) elements.packwatchRefreshButton.disabled = false;
+  for (const note of [elements.packwatchChecksNote, elements.packwatchIncidentsNote, elements.packwatchTransitionsNote]) setText(note, "");
   setHidden(elements.packwatchContent, true);
   for (const list of [elements.packwatchChecks, elements.packwatchIncidents, elements.packwatchTransitions, elements.packwatchDelivery]) list?.replaceChildren();
   setText(elements.packwatchSummary, "");
   setText(elements.packwatchPolicy, "");
+}
+
+function trackPackwatchAge(interval, start, wallStart) {
+  const update = () => {
+    const seconds = Math.floor(Math.max(performance.now() - start, Date.now() - wallStart) / 1000);
+    setText(elements.packwatchAge, `Snapshot · ${seconds}s ago`);
+    setHidden(elements.packwatchWarning, !(interval > 0 && seconds >= 2 * interval));
+  };
+  update();
+  packwatchTimer = setInterval(update, 1000);
+}
+
+async function refreshPackwatch() {
+  const button = elements.packwatchRefreshButton;
+  if (!button || button.disabled) return;
+  const hadFocus = document.activeElement === button;
+  resetPackwatch();
+  const generation = packwatchGeneration;
+  packwatchRequest = new AbortController();
+  button.disabled = true;
   elements.packwatchContent?.setAttribute("aria-busy", "true");
   setText(elements.packwatchStatus, "Loading private health status…");
   try {
-    const response = await settingsFetch(apiPath("/api/packwatch"), { method: "GET", cache: "no-store" });
+    // Count network and parsing time, excluding time spent entering a token.
+    let start = performance.now();
+    let wallStart = Date.now();
+    const response = await settingsFetch(apiPath("/api/packwatch"), {
+      method: "GET", cache: "no-store", signal: packwatchRequest.signal,
+    }, () => {
+      start = performance.now();
+      wallStart = Date.now();
+    });
+    if (generation !== packwatchGeneration) return;
     if (!response.ok) {
       const message = response.status === 404
         ? "PackWatch is unavailable on this daemon."
@@ -6151,24 +6196,63 @@ async function refreshPackwatch() {
       setText(elements.packwatchStatus, message);
       return;
     }
-    const document = await response.json();
-    if (!document || typeof document !== "object" || Array.isArray(document) || !document.configuration || typeof document.configuration !== "object" || Array.isArray(document.configuration)) {
+    const snapshot = await response.json();
+    if (generation !== packwatchGeneration) return;
+    if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot) || !snapshot.configuration || typeof snapshot.configuration !== "object" || Array.isArray(snapshot.configuration)) {
       throw new Error("invalid_health_document");
     }
-    renderPackwatch(document);
-    setText(elements.packwatchStatus, `Snapshot refreshed ${new Date().toLocaleTimeString()}. Refresh again for current health.`);
+    renderPackwatch(snapshot);
+    trackPackwatchAge(snapshot.configuration.interval_seconds, start, wallStart);
+    setText(elements.packwatchStatus, `Snapshot refreshed ${new Date(wallStart).toLocaleTimeString()}. Refresh again for current health.`);
   } catch {
+    if (generation !== packwatchGeneration) return;
     // Error bodies may contain paths or targets. Only fixed local copy reaches
     // the page; a failed refresh also removes the previous private snapshot.
     setHidden(elements.packwatchContent, true);
     setText(elements.packwatchStatus, "Health status could not be loaded. Check the connection and refresh to try again.");
   } finally {
-    elements.packwatchContent?.setAttribute("aria-busy", "false");
-    button.disabled = false;
+    if (generation === packwatchGeneration) {
+      packwatchRequest = undefined;
+      elements.packwatchContent?.setAttribute("aria-busy", "false");
+      button.disabled = false;
+      if (hadFocus && document.activeElement === document.body && !button.closest?.("[hidden]")) {
+        button.focus({ preventScroll: true });
+      }
+    }
   }
 }
 
 elements.packwatchRefreshButton?.addEventListener("click", () => { void refreshPackwatch(); });
+
+document.querySelector("#packwatch-shortcut")?.addEventListener("click", () => {
+  selectSettingsTab("general", { userInitiated: true });
+  selectSettingsSubTab("general", "thresholds");
+  document.querySelector("#packwatch-settings-group")?.scrollIntoView({ block: "start" });
+  elements.packwatchRefreshButton?.focus({ preventScroll: true });
+});
+
+const settingsMore = document.querySelector("#settings-more-button");
+window.matchMedia?.("(max-width: 880px)").addEventListener("change", () => {
+  settingsMore?.setAttribute("aria-expanded", "false");
+});
+settingsMore?.addEventListener("click", () => {
+  settingsMore.setAttribute("aria-expanded", String(settingsMore.getAttribute("aria-expanded") !== "true"));
+});
+elements.settingsDialog?.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && settingsMore?.getAttribute("aria-expanded") === "true") {
+    event.preventDefault();
+    event.stopPropagation();
+    settingsMore.setAttribute("aria-expanded", "false");
+    settingsMore.focus();
+  }
+});
+elements.settingsDialog?.addEventListener("click", (event) => {
+  if (!settingsMore || settingsMore.contains(event.target)) return;
+  if (settingsMore.getAttribute("aria-expanded") === "true") {
+    if (event.target.closest("#settings-secondary-actions")) settingsMore.focus();
+    settingsMore.setAttribute("aria-expanded", "false");
+  }
+});
 
 elements.webhookTestButton?.addEventListener("click", async () => {
   const button = elements.webhookTestButton;

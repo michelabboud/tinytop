@@ -506,7 +506,10 @@
             <h2 id="settings-title">Settings</h2>
             <p id="settings-status">Loading daemon defaults.</p>
           </div>
-          <button class="mini-button secondary" id="close-settings-button" type="button">Close</button>
+          <div class="settings-header-buttons">
+            <button class="mini-button secondary" id="packwatch-shortcut" type="button" aria-controls="packwatch-settings-group">PackWatch</button>
+            <button class="mini-button secondary" id="close-settings-button" type="button">Close</button>
+          </div>
         </div>
 
         <div class="settings-dialog-body">
@@ -530,6 +533,7 @@
               <div class="settings-subtab-panel" id="settings-subpanel-general-browser" role="tabpanel" aria-labelledby="settings-subtab-general-browser" data-settings-subpanel="browser" data-subtab-parent="general">
                 <fieldset class="settings-group">
                   <legend class="settings-legend">This Browser<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-general-browser" aria-label="About browser settings">?</button></legend>
+                  <p class="settings-help settings-runtime-note">Saved immediately in this browser. Closing Settings keeps these preferences.</p>
                   <p class="settings-help-text" id="help-general-browser" hidden>Applies to this browser only and is remembered locally. These override the daemon defaults without changing what anyone else sees.</p>
                   <label>
                     <span>Theme</span>
@@ -813,11 +817,25 @@
                 </fieldset>
                 <fieldset class="settings-group packwatch-settings-group" id="packwatch-settings-group">
                   <legend class="settings-legend">PackWatch health</legend>
+                  <p class="settings-help">Read-only local health and paired observations. Refresh uses the settings token.</p>
                   <div class="packwatch-toolbar">
-                    <p class="settings-help">Read-only local health and paired observations. Refresh uses the settings token. Configure checks with <code>tinytop packwatch</code>.</p>
+                    <div>
+                      <span id="packwatch-age">Manual snapshot</span>
+                      <strong id="packwatch-warning" hidden>Outdated · refresh for current health</strong>
+                    </div>
                     <button class="mini-button secondary" id="packwatch-refresh-button" type="button">Refresh health</button>
                   </div>
                   <p class="settings-help settings-runtime-note" id="packwatch-status" role="status" aria-live="polite">Refresh to load health. This snapshot does not update automatically.</p>
+                  <details class="packwatch-guide">
+                    <summary>Set up your first check</summary>
+                    <p>For a new monitor, run these commands as the daemon user with the same history database. Combined mode keeps the dashboard available.</p>
+                    <ol>
+                      <li><code>tinytop packwatch profile set combined</code></li>
+                      <li><code>tinytop packwatch check add agent --id pulse</code> (skip if already configured)</li>
+                      <li>Restart TinyTop and run <code>tinytop packwatch status</code>.</li>
+                      <li>Select Refresh health and look for This agent / pulse.</li>
+                    </ol>
+                  </details>
                   <div class="packwatch-content" id="packwatch-content" aria-busy="false" hidden>
                     <p class="packwatch-summary" id="packwatch-summary"></p>
                     <p class="settings-help" id="packwatch-policy"></p>
@@ -1292,11 +1310,14 @@
 
         <div class="settings-dialog-actions">
           <span class="settings-dirty-indicator" id="settings-dirty-indicator" hidden>Unsaved changes</span>
-          <button class="mini-button secondary" id="export-settings-button" type="button" hidden>Export JSON</button>
-          <button class="mini-button secondary" id="import-settings-button" type="button" hidden>Import JSON…</button>
-          <input id="import-settings-file" type="file" accept="application/json,.json" hidden />
-          <button class="mini-button secondary" id="reset-settings-button" type="button">Reset</button>
-          <button class="mini-button secondary" id="restore-default-settings-button" type="button">Defaults</button>
+          <button class="mini-button secondary" id="settings-more-button" type="button" aria-expanded="false" aria-controls="settings-secondary-actions">More</button>
+          <div id="settings-secondary-actions">
+            <button class="mini-button secondary" id="export-settings-button" type="button" hidden>Export JSON</button>
+            <button class="mini-button secondary" id="import-settings-button" type="button" hidden>Import JSON…</button>
+            <input id="import-settings-file" type="file" accept="application/json,.json" hidden />
+            <button class="mini-button secondary" id="reset-settings-button" type="button">Reset</button>
+            <button class="mini-button secondary" id="restore-default-settings-button" type="button">Defaults</button>
+          </div>
           <button class="mini-button secondary" id="cancel-settings-button" type="button">Cancel</button>
           <button class="mini-button" id="save-settings-button" type="button">Save daemon</button>
         </div>
