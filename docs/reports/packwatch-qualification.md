@@ -50,3 +50,9 @@ This checkpoint enables no fleet rollout, remote actions, discovery or Hub healt
 The subsequent integration run at `76954ca` passed 853 Rust tests with five opt-in instruments or fixtures ignored, along with formatting and strict workspace Clippy. The JavaScript suite passed 401 tests. The Windows test tree `8fefc7f` passed 8 access-control tests, 32 storage tests, 23 agent tests and 3 CLI tests. The initial Windows dashboard test had created its own shared directory. The corrected fixture delegates private directory creation to the store. The final peer age correction has a separate focused test.
 
 The later Linux build repeated the physical drills. A combined-mode fixture then stalled a readiness request while the webhook receiver returned 503 twice. Collection and the scheduler advanced. Each retry kept the same opening identity. The receiver accepted the opening and then recovery, leaving no pending deliveries.
+
+## Pushed checkpoint a6e6510
+
+The full local run passed 854 Rust tests with five ignored and 401 JavaScript tests. Native Windows passed 67 focused tests. Two physical machines ran identical Linux executable bytes. The final combined-mode comparison recorded 60 ms at p95 against 62 ms for the monitor over 120 samples each. A separate Hub 0.2.0 fixture received reports, stopped while the agent continued sampling and delivering an opening and recovery, and received a newer report after restart. The first two attempts had fixture errors in receipt detection and restart. The successful drill compared persisted receipt timestamps directly.
+
+The hosted Windows shutdown drill timed out while looking for the old text about all TCP listeners. The agent now reports that the dashboard listener is off because an explicit mesh listener may remain active. Checkpoint 0.34.4 updates the expected line. The test still requires a real Ctrl+C and a clean exit.

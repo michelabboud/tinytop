@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.34.4 - Windows shutdown verification
+
+- Match the headless readiness message in the Windows console check. An explicitly enabled PackWatch peer listener can operate while the dashboard is off.
+
 ## 0.34.3 - PackWatch development checkpoint
 
 - Add optional watchdog-only and combined profiles, local process, service and HTTP checks, durable incidents and ordered webhook retries.
