@@ -1,16 +1,20 @@
 //! Local-only bounded probes. Public results never contain targets or OS errors.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::process::Stdio;
 use std::{
-    process::Stdio,
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
 use tinytop_collectors::process_check::{ProcessPresence, ProcessSelector, check_process};
-use tokio::{io::AsyncReadExt, process::Command, sync::Semaphore};
+use tokio::sync::Semaphore;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use tokio::{io::AsyncReadExt, process::Command};
 
 const MAX_URL_BYTES: usize = 2048;
 const MAX_SERVICE_BYTES: usize = 256;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const MAX_SERVICE_OUTPUT_BYTES: u64 = 16 * 1024;
 const MAX_TOKEN_BYTES: usize = 4096;
 const TOKEN_ENV_PREFIX: &str = "TINYTOP_PACKWATCH_PROBE_";
@@ -243,25 +247,20 @@ async fn service(target: &str) -> (&'static str, String) {
         command.args(["print", target]);
         command
     };
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let Some(root) = std::env::var_os("SystemRoot") else {
-            return result("unknown", "service_manager_unavailable");
-        };
-        let root = std::path::PathBuf::from(root);
-        if !root.is_absolute() {
-            return result("unknown", "service_manager_unavailable");
-        }
-        let mut command = Command::new(root.join("System32").join("sc.exe"));
-        command.args(["query", target]);
-        command
-    };
-    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    #[cfg(all(target_os = "windows", feature = "windows-collector"))]
+    {
+        windows_service(target).await
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        all(target_os = "windows", feature = "windows-collector")
+    )))]
     {
         let _ = target;
-        return result("unknown", "service_unsupported");
+        result("unknown", "service_unsupported")
     }
-    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         command
             .stdin(Stdio::null())
@@ -299,10 +298,6 @@ async fn service(target: &str) -> (&'static str, String) {
         {
             linux_state(output, status.success())
         }
-        #[cfg(target_os = "windows")]
-        {
-            windows_state(output, status.code())
-        }
         #[cfg(target_os = "macos")]
         {
             macos_state(output, status.success())
@@ -329,25 +324,45 @@ fn linux_state(output: &str, success: bool) -> (&'static str, String) {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
-fn windows_state(output: &str, code: Option<i32>) -> (&'static str, String) {
-    if code == Some(1060) {
-        return result("unhealthy", "service_missing");
+#[cfg(all(target_os = "windows", feature = "windows-collector"))]
+async fn windows_service(target: &str) -> (&'static str, String) {
+    use tinytop_collectors::windows_service::{ServiceState, query};
+
+    // The outer probe timeout bounds the wait. An unresponsive SCM call
+    // retains the sole permit until it exits, even when the waiter is gone.
+    // A detached thread keeps that call from blocking Tokio shutdown.
+    static WORKERS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+    let Ok(permit) = WORKERS
+        .get_or_init(|| Arc::new(Semaphore::new(1)))
+        .clone()
+        .acquire_owned()
+        .await
+    else {
+        return result("unknown", "service_worker_unavailable");
+    };
+    let target = target.to_owned();
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    if std::thread::Builder::new()
+        .name("packwatch-scm".into())
+        .spawn(move || {
+            let _permit = permit;
+            if !sender.is_closed() {
+                // A timeout can drop the receiver during the native call.
+                let _ = sender.send(query(&target));
+            }
+        })
+        .is_err()
+    {
+        return result("unknown", "service_worker_unavailable");
     }
-    if code != Some(0) {
-        return result("unknown", "service_manager_inaccessible");
-    }
-    let state = output.lines().find_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        (key.trim() == "STATE")
-            .then(|| value.split_whitespace().next()?.parse::<u8>().ok())
-            .flatten()
-    });
-    match state {
-        Some(4) => result("healthy", "service_running"),
-        Some(1 | 7) => result("unhealthy", "service_not_running"),
-        Some(2 | 3 | 5 | 6) => result("unknown", "service_transitioning"),
-        _ => result("unknown", "service_state_unavailable"),
+    match receiver.await {
+        Ok(ServiceState::Running) => result("healthy", "service_running"),
+        Ok(ServiceState::Stopped) => result("unhealthy", "service_not_running"),
+        Ok(ServiceState::Missing) => result("unhealthy", "service_missing"),
+        Ok(ServiceState::Transitioning) => result("unknown", "service_transitioning"),
+        Ok(ServiceState::Inaccessible) => result("unknown", "service_manager_inaccessible"),
+        Ok(ServiceState::Unknown) => result("unknown", "service_state_unavailable"),
+        Err(_) => result("unknown", "service_worker_failed"),
     }
 }
 
@@ -433,16 +448,34 @@ mod tests {
         );
         assert_eq!(linux_state("LoadState=not-found\n", false).0, "unhealthy");
         assert_eq!(linux_state("ActiveState=active\n", false).0, "unknown");
-        assert_eq!(windows_state("STATE : 4 RUNNING", Some(0)).0, "healthy");
-        assert_eq!(
-            windows_state("STATE : 2 START_PENDING", Some(0)).0,
-            "unknown"
-        );
-        assert_eq!(windows_state("STATE : 4 RUNNING", Some(5)).0, "unknown");
-        assert_eq!(windows_state("", Some(1060)).0, "unhealthy");
         assert_eq!(macos_state("\tstate = running\n", true).0, "healthy");
         assert_eq!(macos_state("\t\tstate = running\n", true).0, "unknown");
         assert_eq!(macos_state("\tstate = running\n", false).0, "unknown");
+    }
+
+    #[cfg(all(target_os = "windows", feature = "windows-collector"))]
+    #[tokio::test]
+    async fn windows_service_queries_use_local_status_without_command_output() {
+        let name = format!("TinyTopMissingService{}", std::process::id());
+        assert_eq!(
+            probe(&check("service", &name), Duration::from_secs(5)).await,
+            result("unhealthy", "service_missing")
+        );
+    }
+
+    #[cfg(all(target_os = "windows", not(feature = "windows-collector")))]
+    #[tokio::test]
+    async fn windows_service_reports_unsupported_without_the_native_adapter() {
+        assert_eq!(
+            probe(&check("service", "EventLog"), Duration::from_secs(1)).await,
+            result("unknown", "service_unsupported")
+        );
+        let status = super::super::Config::default().summary();
+        assert_eq!(status["service_adapter"], "unsupported");
+        assert_eq!(
+            status["supported_checks"],
+            serde_json::json!(["agent", "http", "process"])
+        );
     }
 
     async fn http_fixture(response: &'static [u8]) -> (String, tokio::task::JoinHandle<()>) {
