@@ -62,3 +62,4 @@ This directory tracks architectural decisions that are expensive to reverse or l
 | [0056](0056-atomic-legacy-hub-ownership.md) | Accepted (2026-12-26) | Atomic legacy hub ownership. |
 | [0057](0057-commit-ordered-history-watermark.md) | Accepted (2026-12-26) | Wait for committed samples before replaying corrected minutes. |
 | [0058](0058-resume-pending-hub-replay.md) | Accepted (2026-12-26) | Resume pending hub replay when a sender is replaced. |
+| [0059](0059-packwatch.md) | Accepted for planning (2026-12-29) | PackWatch peers exchange observations and decide locally. |
