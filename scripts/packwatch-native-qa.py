@@ -5,6 +5,9 @@
 
 --service NAME additionally observes an already-running native service. No
 service is installed or controlled. Restart means the fixture process only.
+--report PATH creates a new sanitized JSON receipt, including on a failed drill.
+Private diagnostics remain in the local tinytop-packwatch-* temp directory on
+failure. Never publish the fixture or its logs. Hosted runners are ephemeral.
 """
 
 import argparse
@@ -15,11 +18,13 @@ import json
 import os
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import traceback
 
 
 # Allow for native process enumeration and slower hosted CI filesystems.
@@ -35,9 +40,9 @@ def require(condition, message):
 
 
 def isolated_env(root):
-    env = {key: value for key, value in os.environ.items()
-           if key.upper() not in {"HOST", "PORT", "DATABASE_URL"}
-           and not key.upper().startswith(("TINYTOP_", "HISTORY_"))}
+    allowed = {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "LANG", "LC_ALL"}
+    env = {key: value for key, value in os.environ.items() if key.upper() in allowed}
+    env.update(TEMP=str(root), TMP=str(root), TMPDIR=str(root))
     for key in ("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
                 "XDG_DATA_HOME", "XDG_CONFIG_HOME"):
         directory = root / key.lower()
@@ -87,8 +92,9 @@ def stop(child):
 
 @contextmanager
 def launch(command, root, env):
-    child = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL)
+    with (root / "children.log").open("ab") as log:
+        child = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=log, stderr=subprocess.STDOUT)
     try:
         yield child
     finally:
@@ -113,12 +119,16 @@ def check_history(status, incident_id, recovered=False):
     require(status["notifications"]["attempts"] == 0, "unexpected delivery attempt")
 
 
-def exercise(binary, service, root, server, worker, env):
+def exercise(binary, service, root, server, worker, env, steps):
     def cli(*args):
-        result = subprocess.run([binary, "packwatch", *args], cwd=root, env=env,
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                timeout=COMMAND_SECONDS, check=True)
-        return json.loads(result.stdout)
+        # Keep even partial CLI output on timeout. Only the parent parses it.
+        with (root / "cli.log").open("ab+") as log, (root / "cli-errors.log").open("ab") as errors:
+            start = log.tell()
+            subprocess.run([binary, "packwatch", *args], cwd=root, env=env,
+                           stdin=subprocess.DEVNULL, stdout=log, stderr=errors,
+                           timeout=COMMAND_SECONDS, check=True)
+            log.seek(start)
+            return json.loads(log.read())
 
     require(cli("status")["configuration"]["profile"] == "monitor", "unexpected default profile")
     cli("profile", "set", "watchdog-only")
@@ -145,7 +155,6 @@ def exercise(binary, service, root, server, worker, env):
             observed = {s["key"]: (s["state"], s["reason"]) for s in status["states"]}
             current = {i["key"]: i["state"] for i in status["incidents"]}
             if status["running"] and observed == expected and current == incidents:
-                print(f"PASS {phase}: {observed}, incidents {current}", flush=True)
                 return status
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"{phase} timed out: {observed}, incidents {current}")
@@ -153,28 +162,39 @@ def exercise(binary, service, root, server, worker, env):
 
     command = [binary, "serve"]
     opened = {"local/ready": "open"}
+    steps["configuration"] = "passed"
+    steps["initial"] = "started"
     with launch(command, root, env) as agent:
         initial = wait_for("initial", agent, healthy, {})
+        steps["initial"] = "passed"
+        steps["http_failure"] = "started"
         server.fault.set()
         status = wait_for("HTTP 503 while worker stays up", agent, failed, opened)
         incident_id = status["incidents"][0]["id"]
         check_history(status, incident_id)
 
+    steps["http_failure"] = "passed"
+    steps["stale_after_stop"] = "started"
     stopped = cli("status")
     require(not stopped["running"] and len(stopped["states"]) == len(healthy)
             and all(s["state"] == "stale" for s in stopped["states"]),
             "stopped runner still advertised current observations")
     check_history(stopped, incident_id)
-    print("PASS stopped runner shows stale evidence and preserves the open incident", flush=True)
+    steps["stale_after_stop"] = "passed"
+    steps["restart_during_outage"] = "started"
 
     with launch(command, root, env) as agent:
         status = wait_for("restart during outage", agent, failed, opened)
         require(status["observer_id"] == initial["observer_id"], "observer changed across restart")
         check_history(status, incident_id)
+        steps["restart_during_outage"] = "passed"
+        steps["http_recovery"] = "started"
         server.fault.clear()
         recovered = {"local/ready": "recovered"}
         status = wait_for("fresh HTTP recovery", agent, healthy, recovered)
         check_history(status, incident_id, recovered=True)
+        steps["http_recovery"] = "passed"
+        steps["process_exit"] = "started"
         require(worker.poll() is None, "fixture worker exited unexpectedly")
         stop(worker)
         missing = dict(healthy)
@@ -182,26 +202,81 @@ def exercise(binary, service, root, server, worker, env):
         status = wait_for("worker exits while HTTP stays up", agent, missing,
                           {**recovered, "local/worker": "open"})
         require(len(status["incidents"]) == 2, "unexpected duplicate incident")
+    steps["process_exit"] = "passed"
+
+
+def run(args, receipt):
+    steps = receipt["steps"]
+    steps["binary"] = "started"
+    binary = args.binary.resolve(strict=True)
+    require(binary.is_file(), "binary must be a regular file")
+    digest = hashlib.sha256()
+    with binary.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    receipt["sha256"] = digest.hexdigest()
+    steps["binary"] = "passed"
+    steps["configuration"] = "started"
+    root = Path(tempfile.mkdtemp(prefix="tinytop-packwatch-")).resolve()
+    try:
+        require(sys.executable and Path(sys.executable).is_file(), "Python executable unavailable")
+        env = isolated_env(root)
+        # A private child gives the process check an independently controlled PID.
+        command = [sys.executable, "-I", "-c", "import time; time.sleep(600)"]
+        with endpoint() as server, launch(command, root, env) as worker:
+            exercise(binary, args.service, root, server, worker, env, steps)
+    except BaseException:
+        with (root / "failure.log").open("a", encoding="utf-8") as log:
+            traceback.print_exc(file=log)
+        raise
+    # Only a successful run removes its own new, private, disposable fixture.
+    steps["cleanup"] = "started"
+    shutil.rmtree(root)
+    steps["cleanup"] = "passed"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--service", help="also query this running service without changing it")
+    parser.add_argument("--report", type=Path, help="create a new sanitized JSON receipt")
     args = parser.parse_args()
-    binary = args.binary.resolve(strict=True)
-    digest = hashlib.sha256()
-    with binary.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    print(f"{platform.system()} {platform.machine()} SHA256 {digest.hexdigest()}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="tinytop-packwatch-") as directory, endpoint() as server:
-        root = Path(directory).resolve()
-        env = isolated_env(root)
-        # A private child gives the process check an independently controlled PID.
-        with launch([sys.executable, "-I", "-c", "import time; time.sleep(600)"], root, env) as worker:
-            exercise(binary, args.service, root, server, worker, env)
+    system = platform.system()
+    arch = platform.machine().lower()
+    receipt = {
+        "schema": 1,
+        "os": system if system in ("Linux", "Darwin", "Windows") else "other",
+        "architecture": arch if arch in ("x86_64", "amd64", "arm64", "aarch64") else "other",
+        "sha256": None,
+        "service_requested": bool(args.service),
+        "steps": {},
+        "result": "failed",
+    }
+    try:
+        report = args.report.open("x", encoding="utf-8") if args.report else None
+    except OSError:
+        parser.error("cannot create a new report file; existing files are never overwritten")
+    try:
+        run(args, receipt)
+        receipt["result"] = "passed"
+    except (Exception, KeyboardInterrupt):
+        for step, outcome in receipt["steps"].items():
+            if outcome == "started":
+                receipt["steps"][step] = "failed"
+        print("FAIL PackWatch native drill. Inspect private diagnostics locally.", file=sys.stderr)
+    # Only fixed fields, controlled step names and the executable digest leave the fixture.
+    data = json.dumps(receipt, sort_keys=True)
+    if report:
+        with report:
+            report.write(data + "\n")
+        # Publish a boolean only after closing our own exclusive receipt. A preexisting
+        # file must never be picked up by the workflow, even on an unsuccessful run.
+        if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                output.write("receipt=true\n")
+    print(data, flush=True)
+    return 0 if receipt["result"] == "passed" else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

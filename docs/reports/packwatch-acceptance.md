@@ -8,7 +8,7 @@ Record unavailable combinations explicitly. Prior evidence remains in the
 ## Reproduction
 
 Run `python3 scripts/packwatch-native-qa.py PATH_TO_BIN --service SERVICE` on
-the corresponding host. The script uses a temporary database and a local
+the corresponding host. On Windows use `py -3` or `python` in place of `python3`. Add `--report NEW_FILE.json` to preserve the binary digest and phase outcomes. Failed runs retain diagnostics in a private temporary directory on the runner. Only sanitized receipts leave CI runners. The script uses a temporary database and a local
 HTTP fixture. Expect a healthy agent, service, process and endpoint, then a
 failed endpoint with its worker still present. Stopping the test runner must
 mark observations stale. Restarting must preserve the observer and open
