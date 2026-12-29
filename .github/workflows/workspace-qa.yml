@@ -67,6 +67,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Verify PackWatch without Windows service support
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p tinytop --no-default-features --bin tinytop -- windows_service_reports_unsupported
       - name: Check optional hub discovery
         run: cargo check --locked -p tinytop --features hub-discovery
       - name: Measure history response size with synthetic sensors

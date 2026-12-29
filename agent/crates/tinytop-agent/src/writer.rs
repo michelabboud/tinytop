@@ -5105,6 +5105,11 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(any(
+        all(target_os = "linux", feature = "linux-collector"),
+        all(target_os = "macos", feature = "macos-collector"),
+        all(target_os = "windows", feature = "windows-collector"),
+    ))]
     #[tokio::test]
     async fn collect_and_store_reconfigures_only_when_the_settings_changed() {
         let (_fixture, state) = test_state("collector-config-change").await;
@@ -5291,6 +5296,11 @@ pub(crate) mod tests {
         );
     }
 
+    #[cfg(any(
+        all(target_os = "linux", feature = "linux-collector"),
+        all(target_os = "macos", feature = "macos-collector"),
+        all(target_os = "windows", feature = "windows-collector"),
+    ))]
     #[tokio::test]
     async fn saving_settings_through_the_router_configures_the_collector_immediately() {
         // Break caught: PUT persists settings but leaves the collector on its old
@@ -5319,6 +5329,11 @@ pub(crate) mod tests {
         assert_eq!(state.collector.lock().await.configure_calls(), 1);
     }
 
+    #[cfg(any(
+        all(target_os = "linux", feature = "linux-collector"),
+        all(target_os = "macos", feature = "macos-collector"),
+        all(target_os = "windows", feature = "windows-collector"),
+    ))]
     #[tokio::test]
     async fn importing_settings_configures_the_collector_immediately() {
         // Break caught: import either skips immediate configuration or lets a dry
