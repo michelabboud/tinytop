@@ -2230,9 +2230,11 @@ body[data-theme="thermal"] .thermal-card--critical {
   .packwatch-toolbar { position: static; }
 }
 
-.packwatch-guide summary,
-.packwatch-events summary {
-  scroll-margin-top: 6rem;
+@media (height > 500px) {
+  .packwatch-guide summary,
+  .packwatch-events summary {
+    scroll-margin-top: 6rem;
+  }
 }
 
 .packwatch-settings-group > p,

@@ -98,16 +98,29 @@ async function checkMobileSettings(browser, base) {
       await more.getAttribute("aria-expanded") === "false" && await page.isHidden("#settings-secondary-actions"));
     await checkSettingsFocus(page, guide, "mobile settings: Shift+Tab exposes setup guide");
 
-    await page.setViewportSize({ width: 568, height: 320 });
+    await more.click();
+    for (const action of await page.locator("#settings-secondary-actions button:visible").all()) {
+      await page.keyboard.press("Tab");
+      check("mobile settings: Tab reaches " + await action.innerText(),
+        await action.evaluate((button) => document.activeElement === button));
+    }
+    await page.keyboard.press("Tab");
+    check("mobile settings: Tab exits More to Cancel",
+      await page.locator("#cancel-settings-button").evaluate((button) => document.activeElement === button)
+      && await page.isHidden("#settings-secondary-actions"));
+
     await page.click("#settings-subtab-general-daemon");
     const interval = page.locator("#daemon-poll-interval");
     const original = await interval.inputValue();
     await interval.fill("2000");
     await page.waitForSelector("#settings-dirty-indicator", { state: "visible" });
-    await shortcut.press("Enter");
-    await checkSettingsFocus(page, "#packwatch-refresh-button", "landscape settings: shortcut exposes refresh");
-    await page.keyboard.press("Tab");
-    await checkSettingsFocus(page, guide, "landscape settings: Tab exposes setup guide");
+    for (const width of [568, 390]) {
+      await page.setViewportSize({ width, height: 320 });
+      await shortcut.press("Enter");
+      await checkSettingsFocus(page, "#packwatch-refresh-button", `short settings ${width}: shortcut exposes refresh`);
+      await page.keyboard.press("Tab");
+      await checkSettingsFocus(page, guide, `short settings ${width}: Tab exposes setup guide`);
+    }
     check("landscape settings: shortcut preserves draft", await interval.inputValue() === "2000");
 
     await page.setViewportSize({ width: 390, height: 844 });

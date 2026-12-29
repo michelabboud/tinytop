@@ -6249,9 +6249,15 @@ document.querySelector("#packwatch-shortcut")?.addEventListener("click", () => {
   selectSettingsTab("general", { userInitiated: true });
   selectSettingsSubTab("general", "thresholds");
   document.querySelector("#packwatch-settings-group")?.scrollIntoView({ block: "start" });
-  const refresh = elements.packwatchRefreshButton;
-  refresh?.focus({ preventScroll: true });
-  refresh?.scrollIntoView({ block: "nearest" });
+  elements.packwatchRefreshButton?.focus({ preventScroll: true });
+});
+
+// A pending edit can leave just one control's height between header and footer.
+// Center keyboard targets when the toolbar has switched to normal flow.
+document.querySelector("#packwatch-settings-group")?.addEventListener("focusin", (event) => {
+  if (window.matchMedia("(max-height: 500px)").matches) {
+    event.target.scrollIntoView({ block: "center" });
+  }
 });
 
 const settingsMore = document.querySelector("#settings-more-button");
