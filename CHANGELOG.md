@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.34.2 - Design checkpoint
+
+- Document the PackWatch rollout and provide a self-contained failure simulator. The agent still runs its existing monitoring profiles.
+
 ## 0.34.1 - Development checkpoint
 
 - Reconcile the backlog against the 0.34.0 release and record distribution status. No collector behavior changed.

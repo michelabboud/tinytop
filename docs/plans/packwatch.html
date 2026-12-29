@@ -1,0 +1,2153 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>PackWatch · TinyTop design notebook</title>
+    <style>
+      :root {
+        --ink: #15283b;
+        --sub: #4d6375;
+        --paper: #f6f6f1;
+        --rule: #d7ddd9;
+        --mint: #68e0bc;
+        --blue: #9ac6ff;
+        --amber: #ffcd75;
+        --red: #ff8878;
+        --slate: #a9bdcd;
+        --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+        --green: #086657;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font:
+          16px/1.55 system-ui,
+          sans-serif;
+      }
+      main,
+      header,
+      footer {
+        max-width: 1360px;
+        margin: auto;
+        padding: 0 4%;
+      }
+      button,
+      select,
+      input {
+        font: inherit;
+        accent-color: var(--green);
+      }
+      button,
+      a,
+      select {
+        touch-action: manipulation;
+      }
+      button,
+      select {
+        cursor: pointer;
+        color: inherit;
+        border: 1px solid #c9d2ce;
+        border-radius: 9px;
+        background: white;
+        padding: 9px 14px;
+        font-size: 14px;
+        font-weight: 620;
+      }
+      button:hover,
+      select:hover {
+        background: #e6efe9;
+      }
+      button:focus-visible,
+      a:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      summary:focus-visible {
+        outline: 3px solid #ef923a;
+        outline-offset: 4px;
+      }
+      a {
+        color: var(--green);
+        text-underline-offset: 4px;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1,
+      h2,
+      h3 {
+        line-height: 1.12;
+        letter-spacing: -0.035em;
+      }
+      h1 {
+        font-size: clamp(44px, 5.6vw, 80px);
+        letter-spacing: -0.067em;
+      }
+      h2 {
+        font-size: clamp(30px, 3.1vw, 45px);
+      }
+      h3 {
+        font-size: 22px;
+      }
+      p {
+        color: var(--sub);
+      }
+      header,
+      .row,
+      nav,
+      .brand,
+      .keys,
+      .toolbar,
+      .phases {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+      }
+      header {
+        justify-content: space-between;
+        min-height: 73px;
+        border-bottom: 1px solid var(--rule);
+      }
+      .brand {
+        font-size: 20px;
+        letter-spacing: -0.055em;
+        font-weight: 800;
+        gap: 8px;
+      }
+      .brand svg {
+        width: 36px;
+        height: 36px;
+      }
+      .mono,
+      .kicker,
+      time,
+      small {
+        font: 600 12px/1.4 var(--mono);
+        letter-spacing: 0.05em;
+      }
+      .kicker {
+        text-transform: uppercase;
+        letter-spacing: 0.12em;
+        color: var(--green);
+      }
+      nav {
+        gap: 24px;
+      }
+      nav a {
+        font-size: 14px;
+        font-weight: 600;
+        text-decoration: none;
+        color: var(--sub);
+      }
+      nav a:hover {
+        text-decoration: underline;
+      }
+      .hero {
+        padding: 31px 0 25px;
+        display: flex;
+        justify-content: space-between;
+        align-items: end;
+        gap: 24px;
+      }
+      .hero p {
+        max-width: 560px;
+        font-size: clamp(16px, 1.45vw, 20px);
+        letter-spacing: -0.015em;
+      }
+      .hero .kicker {
+        margin-bottom: 8px;
+      }
+      .tag {
+        border-radius: 50px;
+        color: var(--green);
+        background: #dfede6;
+        padding: 6px 11px;
+      }
+      .toolbar {
+        flex-wrap: wrap;
+        gap: 7px;
+        margin-bottom: 15px;
+      }
+      .toolbar button {
+        border-radius: 30px;
+        padding: 8px 15px;
+      }
+      .toolbar button[aria-pressed="true"],
+      .phases button[aria-pressed="true"],
+      .solid {
+        color: white;
+        background: var(--ink);
+        border-color: var(--ink);
+      }
+      .solid:hover {
+        background: #25445a;
+      }
+      .toolbar .kicker {
+        margin-right: 6px;
+      }
+      .lab {
+        display: grid;
+        grid-template-columns: minmax(0, 2.2fr) minmax(305px, 1fr);
+        border-radius: 20px;
+        overflow: hidden;
+        background: #fff;
+        box-shadow:
+          0 8px 30px #18354b0b,
+          0 0 0 1px #18354b14;
+      }
+      .map {
+        color: #f6fafb;
+        background-color: #102336;
+        background-image: radial-gradient(#294157 1px, transparent 1px);
+        background-size: 19px 19px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        min-width: 0;
+      }
+      .maptop,
+      .keys {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 18px 24px;
+        gap: 8px;
+      }
+      .maptop .mono {
+        color: #a8c4d9;
+      }
+      .maptop b {
+        font-size: 15px;
+        letter-spacing: 0.01em;
+      }
+      .maptop b:before {
+        content: "";
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--mint);
+        margin-right: 9px;
+      }
+      .map svg {
+        display: block;
+        width: 100%;
+        max-height: 420px;
+      }
+      .keys {
+        justify-content: center;
+        flex-wrap: wrap;
+        color: #d3e1e9;
+        font-size: 12px;
+        gap: 7px 18px;
+        padding-top: 8px;
+      }
+      .keys span:before {
+        content: "";
+        display: inline-block;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--dot);
+        margin-right: 6px;
+      }
+      .frame {
+        fill: #183449;
+        fill-opacity: 0.77;
+        stroke: #54738a;
+        stroke-dasharray: 5 5;
+      }
+      .node {
+        color: var(--mint);
+      }
+      .box {
+        fill: #162d42;
+        stroke: currentColor;
+        stroke-width: 1.5;
+      }
+      .node .ico {
+        stroke: currentColor;
+        stroke-width: 2;
+        fill: none;
+        stroke-linejoin: round;
+        stroke-linecap: round;
+      }
+      .node .main {
+        font-weight: 650;
+        fill: #fff;
+        font-size: 17px;
+      }
+      .node .stat {
+        font: 600 13px var(--mono);
+        fill: currentColor;
+      }
+      .note {
+        fill: #b6ccdc;
+        font: 600 12px var(--mono);
+        letter-spacing: 0.055em;
+      }
+      .route {
+        fill: none;
+        stroke-width: 2;
+        stroke: currentColor;
+        opacity: 0.68;
+      }
+      .pulse {
+        fill: currentColor;
+        filter: drop-shadow(0 0 4px currentColor);
+      }
+      .wire {
+        color: var(--mint);
+      }
+      .wire.lost .route {
+        stroke-dasharray: 5 7;
+      }
+      .wire.lost .pulse {
+        display: none;
+      }
+      .cross {
+        display: none;
+        stroke: currentColor;
+        stroke-width: 3;
+        stroke-linecap: round;
+      }
+      .lost .cross {
+        display: block;
+      }
+      .info {
+        padding: 24px 24px 18px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+      }
+      .info h3 {
+        font-size: clamp(23px, 2vw, 30px);
+      }
+      .info p {
+        font-size: 15px;
+      }
+      .space {
+        justify-content: space-between;
+      }
+      .badge {
+        font: 700 12px var(--mono);
+        background: #d8f3e8;
+        color: #11604e;
+        border-radius: 6px;
+        padding: 6px 8px;
+      }
+      .badge.warn {
+        background: #fff0cf;
+        color: #7a4500;
+      }
+      .badge.fail {
+        background: #ffe2db;
+        color: #922c1f;
+      }
+      .facts {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+      .facts li {
+        padding: 9px 0;
+        border-top: 1px solid var(--rule);
+        font-size: 14px;
+        display: flex;
+        align-items: baseline;
+        gap: 9px;
+        justify-content: space-between;
+      }
+      .facts strong {
+        font-size: 13px;
+        text-align: right;
+        color: var(--green);
+      }
+      .facts strong.warn {
+        color: #895300;
+      }
+      .facts strong.fail {
+        color: #ad3727;
+      }
+      .action {
+        background: #f0f4f1;
+        padding: 14px;
+        border-radius: 10px;
+        margin-top: auto;
+      }
+      .action p {
+        font-size: 14px;
+        color: var(--ink);
+        margin-top: 5px;
+      }
+      .controls {
+        grid-column: 1/-1;
+        padding: 17px 23px;
+        border-top: 1px solid var(--rule);
+        display: flex;
+        gap: 15px;
+        align-items: center;
+      }
+      .controls input {
+        min-width: 50px;
+        flex: 1;
+        cursor: pointer;
+      }
+      .controls button {
+        white-space: nowrap;
+      }
+      .controls .solid {
+        width: 106px;
+      }
+      .controls time {
+        letter-spacing: 0;
+      }
+      .strip {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 10px;
+        margin-top: 16px;
+      }
+      .strip button {
+        display: flex;
+        align-items: start;
+        text-align: left;
+        flex-direction: column;
+        gap: 5px;
+        border: 0;
+        border-radius: 0;
+        border-top: 3px solid #cbd6d3;
+        padding: 11px 5px;
+        background: transparent;
+        color: var(--sub);
+      }
+      .strip button[aria-current="true"] {
+        color: var(--ink);
+        border-color: #118671;
+        background: linear-gradient(#d9eee5, transparent);
+      }
+      .strip button:hover {
+        background: #e3ebe7;
+      }
+      .strip time {
+        font-size: 12px;
+        color: var(--green);
+      }
+      .strip span {
+        font-size: 14px;
+        font-weight: 650;
+      }
+      .section {
+        padding: 42px 0;
+        border-top: 1px solid #cbd6d3;
+        margin-top: 25px;
+        scroll-margin-top: 10px;
+      }
+      .section h2 {
+        margin: 8px 0 15px;
+      }
+      .lead {
+        max-width: 830px;
+        font-size: 18px;
+      }
+      .workflow {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        gap: 22px;
+        margin-top: 27px;
+      }
+      .workflow div {
+        border-top: 2px solid var(--ink);
+        padding-top: 15px;
+      }
+      .workflow h3 {
+        margin: 8px 0;
+        font-size: 20px;
+      }
+      .workflow p {
+        font-size: 15px;
+      }
+      .phases {
+        flex-wrap: wrap;
+        margin: 24px 0 14px;
+        gap: 8px;
+      }
+      .phase,
+      .options {
+        border: 1px solid var(--rule);
+        border-radius: 16px;
+        background: white;
+        padding: 26px;
+        display: grid;
+        grid-template-columns: 1fr 1.3fr;
+        gap: 28px;
+      }
+      .phase h3 {
+        font-size: 26px;
+        margin: 10px 0;
+      }
+      .phase ol {
+        margin: 0;
+        padding-left: 20px;
+      }
+      .phase li {
+        margin: 0 0 9px;
+      }
+      .gate {
+        padding-top: 14px;
+        border-top: 1px solid var(--rule);
+        grid-column: 1/-1;
+      }
+      .gate strong {
+        color: var(--green);
+      }
+      .options {
+        margin-top: 22px;
+      }
+      .options label {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin: 12px 0;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .options select {
+        max-width: 60%;
+      }
+      .options p {
+        font-size: 15px;
+      }
+      .formula {
+        border-left: 3px solid var(--green);
+        padding-left: 18px;
+        margin-top: 22px;
+      }
+      .formula b {
+        font-size: 30px;
+        letter-spacing: -0.035em;
+      }
+      .options h3 {
+        margin-bottom: 14px;
+      }
+      .text {
+        max-width: 870px;
+        margin: 0 auto;
+        overflow-wrap: anywhere;
+      }
+      .text h1 {
+        font-size: 37px;
+      }
+      .text h2 {
+        font-size: 28px;
+        margin: 30px 0 13px;
+      }
+      .text h3 {
+        font-size: 21px;
+        margin: 24px 0 10px;
+      }
+      .text p,
+      .text ul,
+      .text ol {
+        margin: 12px 0;
+        color: #30465b;
+      }
+      .text li {
+        margin: 6px 0;
+      }
+      .text pre {
+        white-space: pre-wrap;
+        background: #102336;
+        color: #d8faf2;
+        border-radius: 12px;
+        padding: 18px;
+        overflow-wrap: anywhere;
+      }
+      .text code {
+        font: 14px/1.6 var(--mono);
+      }
+      table {
+        border-collapse: collapse;
+        width: 100%;
+        font-size: 15px;
+      }
+      th,
+      td {
+        padding: 10px;
+        border: 1px solid var(--rule);
+        text-align: left;
+        vertical-align: top;
+      }
+      th {
+        background: #e7ede9;
+      }
+      .tbl {
+        overflow: auto;
+      }
+      summary {
+        cursor: pointer;
+        font-size: 20px;
+        font-weight: 680;
+      }
+      details {
+        border: 1px solid var(--rule);
+        background: white;
+        border-radius: 14px;
+        padding: 20px;
+        margin-top: 12px;
+      }
+      details[open] summary {
+        margin-bottom: 22px;
+      }
+      footer {
+        display: flex;
+        justify-content: space-between;
+        padding-bottom: 35px;
+        color: var(--sub);
+        font-size: 14px;
+      }
+      @media (max-width: 960px) {
+        .lab {
+          grid-template-columns: 1fr;
+        }
+        .info {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+        }
+        .info .row,
+        .info .action {
+          grid-column: 1/-1;
+        }
+        .facts {
+          grid-column: 2;
+          grid-row: 2/4;
+        }
+        .hero {
+          align-items: start;
+          flex-direction: column;
+          gap: 12px;
+        }
+        .hero p {
+          max-width: none;
+        }
+        .workflow {
+          grid-template-columns: 1fr 1fr;
+        }
+        nav {
+          gap: 13px;
+        }
+        .map svg {
+          max-height: none;
+        }
+      }
+      @media (max-width: 650px) {
+        header {
+          flex-wrap: wrap;
+          gap: 12px;
+          padding-block: 14px;
+        }
+        nav {
+          order: 3;
+          width: 100%;
+          justify-content: space-between;
+        }
+        nav a {
+          font-size: 13px;
+        }
+        .hero {
+          padding: 22px 0;
+        }
+        .info,
+        .options,
+        .phase {
+          display: flex;
+          flex-direction: column;
+          padding: 17px;
+          gap: 12px;
+        }
+        .maptop,
+        .keys {
+          padding: 12px;
+        }
+        .maptop b {
+          font-size: 13px;
+        }
+        .keys {
+          font-size: 11px;
+          gap: 4px 10px;
+        }
+        .toolbar button {
+          font-size: 13px;
+          padding: 7px 11px;
+        }
+        .toolbar .kicker {
+          display: none;
+        }
+        .controls {
+          grid-row: 2;
+          flex-wrap: wrap;
+          gap: 9px;
+          padding: 12px;
+        }
+        .controls input {
+          flex-basis: 100%;
+          order: -1;
+          margin: 0;
+        }
+        .controls button,
+        .controls select {
+          padding: 8px 10px;
+        }
+        .controls .solid {
+          width: 83px;
+        }
+        .controls time {
+          margin-left: auto;
+        }
+        .strip {
+          gap: 4px;
+        }
+        .strip span {
+          font-size: 12px;
+        }
+        .strip button {
+          padding: 7px 1px;
+        }
+        .strip time {
+          font-size: 10px;
+        }
+        .workflow {
+          grid-template-columns: 1fr;
+        }
+        .section {
+          padding: 26px 0;
+          margin-top: 16px;
+        }
+        .phase ol {
+          padding-left: 18px;
+        }
+        .phases button {
+          font-size: 13px;
+          padding: 8px;
+        }
+        .options label {
+          font-size: 13px;
+        }
+        .options select {
+          font-size: 13px;
+        }
+        .text h1 {
+          font-size: 26px;
+        }
+        .text h2 {
+          font-size: 23px;
+        }
+        .text table {
+          min-width: 570px;
+        }
+        .text pre {
+          font-size: 12px;
+        }
+        details {
+          padding: 14px;
+        }
+        .map svg {
+          width: 100%;
+        }
+        .tag {
+          font-size: 11px;
+        }
+      }
+      @media print {
+        body {
+          background: white;
+          font-size: 11pt;
+        }
+        main,
+        header {
+          padding: 0;
+        }
+        .map {
+          print-color-adjust: exact;
+          -webkit-print-color-adjust: exact;
+        }
+        .controls,
+        .toolbar,
+        nav,
+        .phases,
+        .strip,
+        summary,
+        footer {
+          display: none;
+        }
+        .lab,
+        .phase,
+        .options,
+        .workflow {
+          display: block;
+        }
+        .section,
+        details {
+          padding: 6px;
+          border: 0;
+        }
+        .map svg {
+          max-height: 315px;
+        }
+        details:not([open]) > * {
+          display: block;
+        }
+        h2,
+        h3 {
+          break-after: avoid;
+        }
+        tr,
+        pre {
+          break-inside: avoid;
+        }
+        .text table {
+          min-width: 0;
+        }
+        .text pre {
+          color: #15283b;
+        }
+        .text h2 {
+          font-size: 19pt;
+        }
+      }
+      #lab.monitor > :not(#quiet),
+      #lab:not(.monitor) > #quiet {
+        display: none;
+      }
+      #quiet {
+        padding: 32px;
+        background: white;
+        border: 1px solid var(--rule);
+        border-radius: 18px;
+      }
+      #quiet p {
+        margin: 12px 0;
+      }
+    </style>
+  </head>
+  <body id="top">
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 40 40" aria-hidden="true">
+          <rect width="40" height="40" rx="12" fill="#102336" />
+          <path
+            d="M6 21h7l4-11 6 20 4-12 2 3h5"
+            fill="none"
+            stroke="#74e7c5"
+            stroke-width="3"
+            stroke-linejoin="round"
+          /></svg
+        >TinyTop
+      </div>
+      <nav aria-label="Sections">
+        <a href="#lab">Simulator</a><a href="#stages">Roadmap</a><a href="#settings">Options</a
+        ><a href="#plan">Full plan</a>
+      </nav>
+      <span class="tag mono">DESIGN · 0.35.0</span>
+    </header>
+    <main>
+      <div class="hero">
+        <div>
+          <div class="kicker">01 / Watchdog mesh</div>
+          <h1>PackWatch</h1>
+        </div>
+        <p>
+          When a service goes quiet, which part failed? Follow the checks from the app to a second machine,
+          even when the Hub is offline.
+        </p>
+      </div>
+      <section id="lab" aria-label="Failure simulator">
+        <div id="scenarios" class="toolbar" aria-label="Select a failure"></div>
+        <div id="quiet">
+          <div class="kicker">Simulation · Monitor only</div>
+          <h3>PackWatch is off</h3>
+          <p>
+            Normal TinyTop monitoring continues. No watchdog checks, peer listener or health uploads are
+            active.
+          </p>
+          <a href="#settings">Choose another profile ↓</a>
+        </div>
+        <div class="lab">
+          <div class="map">
+            <div class="maptop"><b>Paired LAN peers</b><span class="mono">OFFLINE SIMULATION</span></div>
+            <svg id="diagram" role="img" aria-labelledby="diagramTitle diagramDesc" viewBox="0 0 780 404">
+              <title id="diagramTitle">PackWatch observation paths</title>
+              <desc id="diagramDesc">
+                The external observer watches Windows, WSL and the app endpoint. A separate witness checks
+                reachability. Windows and WSL share one host. The Hub is optional.
+              </desc>
+            </svg>
+            <div class="keys">
+              <span style="--dot: var(--mint)">Fresh</span><span style="--dot: var(--amber)">Suspect</span
+              ><span style="--dot: var(--red)">Failed check</span
+              ><span style="--dot: var(--slate)">Unknown</span
+              ><span style="--dot: var(--blue)">Optional report</span>
+            </div>
+          </div>
+          <div class="info">
+            <div class="row space">
+              <div class="kicker">Observer verdict</div>
+              <span class="badge" id="state"></span>
+            </div>
+            <h3 id="verdict" aria-live="polite"></h3>
+            <p id="reason"></p>
+            <ul class="facts" id="facts"></ul>
+            <div class="action">
+              <div class="kicker">Local response</div>
+              <p id="response"></p>
+            </div>
+          </div>
+          <div class="controls">
+            <button id="play" class="solid">Pause</button><button id="reset">Replay</button
+            ><input id="seek" type="range" min="0" max="1000" value="0" aria-label="Incident timeline" /><time
+              id="clock"
+            ></time
+            ><select aria-label="Playback speed" id="speed">
+              <option value="1">1×</option>
+              <option selected value="2">2×</option>
+              <option value="4">4×</option>
+            </select>
+          </div>
+        </div>
+        <div class="strip" id="strip" aria-label="Jump to evidence"></div>
+        <p id="applied" style="font-size: 14px; margin-top: 12px"></p>
+      </section>
+      <section class="section">
+        <div class="kicker">02 / Runtime</div>
+        <h2>One agent, four jobs</h2>
+        <p class="lead">
+          Each machine keeps its own watch list. The operator chooses the targets, peer identities and alert
+          destinations on that machine.
+        </p>
+        <div class="workflow">
+          <div>
+            <span class="kicker">01 / Probe</span>
+            <h3>Check readiness</h3>
+            <p>
+              A named service can be running while its HTTP health check fails. Record both outcomes and their
+              observation times.
+            </p>
+          </div>
+          <div>
+            <span class="kicker">02 / Exchange</span>
+            <h3>Share evidence</h3>
+            <p>
+              Paired agents exchange small authenticated observations. The receiver checks identity, sequence
+              and freshness before using a report.
+            </p>
+          </div>
+          <div>
+            <span class="kicker">03 / Decide</span>
+            <h3>Locate the failure</h3>
+            <p>
+              Compare the local result with a second vantage point. Missing evidence stays unknown. Two agents
+              on one physical host share a failure zone.
+            </p>
+          </div>
+          <div>
+            <span class="kicker">04 / Notify</span>
+            <h3>Track one incident</h3>
+            <p>
+              Record opening and recovery per check. Retries reuse the event ID. Receivers may see duplicates
+              after a lost acknowledgement or a partition.
+            </p>
+          </div>
+        </div>
+      </section>
+      <section id="stages" class="section">
+        <div class="kicker">03 / Delivery</div>
+        <h2>What ships when</h2>
+        <p class="lead">
+          The 0.35.0 target ends with a tested, read-only LAN watchdog. Each stage has a result we can
+          demonstrate before expanding its reach.
+        </p>
+        <div class="phases" id="phases"></div>
+        <div class="phase" id="phase"></div>
+      </section>
+      <section class="section" id="settings">
+        <div class="kicker">04 / Options</div>
+        <h2>Choose the monitoring policy</h2>
+        <p class="lead">
+          Try a deployment profile and adjust the failure thresholds. These controls only change this local
+          demonstration.
+        </p>
+        <div class="options">
+          <div>
+            <label
+              >Profile<select id="profile">
+                <option value="monitor">Monitor only</option>
+                <option selected value="watch">Watchdog only</option>
+                <option value="both">Combined</option>
+              </select></label
+            ><label
+              >Probe interval<select id="interval">
+                <option>3</option>
+                <option selected>5</option>
+                <option>10</option>
+                <option>30</option>
+              </select>
+              seconds</label
+            ><label
+              >Failures to open<select id="miss">
+                <option>2</option>
+                <option selected>3</option>
+                <option>4</option>
+                <option>5</option>
+              </select></label
+            ><label
+              >Successes to clear<select id="recover">
+                <option>1</option>
+                <option selected>2</option>
+                <option>3</option>
+              </select></label
+            ><label>Hub view (P1D)<input type="checkbox" id="hub" checked /></label
+            ><button class="solid" id="apply">Run selected policy ↑</button>
+          </div>
+          <div>
+            <h3 id="policyName"></h3>
+            <p id="policyText"></p>
+            <div class="formula" id="formula"></div>
+            <p style="margin-top: 15px">
+              The example uses a two-second timeout and zero scheduling jitter. Timelines mark completed
+              results. For silence drills the Alert marker tracks the peer. An independent tunnel alert can
+              arrive sooner. Peer silence is evaluated separately using a freshness window of three intervals.
+            </p>
+          </div>
+        </div>
+      </section>
+      <section id="plan" class="section">
+        <div class="kicker">05 / Engineering notebook</div>
+        <h2>Implementation details</h2>
+        <details open>
+          <summary>Read the complete PackWatch plan</summary>
+          <article class="text">
+            <h1>PackWatch implementation plan</h1>
+            <p>
+              Dev mode is production. Credentials, health history and accurate incident reporting require
+              protection. Local configuration, HTTP probes, peer messages and optional Hub uploads cross trust
+              boundaries. An unpaired network participant could impersonate an observer or submit misleading
+              results. Authenticated identities, encrypted transport, scoped observation rights and bounded
+              parsing protect those boundaries. Private target addresses, authentication material and process
+              details stay local by default. Local writes require owner permissions or existing settings
+              authorization. Peer authority covers observations only. State writes must preserve history
+              through crashes, disk pressure and downgrade.
+            </p>
+            <div class="tbl">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Record</th>
+                    <th>Value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Written</td>
+                    <td>December 28, 2026</td>
+                  </tr>
+                  <tr>
+                    <td>Updated</td>
+                    <td>December 29, 2026</td>
+                  </tr>
+                  <tr>
+                    <td>Authorization</td>
+                    <td>Michel approved the proposal on December 29 and requested detailed phases first</td>
+                  </tr>
+                  <tr>
+                    <td>Current deliverable</td>
+                    <td>Plan and interactive preview first. Implementation follows as separate work</td>
+                  </tr>
+                  <tr>
+                    <td>First target</td>
+                    <td>TinyTop 0.35.0 after P0, P1A, P1B and P1C pass</td>
+                  </tr>
+                  <tr>
+                    <td>Supporting records</td>
+                    <td>
+                      <a href="#adr">Architecture decision</a> and <a href="#lab">visual walkthrough</a>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Authorized implementation runs stages back to back after their recorded gates pass. The
+              coordinator owns integration, shared records and candidate freezes. Scoped workers return file
+              lists, candidate SHAs, evidence and blockers through session messages. OpenAI models handle
+              development. Reviews use the available Hexe Ari or agy/Neon route under existing spending
+              limits. Unavailable review capability blocks its dependent gate while independent authorized
+              work continues.
+            </p>
+            <p>
+              The coordinator splits stages into batches of 5–15 tasks or approximately 2,000 changed lines,
+              closing earlier for risk or dependency. Identity, credential and authorization changes receive
+              task-grain deep review. Serialize shared-file edits. Independent fixtures, platform
+              documentation and interface preparation may proceed alongside reviews. Record one broad check
+              run per frozen candidate and independent review judgments with their evidence limits.
+            </p>
+            <h2>Product and operator journey</h2>
+            <p>
+              PackWatch adds an optional watchdog capability to the existing TinyTop binary and service. Each
+              agent checks configured targets, retains bounded health history, evaluates incidents and
+              delivers alerts independently. Paired agents exchange authenticated observations. An optional
+              Hub presents results through the existing outbound reporting relationship.
+            </p>
+            <p>
+              The operator chooses a profile, adds checks, verifies results, tests alert delivery and pairs
+              another machine. Status shows observer, target, result age and reason. A sustained failure in a
+              disposable check must produce one opening transition and one recovery per observer and check,
+              even with the Hub unavailable. Related heartbeat and endpoint incidents open and recover
+              independently.
+            </p>
+            <div class="tbl">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Profile</th>
+                    <th>Collection and history</th>
+                    <th>PackWatch behavior</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><code>monitor</code></td>
+                    <td>Existing TinyTop defaults, dashboard, history and configured exports</td>
+                    <td>Default profile. PackWatch listeners and checks disabled</td>
+                  </tr>
+                  <tr>
+                    <td><code>watchdog-only</code></td>
+                    <td>
+                      Heavy collectors, telemetry history and telemetry upload disabled unless explicitly
+                      selected
+                    </td>
+                    <td>
+                      Local checks, health history and alerts. Peer listener requires explicit enablement
+                    </td>
+                  </tr>
+                  <tr>
+                    <td><code>combined</code></td>
+                    <td>Existing monitoring configuration plus selected PackWatch capabilities</td>
+                    <td>Independent collection and health schedules</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Profiles are separate from existing dashboard layout modes. Switching preserves monitoring
+              settings and history. Prior Hub enrollment remains visible, with telemetry upload suspended in
+              <code>watchdog-only</code> until explicitly selected. Health reporting receives its own opt-in.
+              Setup displays effective collection, upload and listener choices before saving.
+            </p>
+            <p>
+              These are proposed CLI interfaces, unavailable in current releases. Addresses are documentation
+              examples. P0 registers the selected listener port.
+            </p>
+            <pre><code class="language-bash">tinytop packwatch profile set watchdog-only
+tinytop packwatch check add agent --id local-agent
+tinytop packwatch check add process --id example-worker --name example-worker
+tinytop packwatch check add http --id example-ready --url http://127.0.0.1:8080/health
+tinytop packwatch status --json
+tinytop packwatch alerts test
+tinytop packwatch enable --listen 192.0.2.10:4290
+tinytop packwatch pairing create --expires 10m
+tinytop packwatch peer pair --input -
+tinytop packwatch peer revoke example-peer
+tinytop packwatch disable
+</code></pre>
+            <p>
+              Pairing material enters through standard input and stays out of shell history, arguments and
+              logs. Help, validation errors and service commands must expose the workflow across supported
+              platforms.
+            </p>
+            <h2>Contracts and defaults</h2>
+            <p>
+              Checks run every five seconds with a two-second total execution timeout. Three consecutive
+              failed results open an incident. Two consecutive successful results recover it. Peer
+              observations expire after three intervals by default (fifteen seconds). For peer silence, wait
+              for both expiry and the configured reachability failure threshold before alerting. Direct HTTP
+              failures use their own threshold. Values are configurable within validated limits and appear in
+              status. Counters advance on completed eligible results. Inaccessible, unsupported, skipped and
+              stale checks retain explicit reasons and cannot manufacture recovery.
+            </p>
+            <div class="tbl">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Contract</th>
+                    <th>Required fields and behavior</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Check</td>
+                    <td>
+                      Version, stable local ID, kind, locally configured target, schedule, timeout,
+                      thresholds, enabled flag and privacy policy
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Result</td>
+                    <td>
+                      Observer identity, boot/session ID, target/check IDs, increasing sequence, configuration
+                      revision, observed time, duration, state and bounded reason code
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Observation</td>
+                    <td>
+                      Versioned authenticated envelope. Receiver records monotonic receipt age and rejects
+                      duplicate, reordered or incompatible data
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Incident</td>
+                    <td>
+                      Stable incident ID, observer/target/check scope, opening evidence, transition sequence,
+                      state, notification attempts and recovery evidence
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>Capability</td>
+                    <td>
+                      Platform, supported checks, service startup coverage and actionable unsupported reasons
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Use <code>healthy</code>, <code>unhealthy</code>, <code>unknown</code> and
+              <code>stale</code> consistently. Agent silence produces an unknown host/path assessment after
+              freshness expires. A failed HTTP check establishes endpoint failure from its configured vantage
+              point. Process presence and service-manager state remain distinct from application readiness.
+              Display observers and physical failure zones. Independent observations increase confidence.
+              Local checking works with one observer.
+            </p>
+            <p>
+              Heartbeat request timeouts count as failed reachability checks. Their incidents retain an
+              unknown-path diagnosis. Cached application results expire independently. Silence alone cannot
+              establish an application failure or host crash.
+            </p>
+            <p>
+              Monotonic time governs scheduling and freshness. Wall time serves display and history. After
+              restart, cached peer reports start stale and require fresh authenticated data. Old sessions,
+              replayed successes and previous configuration revisions cannot clear newer incidents. Persist
+              transitions and notification identity atomically. Delivery is best effort with bounded retries
+              and explicit delivery-failed status. Key each notification by incident ID and transition
+              sequence. Retry with the same key. Per destination, finish or exhaust opening attempts before
+              sending recovery with the opening outcome. Test lost acknowledgements and restart between
+              attempts. Receivers can see duplicates unless they deduplicate by key. Partitioned observers may
+              each notify under their own incident identity.
+            </p>
+            <h2>P0 foundations</h2>
+            <p>
+              The coordinator inventories <code>main.rs</code>, <code>writer.rs</code>,
+              <code>service.rs</code>, <code>alerts.rs</code>, the types/store/collectors crates and embedded
+              dashboard. Current alerts provide bounded background delivery and in-memory threshold state.
+              PackWatch adds durable health incident state and typed payloads while preserving metric alert
+              behavior.
+            </p>
+            <ol>
+              <li>
+                The configuration owner adds versioned profile/check types and compatible settings
+                import/export. Boundaries are <code>tinytop-types</code>, <code>tinytop-store</code>, the CLI
+                parser and help. Evidence covers old settings, profile round trips, effective defaults and
+                ambiguous targets.
+              </li>
+              <li>
+                The storage owner adds private <code>packwatch.sqlite</code> through
+                <code>tinytop-store</code>, separate from telemetry history. Credentials and identity use
+                owner-protected sidecars. Bound event history to seven days and 10,000 events, whichever
+                arrives first. Preserve open incidents separately within configured check limits. Evidence
+                covers atomic writes, restart, interrupted migration, disk pressure and permissions.
+              </li>
+              <li>
+                The runtime owner adds a cancellation-aware scheduler and separates collection, checks,
+                delivery and peers in <code>writer.rs</code> and focused PackWatch modules.
+                <code>service.rs</code> carries the selected profile. Evidence proves hung probes cannot delay
+                collection or shutdown.
+              </li>
+            </ol>
+            <p>
+              P0 records transport options in the architecture decision. Prefer mutually authenticated TLS
+              with pinned identities through maintained libraries. Compare an established authenticated
+              datagram transport if footprint or reachability warrants it. Record dependency vetting, rotation
+              and revocation behavior before implementation. Custom cryptography remains outside scope.
+            </p>
+            <p>
+              P0 exits with reviewed contracts, synthetic fixtures, registered listener scope and monitoring
+              compatibility. P1A consumes these contracts.
+            </p>
+            <h2>P1A local checks and incidents</h2>
+            <p>
+              The checks owner implements scheduler heartbeat, exact configured process selectors, native
+              service-state adapters and fixed HTTP/HTTPS readiness probes in PackWatch modules and
+              <code>tinytop-collectors</code>. Add targeted methods so one process check avoids complete
+              process telemetry. Surface ambiguous matches and permissions. Qualify Windows Service Control
+              Manager, Linux systemd and macOS launchd adapters with native evidence.
+            </p>
+            <p>
+              Adapters use native APIs or fixed argument arrays with validated service identifiers. Check
+              definitions accept neither shell expressions nor scripts. Operators configure all probe
+              destinations locally.
+            </p>
+            <p>
+              HTTP checks use locally configured destinations and expected status codes. Disable redirects by
+              default, cap response reads and apply execution timeout across name resolution, connection and
+              response. Credentials come from named environment variables or protected files. Shared results
+              omit sensitive URLs, bodies and headers, carrying a check label and reason code.
+            </p>
+            <p>
+              The alert owner reuses sanitized webhook delivery from <code>alerts.rs</code>, including its
+              four-delivery concurrency limit, with a typed PackWatch payload and durable retry bookkeeping.
+              Evaluation remains independent of receiver availability. The interface owner adds CLI and
+              dashboard status, event history and effective configuration under existing write authorization.
+            </p>
+            <p>
+              Acceptance requires deterministic timing tests for thresholds, flapping, scheduler delay,
+              unavailable checks, restart and clock changes. Disposable process, service and HTTP fixtures
+              produce one opening transition and one recovery. Slow delivery leaves collection and checks
+              responsive. P1B starts after local contracts pass review.
+            </p>
+            <h2>P1B paired LAN observations</h2>
+            <p>
+              The transport owner adds explicit two-sided pairing with durable identity, short-lived
+              single-use pairing material and fingerprint confirmation through an operator-controlled channel.
+              Scope peers to advertised check IDs. Pairing grants observation rights. Revocation rejects
+              subsequent sessions and invalidates active observations. Re-pairing requires fresh trust
+              confirmation. Mesh credentials remain independent of Hub enrollment.
+            </p>
+            <p>
+              Bind a separate encrypted listener to the selected interface and port. Preserve the loopback
+              dashboard boundary. Validate wildcard binds, firewall guidance, message size limits, session
+              limits and handshake timeouts. Start with configured addresses. Optional multicast discovery may
+              suggest candidates after manual transport qualification, with pairing still required.
+            </p>
+            <p>
+              The state owner implements freshness and sequence/session handling in PackWatch modules and
+              store contracts. Status explains disagreement and correlated failure zones. Exercise two
+              physical machines, reconnects, address changes, unpaired identities, revocation, malformed
+              messages and incompatible versions. Preserve accepted-observation evidence and notification
+              receipts. P1C follows paired-path review.
+            </p>
+            <h2>P1C failure drills and platform gates</h2>
+            <p>
+              The qualification owner uses disposable workloads on native Windows, a separate WSL instance and
+              another physical LAN machine. Windows and WSL share a physical failure zone. Include inside-WSL
+              readiness and an independent end-to-end check where an external application path exists.
+            </p>
+            <div class="tbl">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Controlled event</th>
+                    <th>Required evidence</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Stop application while agent runs</td>
+                    <td>Application incident, fresh agent observations and recovery</td>
+                  </tr>
+                  <tr>
+                    <td>Stop WSL while Windows responds</td>
+                    <td>Unknown WSL path and fresh Windows evidence</td>
+                  </tr>
+                  <tr>
+                    <td>Disconnect host or observer network</td>
+                    <td>Unknown host/path assessment with observer named</td>
+                  </tr>
+                  <tr>
+                    <td>Break tunnel while origin responds locally</td>
+                    <td>External-path failure alongside fresh origin result</td>
+                  </tr>
+                  <tr>
+                    <td>Stop Hub</td>
+                    <td>Continuing checks, history and delivered opening/recovery alerts</td>
+                  </tr>
+                  <tr>
+                    <td>Partition, restart and reconnect</td>
+                    <td>Expiring reports, preserved incidents, fresh recovery and bounded notifications</td>
+                  </tr>
+                  <tr>
+                    <td>Revoke identity</td>
+                    <td>Rejected observations and sessions with sanitized reasons</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <p>
+              Linux qualifies user-systemd startup, logout/reboot coverage and lingering requirements. Windows
+              currently uses an interactive per-user Scheduled Task. Measure logged-out and reboot coverage
+              before claiming unattended availability. WSL evidence records distribution startup, host sleep
+              and VM shutdown. macOS currently uses a user LaunchAgent. Validate login, logout, sleep/wake and
+              adapters on native macOS before advertising support. Unsupported capabilities remain visible.
+              Cross-compilation alone cannot qualify runtime behavior.
+            </p>
+            <p>
+              The 0.35.0 gate requires exact-candidate automated checks, native receipts, monitoring/Hub
+              regressions, performance measurements and independent reviews. Publish a matrix naming qualified
+              platform/check combinations and limitations. Missing required native evidence blocks the
+              corresponding support claim and release acceptance decision.
+            </p>
+            <h2>Performance and rollback</h2>
+            <p>
+              Initial budgets cover four paired nodes and ten checks per node.
+              <code>watchdog-only</code> targets under 1% of one CPU core averaged over thirty minutes and
+              under 40 MiB resident memory. Allow four concurrent checks and one in-flight execution per
+              check, reporting skipped work. Cap configuration at 32 peers and 64 checks, peer envelopes at 64
+              KiB, routine traffic at 5 KiB/s per peer and pending alert records at 100. Preserve incident
+              state on overflow and expose counters. P0 validates these proposed limits against representative
+              hardware.
+            </p>
+            <p>
+              Measure monitoring baseline, watchdog-only and combined mode, including stalled probes,
+              partitions and receiver failure. Combined mode should add less than 10% to baseline collection
+              duration at the 95th percentile. Preserve measurements and failed runs. A budget miss requires
+              correction or a recorded acceptance decision.
+            </p>
+            <p>
+              Before activation, preserve binary, settings and database backups with integrity evidence.
+              Disabling PackWatch cancels work and closes its listener while retaining identity, configuration
+              and history. Restoring <code>monitor</code> reuses saved monitoring settings. Keep telemetry
+              schema compatible with the previous release. Downgrade preserves the separate health store.
+              Restoration verifies telemetry and future PackWatch continuity. Disabling or reinstalling
+              preserves credentials and evidence.
+            </p>
+            <h2>P1D optional Hub presentation</h2>
+            <p>
+              After P1C, an interface owner may add independently enabled health uploads and a read-only Hub
+              view through a separately reviewed protocol capability. Display observer, evidence age, incident
+              state and delivery status. Older Hubs retain telemetry behavior. Hub outage preserves local
+              operation. Hub membership grants no mesh trust. The 0.35.0 core milestone stands independently
+              of this optional stage.
+            </p>
+            <h2>P2 private sites</h2>
+            <p>
+              The networking owner qualifies existing identities and contracts across explicitly enrolled
+              private overlays or authorized tunnels. Test site isolation, relay loss, clock differences,
+              revocation and reconnect. Each site continues local checks. Remote silence produces site/path
+              unknown. Document reachability and firewall requirements, retaining independent local alerts.
+              Public inbound management and Internet-wide discovery remain outside this phase.
+            </p>
+            <h2>P3 future local recovery</h2>
+            <p>
+              Recovery requires a separate future opt-in and plan after observation quality is proven. Permit
+              locally configured service-manager actions with minimal privileges, grace periods, cooldowns,
+              attempt caps, audit entries and post-action readiness checks. Peer messages remain
+              observational. A missing heartbeat supplies insufficient recovery authority. Remote shell,
+              peer-issued restarts and automatic host reboots remain outside proposed scope.
+            </p>
+          </article>
+        </details>
+        <details id="adr">
+          <summary>Architecture decision · 0059</summary>
+          <article class="text">
+            <h1>0059 · PackWatch decisions stay local</h1>
+            <h2>Context</h2>
+            <p>
+              A monitoring system should be able to explain loss of its own dashboard. A Windows agent and a
+              WSL agent can observe different layers of the same machine. They still share power and hardware.
+              An outside witness supplies a separate viewpoint. Silence alone cannot identify which component
+              failed.
+            </p>
+            <h2>Decision</h2>
+            <p>
+              Introduce an opt-in profile within the TinyTop agent. The default profile keeps its current
+              behavior. Each enabled agent owns its targets, identities, freshness limits, incident state and
+              alert routes. Pair peers explicitly. Accept bounded health observations only. Keep the optional
+              Hub reporting path separate from pairing and from local decisions.
+            </p>
+            <p>
+              Use a local check for service readiness, a separate external check for the user path and an
+              independent physical observer for host reachability. Preserve the observer identity and time
+              with each result. Mark unobservable checks unknown. During a network partition, agents can alert
+              independently. The first release performs no repair actions.
+            </p>
+            <h2>Alternatives rejected</h2>
+            <ul>
+              <li>A Hub-controlled scheduler would make loss of the Hub a loss of monitoring.</li>
+              <li>
+                A separate daemon would duplicate installation, service management and platform maintenance.
+              </li>
+              <li>
+                Requiring a majority before every alert would suppress useful warnings on small or partitioned
+                networks.
+              </li>
+              <li>
+                Executing arbitrary scripts supplied by peers would give a reporting connection control over
+                the host.
+              </li>
+            </ul>
+            <h2>Consequences</h2>
+            <p>
+              Operators must explicitly configure pairing and delivery. Some partitions can cause duplicate
+              notifications. A watchdog-only installation needs its own bounded state even with telemetry
+              history off. Site bridging and local recovery require separate verification. Existing Hub users
+              keep their current link and sharing choices.
+            </p>
+            <h2>Status</h2>
+            <p>
+              Accepted for planning on 2026-12-29. The <a href="#plan">implementation plan</a> defines
+              delivery and verification. No runtime changes ship with this record.
+            </p>
+          </article>
+        </details>
+      </section>
+    </main>
+    <footer><span>TinyTop · PackWatch design · 29 Dec 2026</span><a href="#top">Back to top ↑</a></footer>
+    <script>
+      const $ = (id) => document.getElementById(id),
+        els = (sel) => [...document.querySelectorAll(sel)];
+      const cases = [
+        [
+          "App fails",
+          "Application unhealthy",
+          "The service process is still present. Its local readiness check and the external HTTP check both fail. Windows and WSL continue to report.",
+          "Inspect the application and its dependencies. Leave the host and tunnel running.",
+        ],
+        [
+          "WSL stops",
+          "WSL unreachable",
+          "Windows still responds. The guest heartbeat expires and its app disappears from the external path. The app’s local state is unknown.",
+          "Investigate the WSL instance first. The endpoint has a separate incident and recovery. Verify the external path too.",
+        ],
+        [
+          "Host silent",
+          "Host or path unreachable",
+          "Both observers lose the Windows and WSL signals. A shared network failure could look the same as host power loss.",
+          "Check physical power and the shared network. A missing heartbeat cannot authorize a restart.",
+        ],
+        [
+          "Tunnel breaks",
+          "External path unhealthy",
+          "The local HTTP check returns 200 and the agent still reports. The observer’s end-to-end request fails through the tunnel.",
+          "Check the tunnel and routing before touching the application.",
+        ],
+        [
+          "Hub offline",
+          "Hub reporting unavailable",
+          "Peer observations and endpoint checks still arrive. The reporting connection alone fails.",
+          "Keep local checks, history and notifications running. Report only the loss of Hub visibility.",
+        ],
+        [
+          "LAN split",
+          "One observer is isolated",
+          "The observer loses its direct host path. The witness still reaches the host and sends a fresh independent observation.",
+          "Investigate the observer’s route. Expire old samples and accept only fresh evidence on reconnection.",
+        ],
+        [
+          "Peer revoked",
+          "Peer access revoked",
+          "The operator removes the witness from the local trust list. Its next message is rejected even if its previous report was healthy.",
+          "Discard the message and record the denial. Re-pair explicitly to restore observation rights.",
+        ],
+      ];
+      const stages = [
+        [
+          "P0",
+          "Foundation",
+          "Define the boundary",
+          "Keep existing monitoring and Hub links unchanged until the operator selects PackWatch.",
+          [
+            "Trace startup, collectors, settings and notification ownership.",
+            "Define profile selection, a versioned record and bounded storage.",
+            "Record idle CPU, memory, disk and traffic baselines on each target.",
+          ],
+          "Normal mode opens no mesh socket and passes existing monitoring tests.",
+        ],
+        [
+          "P1A",
+          "Local checks",
+          "Prove local monitoring",
+          "A single agent must be useful with every network dependency disconnected.",
+          [
+            "Validate named process, service and HTTP checks locally.",
+            "Schedule bounded probes and test timeouts with a controlled clock.",
+            "Persist incidents and deliver threshold and recovery notices through a bounded queue.",
+          ],
+          "A failed app opens one incident, survives an agent restart and recovers once.",
+        ],
+        [
+          "P1B",
+          "LAN peers",
+          "Pair independent observers",
+          "Use separate machine identities and an explicit interface for read-only observation.",
+          [
+            "Pair two machines and compare fingerprints through a trusted channel.",
+            "Exchange versioned, expiring results. Reject duplicates, stale reports and revoked peers.",
+            "Add a second witness in a separate failure zone. Keep discovery optional.",
+          ],
+          "Loss of the Hub does not stop LAN monitoring. Peers can never issue actions.",
+        ],
+        [
+          "P1C",
+          "Release drills",
+          "Qualify 0.35.0",
+          "Use disposable services on native Windows, WSL and a physical Linux peer. Qualify macOS separately.",
+          [
+            "Run each failure in the simulator against real test fixtures.",
+            "Measure unattended startup, resource ceilings, false alerts and recovery.",
+            "Verify upgrades, normal monitoring, existing Hub upload and rollback.",
+          ],
+          "Ship only verified platforms and capabilities. Demonstrate local notification with the Hub down.",
+        ],
+        [
+          "P1D",
+          "Hub view",
+          "Add optional visibility",
+          "Let operators see which observer reported each incident and how old its evidence is.",
+          [
+            "Negotiate capability with compatible Hubs.",
+            "Send only the selected health summaries over an existing outbound link.",
+            "Display age and conflicting observations. Test old clients and absent Hubs.",
+          ],
+          "A disconnected or older Hub cannot block local decisions or enable enrollment.",
+        ],
+        [
+          "P2",
+          "Private sites",
+          "Connect separate networks",
+          "Extend the same observation model over existing authorized private connections.",
+          [
+            "Choose explicit site membership and permitted routes.",
+            "Use named peers across private links without public discovery.",
+            "Disconnect one site, revoke an identity and reconcile expiring evidence.",
+          ],
+          "Local checks continue during a partition. A missing site never becomes a claim that every host crashed.",
+        ],
+        [
+          "P3",
+          "Local recovery",
+          "Consider local actions",
+          "Future option only. The read-only release has no mechanism to restart a service.",
+          [
+            "Require a local allowlist, least privilege and a maintenance policy.",
+            "Start with dry runs. Add grace, cooldown, an attempt limit and an audit trail.",
+            "Check readiness after a permitted local action and escalate failed recovery.",
+          ],
+          "A separate decision and qualification are required. No peer commands, remote shell or automatic host reboot.",
+        ],
+      ];
+      let scenario = 0,
+        playing = false,
+        t = 0,
+        policy = { i: 5, m: 3, r: 2, hub: true, profile: "watch" },
+        last = 0,
+        stamp = "",
+        paths = [],
+        phaseIndex = 0;
+      const icons = [
+        "M3 3h18v13H3z M7 21h10 M12 16v5 M6 10h3l2-4 3 7 2-3h2",
+        "M2 12Q12 -1 22 12Q12 25 2 12Z M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0",
+        "M3 4h18v6H3z M3 14h18v6H3z M6 7h2 M6 17h2",
+        "M3 5L21 2v20L3 19z M11 4v16 M3 12h18",
+        "M2 4h20v16H2z M6 9l3 3-3 3 M12 15h5",
+        "M8 6l-6 6 6 6 M16 6l6 6-6 6 M14 4l-4 16",
+      ];
+      const names = ["Observer", "Witness", "TinyTop Hub", "Windows", "WSL guest", "App · HTTP"];
+      const palette = { ok: "mint", optional: "blue", warn: "amber", fail: "red", off: "slate" };
+      function draw() {
+        const mobile = innerWidth <= 650,
+          svg = $("diagram"),
+          w = mobile ? 165 : 211,
+          h = mobile ? 64 : 76;
+        const positions = mobile
+          ? [
+              [10, 161],
+              [10, 43],
+              [10, 322],
+              [229, 43],
+              [229, 161],
+              [229, 279],
+            ]
+          : [
+              [47, 157],
+              [47, 35],
+              [47, 291],
+              [508, 43],
+              [508, 157],
+              [508, 271],
+            ];
+        const edges = mobile
+          ? [
+              [1, "M92 107V161"],
+              [2, "M92 225V322"],
+              [3, "M229 75H204V174H175"],
+              [4, "M229 193H175"],
+              [5, "M229 311H204V213H175"],
+              [6, "M229 58H175"],
+              [7, "M311 225V279"],
+            ]
+          : [
+              [1, "M152 111V157"],
+              [2, "M152 233V291"],
+              [3, "M508 81H404Q390 81 390 95V161Q390 175 376 175H258"],
+              [4, "M508 195H258"],
+              [5, "M508 309H404Q390 309 390 295V229Q390 215 376 215H258"],
+              [6, "M508 60H258"],
+              [7, "M614 233V271"],
+            ];
+        svg.setAttribute("viewBox", mobile ? "0 0 405 410" : "0 0 780 404");
+        let html =
+          '<title id="diagramTitle">PackWatch observation paths</title><desc id="diagramDesc">Observer and witness occupy separate machines. The right group is one physical host with Windows, WSL and an app. The Hub receives an optional outbound report.</desc>';
+        html += mobile
+          ? '<rect class="frame" x="219" y="7" width="184" height="367" rx="16"/><text class="note" x="237" y="29">ONE HOST</text>'
+          : '<rect class="frame" x="475" y="5" width="276" height="383" rx="18"/><text class="note" x="509" y="29">ONE PHYSICAL HOST</text><text x="278" y="46" class="note">WITNESS CHECK</text><text x="272" y="157" class="note">HEARTBEAT</text><text x="271" y="244" class="note">VIA TUNNEL</text><text x="169" y="269" class="note">OPTIONAL</text><text x="633" y="257" class="note">LOCAL</text>';
+        for (const [id, d] of edges)
+          html +=
+            '<g class="wire" id="w' +
+            id +
+            '"><path class="route" d="' +
+            d +
+            '"/><circle r="4" class="pulse"/><path d="M-5 -5L5 5M-5 5L5 -5" class="cross"/></g>';
+        positions.forEach(([x, y], i) => {
+          html +=
+            '<g class="node" id="n' +
+            i +
+            '" transform="translate(' +
+            x +
+            " " +
+            y +
+            ')"><rect width="' +
+            w +
+            '" height="' +
+            h +
+            '" rx="13" class="box"/><path class="ico" transform="translate(' +
+            (mobile ? 9 : 16) +
+            " " +
+            (h / 2 - 12) +
+            ')" d="' +
+            icons[i] +
+            '"/><text x="' +
+            (mobile ? 39 : 55) +
+            '" y="' +
+            (h / 2 - 4) +
+            '" class="main">' +
+            names[i] +
+            '</text><text x="' +
+            (mobile ? 39 : 55) +
+            '" y="' +
+            (h / 2 + 17) +
+            '" class="stat"></text></g>';
+        });
+        svg.innerHTML = html;
+        paths = edges.map(([id]) => {
+          const g = $("w" + id),
+            p = g.querySelector(".route"),
+            len = p.getTotalLength(),
+            m = p.getPointAtLength(len / 2);
+          g.querySelector(".cross").setAttribute("transform", "translate(" + m.x + " " + m.y + ")");
+          return [g, p, len, g.querySelector("circle")];
+        });
+        stamp = "";
+        render();
+      }
+      function timeline() {
+        const { i, m, r } = policy;
+        const open = (scenario === 6 ? 2 : [1, 2, 5].includes(scenario) ? Math.max(3, m) : m) * i;
+        return [0, i, open, open + 2 * i, open + (1 + r) * i];
+      }
+      function play(on) {
+        playing = on;
+        last = 0;
+        $("play").textContent = on ? "Ⅱ  Pause" : t >= timeline()[4] ? "Replay" : "▶  Play";
+      }
+      function jump(sec) {
+        t = sec;
+        play(false);
+        render();
+      }
+      function run() {
+        t = 0;
+        stamp = "";
+        play(!matchMedia("(prefers-reduced-motion: reduce)").matches);
+        render();
+      }
+      function choose(s) {
+        $("applied").textContent = [
+          "Simulation",
+          policy.profile === "watch" ? "Watchdog only" : "Combined",
+          policy.i + " s interval",
+          policy.m + " failures to alert",
+          policy.r + (policy.r === 1 ? " success" : " successes") + " to clear",
+          "P1D Hub view " + (policy.hub ? "on" : "off"),
+        ].join(" · ");
+        scenario = s;
+        els("#scenarios button").forEach((b, k) => {
+          b.setAttribute("aria-pressed", s === k);
+          b.disabled = k === 4 && !policy.hub;
+        });
+        run();
+      }
+      function render() {
+        const [zero, first, open, restore, end] = timeline(),
+          i = policy.i;
+        const stage = t >= end ? 4 : t >= restore ? 3 : t >= open ? 2 : t >= first ? 1 : 0;
+        const rev = scenario === 6,
+          active = stage === 1 || stage === 2,
+          suspect = stage === 1,
+          down = suspect ? "warn" : "fail",
+          missed = Math.floor(t / i),
+          success = Math.floor((t - restore) / i) + 1;
+        $("clock").textContent = Math.floor(t) + "s / " + end + "s";
+        $("seek").value = Math.round((t / end) * 1000);
+        $("seek").setAttribute("aria-valuetext", Math.floor(t) + " seconds of " + end);
+        const key = [scenario, stage, missed, policy.hub].join("-");
+        if (stamp !== key) {
+          stamp = key;
+          const data = [
+            ["ok", "Checking"],
+            ["ok", "Reachable"],
+            policy.hub ? ["optional", "Reporting"] : ["off", "Disabled"],
+            ["ok", "Responding"],
+            ["ok", "Responding"],
+            ["ok", "HTTP 200"],
+          ];
+          let local = "HTTP 200",
+            remote = "HTTP 200",
+            wireStatus = "ok",
+            localStatus = "ok",
+            witness = "ok";
+          if (active) {
+            if (scenario === 0) {
+              data[5] = [down, "HTTP 503"];
+              local = remote = "HTTP 503";
+              wireStatus = localStatus = down;
+            }
+            if ([1, 2, 5].includes(scenario)) {
+              data[4] = [t < 3 * i ? "warn" : "off", t < 3 * i ? "Missed" : "Stale"];
+              data[5] = t < 3 * i ? ["warn", "Last 200"] : ["off", "Unknown"];
+              local = "Unknown";
+              remote = "Timeout";
+              wireStatus = missed >= policy.m ? "fail" : "warn";
+              localStatus = t < 3 * i ? "warn" : "off";
+            }
+            if ([2, 5].includes(scenario))
+              data[3] = [t < 3 * i ? "warn" : "off", t < 3 * i ? "Missed" : "Stale"];
+            if (scenario === 2) {
+              data[1] = [down, "No host reply"];
+              witness = down;
+            }
+            if (scenario === 5) data[1] = ["ok", "Host replies"];
+            if (scenario === 3) {
+              remote = "Timeout";
+              wireStatus = down;
+            }
+            if (scenario === 4) data[2] = [down, "Offline"];
+            if (rev) {
+              data[1] = ["off", "Revoked"];
+              witness = "off";
+            }
+          }
+          const color = (el, state) => {
+            el.style.color = "var(--" + palette[state] + ")";
+          };
+          data.forEach(([v, txt], k) => {
+            color($("n" + k), v);
+            $("n" + k).querySelector(".stat").textContent = txt;
+          });
+          const states = [
+            null,
+            active && rev ? "off" : "ok",
+            data[2][0],
+            data[3][0],
+            data[4][0],
+            wireStatus,
+            witness,
+            localStatus,
+          ];
+          for (let n = 1; n < 8; n++) {
+            const g = $("w" + n),
+              s = states[n];
+            color(g, s);
+            g.classList.toggle("lost", s === "fail" || s === "off" || s === "warn");
+            g.style.visibility = n === 2 && !policy.hub ? "hidden" : "visible";
+          }
+          const [, verdict, why, response] = cases[scenario];
+          const badge = $("state");
+          badge.className = "badge " + (stage === 2 ? "fail" : stage === 1 || stage === 3 ? "warn" : "");
+          badge.textContent = [
+            "HEALTHY",
+            "SUSPECT",
+            rev ? "REVOKED" : "OPEN",
+            "VERIFYING",
+            rev ? "PAIRED" : "CLEARED",
+          ][stage];
+          $("verdict").textContent = [
+            "Checks agree",
+            "Waiting for evidence",
+            verdict,
+            rev ? "Verify the new pairing" : "Fresh checks return",
+            rev ? "Trust restored" : "Recovery confirmed",
+          ][stage];
+          $("reason").textContent = [
+            "The app answers locally and through the tunnel. " +
+              (policy.hub
+                ? "The Hub receives an optional summary."
+                : "Local decisions continue with Hub reporting disabled."),
+            missed +
+              " consecutive failed result" +
+              (missed > 1 ? "s" : "") +
+              ". " +
+              ([1, 2, 5].includes(scenario)
+                ? "The last heartbeat expires after " + 3 * i + " seconds."
+                : "A short interruption may resolve on its own."),
+            why,
+            (rev ? "The operator paired the witness again. " : "The test fault has been removed. ") +
+              success +
+              " of " +
+              policy.r +
+              " required successful checks received.",
+            rev
+              ? "Only the newly authorized identity can contribute fresh evidence."
+              : "The observer has received " +
+                policy.r +
+                " consecutive successful results. Earlier failures remain in the event history.",
+          ][stage];
+          $("response").textContent = [
+            "Next drill — " +
+              cases[scenario][0] +
+              ". Each result arrives every " +
+              i +
+              " seconds in this example.",
+            "Record the misses. Hold the notification until the failure policy is met.",
+            response,
+            rev
+              ? "Check fresh identity-bound observations."
+              : "Keep the incident open until recovery is stable.",
+            rev
+              ? "Record the new trust decision. Old observations remain invalid."
+              : "Record a recovery event for this check. Continue checking.",
+          ][stage];
+          if (rev && stage === 1) {
+            badge.textContent = "REVOKED";
+            $("verdict").textContent = "Trust withdrawn";
+            $("reason").textContent = "The operator revoked the witness. Its reports are now refused.";
+            $("response").textContent = "Invalidate cached observations immediately. Continue other checks.";
+          }
+          if (!rev && stage === 4)
+            $("reason").textContent =
+              verdict +
+              " earlier in the drill. " +
+              policy.r +
+              " fresh successful result" +
+              (policy.r === 1 ? " has" : "s have") +
+              " confirmed recovery. The incident stays in history.";
+          if (active && [1, 2, 5].includes(scenario)) {
+            const expired = t >= 3 * i;
+            if (!expired) {
+              local = "Last 200 · " + missed * i + "s old";
+            }
+            if (suspect) {
+              $("reason").textContent =
+                missed +
+                " missed heartbeats. " +
+                (expired ? "The last report has expired." : "The last report expires at +" + 3 * i + "s.") +
+                " The external check has its own threshold.";
+              $("response").textContent =
+                missed >= policy.m
+                  ? "Alert on the external path. Wait for the heartbeat to expire before a peer alert."
+                  : "Wait for the reachability threshold. Keep checking the external path.";
+            }
+          }
+          const rows = [
+            ["Windows path", ...data[3]],
+            ["WSL path", ...data[4]],
+            ["Inside WSL", localStatus, local],
+            ["Through tunnel", wireStatus, remote],
+            ["Witness", ...data[1]],
+          ];
+          if (policy.hub) rows.push(["Hub", ...data[2]]);
+          $("facts").innerHTML = rows
+            .map(
+              ([k, v, r]) =>
+                "<li>" + k + '<strong class="' + (v === "off" ? "warn" : v) + '">' + r + "</strong></li>",
+            )
+            .join("");
+          const moments = timeline(),
+            labels = rev
+              ? ["Paired", "Revoke", "Deny", "Re-pair", "Verify"]
+              : ["Baseline", "First miss", "Alert", "Retry", "Clear"];
+          const strip = $("strip"),
+            signature = [rev, ...moments].join("-");
+          if (strip.dataset.signature !== signature) {
+            strip.dataset.signature = signature;
+            strip.style.gridTemplateColumns = "repeat(" + (policy.r === 1 ? 4 : 5) + ",1fr)";
+            strip.innerHTML = moments
+              .map((s, k) =>
+                k === 3 && policy.r === 1
+                  ? ""
+                  : '<button data-stage="' +
+                    k +
+                    '" data-sec="' +
+                    s +
+                    '"><time>+' +
+                    s +
+                    "s</time><span>" +
+                    (rev && policy.r === 1 && k === 4 ? "Re-pair" : labels[k]) +
+                    "</span></button>",
+              )
+              .join("");
+          }
+          for (const button of strip.children)
+            button.setAttribute("aria-current", String(+button.dataset.stage === stage));
+        }
+        paths.forEach(([g, p, len, c], k) => {
+          const point = p.getPointAtLength(len * ((t / (2.3 + len / 55) + 0.19 * k) % 1));
+          c.setAttribute("cx", point.x);
+          c.setAttribute("cy", point.y);
+        });
+      }
+      function tick(now) {
+        if (playing) {
+          if (last) t += (Math.min(now - last, 100) / 1000) * Number($("speed").value);
+          last = now;
+          const end = timeline()[4];
+          if (t >= end) {
+            t = end;
+            play(false);
+          }
+          render();
+        }
+        requestAnimationFrame(tick);
+      }
+      $("scenarios").innerHTML =
+        '<span class="kicker">Failure drill</span>' +
+        cases.map(([title], k) => '<button data-case="' + k + '">' + title + "</button>").join("");
+      $("scenarios").onclick = (e) => {
+        const b = e.target.closest("button");
+        if (b) choose(+b.dataset.case);
+      };
+      $("strip").onclick = (e) => {
+        const b = e.target.closest("button");
+        if (b) {
+          const k = [...b.parentElement.children].indexOf(b);
+          jump(+b.dataset.sec);
+          $("strip").children[k].focus({ preventScroll: true });
+        }
+      };
+      $("seek").oninput = (e) => jump((+e.target.value / 1000) * timeline()[4]);
+      $("play").onclick = () => {
+        if (!playing && t >= timeline()[4]) t = 0;
+        play(!playing);
+      };
+      $("reset").onclick = () => {
+        t = 0;
+        play(true);
+        render();
+      };
+      $("phases").innerHTML = stages
+        .map(([code, title], k) => '<button data-step="' + k + '">' + code + " · " + title + "</button>")
+        .join("");
+      function phase(k) {
+        phaseIndex = k;
+        const [code, short, title, summary, steps, gate] = stages[k];
+        els("#phases button").forEach((b, n) => b.setAttribute("aria-pressed", n === k));
+        $("phase").innerHTML =
+          '<div><div class="kicker">' +
+          code +
+          " / " +
+          short +
+          "</div><h3>" +
+          title +
+          "</h3><p>" +
+          summary +
+          "</p></div><ol>" +
+          steps.map((s) => "<li>" + s + "</li>").join("") +
+          '</ol><div class="gate"><strong>Acceptance test</strong> · ' +
+          gate +
+          "</div>";
+      }
+      $("phases").onclick = (e) => {
+        if (e.target.closest("button")) phase(+e.target.closest("button").dataset.step);
+      };
+      function draft() {
+        return {
+          i: +$("interval").value,
+          m: +$("miss").value,
+          r: +$("recover").value,
+          hub: $("hub").checked,
+          profile: $("profile").value,
+        };
+      }
+      function options() {
+        const { i, m, r, profile, hub } = draft(),
+          off = profile === "monitor";
+        ["interval", "miss", "recover", "hub"].forEach((id) => ($(id).disabled = off));
+        $("apply").textContent = off ? "Apply monitor only ↑" : "Run selected policy ↑";
+        $("policyName").textContent = {
+          monitor: "Existing TinyTop defaults",
+          watch: "Lightweight watchdog",
+          both: "Full monitoring plus checks",
+        }[profile];
+        $("policyText").textContent = off
+          ? "Watchdog checks and peer listeners stay off. Existing TinyTop monitoring continues. Apply to stop the simulation. Select a watchdog profile to run a drill."
+          : (profile === "watch"
+              ? "Run named checks with a small event history. Heavy collectors and telemetry history stay off."
+              : "Keep the full collector and add the same watchdog engine. The check schedule is independent of sampling.") +
+            (hub
+              ? " The preview includes a separately configured Hub link."
+              : " No Hub connection is needed.");
+        $("formula").innerHTML = off
+          ? "No PackWatch traffic."
+          : "<b>" +
+            ((m - 1) * i + 2) +
+            "–" +
+            (m * i + 2) +
+            ' s</b><p>Estimated time to alert for repeated two-second timeouts, depending on when the fault starts. A fast HTTP error can be detected sooner.</p><p style="margin-top:12px">Recovery needs ' +
+            r +
+            " good result" +
+            (r > 1 ? "s" : "") +
+            ". The first and last are " +
+            (r - 1) * i +
+            " seconds apart.</p>";
+      }
+      $("settings").onchange = options;
+      $("apply").onclick = () => {
+        policy = draft();
+        const off = policy.profile === "monitor";
+        play(false);
+        $("lab").classList.toggle("monitor", off);
+        if (!off) {
+          draw();
+          choose(!policy.hub && scenario === 4 ? 0 : scenario);
+        }
+        $("lab").scrollIntoView();
+      };
+      function openAnchor() {
+        if (location.hash === "#adr") $("adr").open = true;
+        if (location.hash === "#plan") $("plan").querySelector("details").open = true;
+      }
+      window.addEventListener("hashchange", openAnchor);
+      openAnchor();
+      window.addEventListener("resize", () => {
+        if (policy.profile !== "monitor") draw();
+      });
+      window.addEventListener("beforeprint", () => els("details").forEach((d) => (d.open = true)));
+      draw();
+      phase(0);
+      options();
+      choose(0);
+      requestAnimationFrame(tick);
+    </script>
+  </body>
+</html>

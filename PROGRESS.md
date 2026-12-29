@@ -1,6 +1,12 @@
 # Progress
 
-## Current work · 2026-12-28
+## PackWatch design · 2026-12-29
+
+[Plan](docs/plans/2026-12-28-packwatch-mesh.md) · [Decision](docs/adr/0059-packwatch.md) · [Animated walkthrough](docs/plans/packwatch.html)
+
+Save the HTML and open it locally to simulate a failure. The proposed 0.35.0 milestone covers read-only LAN monitoring through the platform drills. No agent implementation or fleet rollout is part of this checkpoint.
+
+## Distribution · 2026-12-28
 
 Verified the five published crates against the tagged source and registry checksums. See the [distribution record](docs/plans/2026-12-27-distribution.md). Microsoft still has the winget submission under review.
 
