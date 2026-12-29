@@ -671,7 +671,8 @@
                   </label>
                   <label>
                     <span>Refresh ms</span>
-                    <input id="daemon-poll-interval" type="number" min="250" max="60000" step="250" />
+                    <input id="daemon-poll-interval" type="number" min="250" max="60000" step="250" aria-describedby="daemon-poll-error" />
+                    <small id="daemon-poll-error" hidden></small>
                   </label>
                   <label>
                     <span>History hours</span>
@@ -1305,7 +1306,7 @@
               </div>
             </div>
           </div>
-          <div class="settings-validation-summary" id="settings-validation-summary" role="status" hidden></div>
+          <div class="settings-validation-summary" id="settings-validation-summary" tabindex="-1" role="status" hidden></div>
         </div>
 
         <div class="settings-dialog-actions">

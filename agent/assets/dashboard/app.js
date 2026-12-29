@@ -661,6 +661,7 @@ const elements = {
   cockpitPauseButton: document.querySelector("#cockpit-pause-button"),
   cockpitFullscreenButton: document.querySelector("#cockpit-fullscreen-button"),
   daemonDefaultWindow: document.querySelector("#daemon-default-window"),
+  daemonPollError: document.querySelector("#daemon-poll-error"),
   daemonPollInterval: document.querySelector("#daemon-poll-interval"),
   daemonRetentionHours: document.querySelector("#daemon-retention-hours"),
   daemonRetentionHoursDerived: document.querySelector("#daemon-retention-hours-derived"),
@@ -4095,6 +4096,11 @@ function validateDaemonSettings(settings = collectDaemonSettingsFromForm()) {
   }
   const errors = [];
   validateRange(errors, "Refresh ms", settings.pollIntervalMs, 250, 60_000);
+  const intervalError = errors[0] ?? "";
+  setText(elements.daemonPollError, intervalError);
+  setHidden(elements.daemonPollError, !intervalError);
+  if (intervalError) elements.daemonPollInterval.setAttribute("aria-invalid", "true");
+  else elements.daemonPollInterval.removeAttribute("aria-invalid");
   validateRange(errors, "DB budget MiB", Math.round(settings.targetDatabaseBytes / 1024 / 1024), 1, 10_240);
   validateRange(errors, "Processes", settings.topProcessCount, MIN_TOP_PROCESS_COUNT, MAX_TOP_PROCESS_COUNT);
   if (state.retentionLadderAvailable) {
@@ -5166,10 +5172,24 @@ async function applyAdvancedSettingsDocument() {
   }
 }
 
+function revealSettingsError() {
+  const input = elements.daemonPollInterval;
+  if (input?.isConnected && input.getAttribute("aria-invalid") === "true" &&
+      elements.daemonPollError?.textContent === state.settingsErrors[0]) {
+    selectSettingsTab("general", { userInitiated: true });
+    selectSettingsSubTab("general", "daemon");
+    input.focus({ preventScroll: true });
+    input.closest("label")?.scrollIntoView({ block: "center" });
+    return;
+  }
+  elements.settingsValidationSummary?.focus();
+}
+
 async function saveDaemonSettings() {
   const settings = collectDaemonSettingsFromForm();
   if (validateDaemonSettings(settings).length > 0) {
     renderSettingsStatus("Fix validation errors before saving.");
+    revealSettingsError();
     return;
   }
   let historyChanges = [];
@@ -6232,7 +6252,23 @@ document.querySelector("#packwatch-shortcut")?.addEventListener("click", () => {
   elements.packwatchRefreshButton?.focus({ preventScroll: true });
 });
 
+// A pending edit can leave just one control's height between header and footer.
+// Center keyboard targets when the toolbar has switched to normal flow.
+document.querySelector("#packwatch-settings-group")?.addEventListener("focusin", (event) => {
+  if (window.matchMedia("(max-height: 500px)").matches) {
+    event.target.scrollIntoView({ block: "center" });
+  }
+});
+
 const settingsMore = document.querySelector("#settings-more-button");
+const secondaryActions = document.querySelector("#settings-secondary-actions");
+// Do not redirect focus on Tab. Collapse the overlay before it can cover
+// the newly focused control, including when leaving via Shift+Tab.
+document.addEventListener("focusin", (event) => {
+  if (settingsMore?.getAttribute("aria-expanded") !== "true") return;
+  if (settingsMore.contains(event.target) || secondaryActions?.contains(event.target)) return;
+  settingsMore.setAttribute("aria-expanded", "false");
+});
 window.matchMedia?.("(max-width: 880px)").addEventListener("change", () => {
   settingsMore?.setAttribute("aria-expanded", "false");
 });

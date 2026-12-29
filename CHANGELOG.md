@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.34.6 - Settings focus and validation
+
+- Keep the keyboard destination visible when leaving More or opening PackWatch in a short window.
+- Show the allowed refresh interval beside the field and return to it on an invalid save.
+
 ## 0.34.5 - PackWatch dashboard workflows
 
 - Jump directly to PackWatch from Settings, follow the first-check guide and see when a snapshot needs refreshing.

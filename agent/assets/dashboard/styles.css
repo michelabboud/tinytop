@@ -2225,6 +2225,18 @@ body[data-theme="thermal"] .thermal-card--critical {
   gap: 0.8rem;
 }
 
+/* In a short dialog the pinned bar can cover the whole next tab stop. */
+@media (max-height: 500px) {
+  .packwatch-toolbar { position: static; }
+}
+
+@media (height > 500px) {
+  .packwatch-guide summary,
+  .packwatch-events summary {
+    scroll-margin-top: 6rem;
+  }
+}
+
 .packwatch-settings-group > p,
 .packwatch-content p,
 .packwatch-delivery {
@@ -2834,6 +2846,11 @@ body[data-theme="thermal"] .thermal-card--critical {
 
 #settings-status {
   color: var(--muted);
+}
+
+#daemon-poll-error {
+  color: var(--amber);
+  font-weight: 600;
 }
 
 .settings-validation-summary {

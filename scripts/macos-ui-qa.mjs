@@ -56,6 +56,97 @@ async function waitFor(url, ms = 30000) {
   throw new Error(`daemon did not become healthy at ${url}`);
 }
 
+// A focused control can still be clipped by the scrollable body or covered
+// by the footer. Check both the scroll boundaries and actual pointer targets.
+async function checkSettingsFocus(page, selector, name) {
+  const result = await page.locator(selector).evaluate(async (control) => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const body = document.querySelector(".settings-dialog-body").getBoundingClientRect();
+    const box = control.getBoundingClientRect();
+    const exposed = [box.top + 2, box.y + box.height / 2, box.bottom - 2].every((y) =>
+      control.contains(document.elementFromPoint(box.x + box.width / 2, y)));
+    return {
+      focused: document.activeElement === control,
+      exposed,
+      inside: box.top >= Math.max(0, body.top) && box.bottom <= Math.min(innerHeight, body.bottom)
+        && box.left >= Math.max(0, body.left) && box.right <= Math.min(innerWidth, body.right),
+      top: box.top, bottom: box.bottom, bodyTop: body.top, bodyBottom: body.bottom,
+    };
+  });
+  check(name, result.focused && result.exposed && result.inside, JSON.stringify(result));
+}
+
+async function checkMobileSettings(browser, base) {
+  // A separate context leaves the main walkthrough's preferences and auth untouched.
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const writes = [];
+  page.on("pageerror", (error) => check("mobile settings: page error", false, error.message));
+  page.on("request", (request) => {
+    if (request.url().startsWith(`${base}/api/settings`) && request.method() !== "GET") writes.push(request.method());
+  });
+  try {
+    await page.goto(`${base}/`, { waitUntil: "networkidle" });
+    await page.click("#settings-open-button");
+    const shortcut = page.locator("#packwatch-shortcut");
+    const more = page.locator("#settings-more-button");
+    const guide = ".packwatch-guide > summary";
+    await shortcut.click();
+    await more.click();
+    check("mobile settings: More opens", await page.isVisible("#settings-secondary-actions"));
+    await page.keyboard.press("Shift+Tab");
+    check("mobile settings: leaving More collapses actions",
+      await more.getAttribute("aria-expanded") === "false" && await page.isHidden("#settings-secondary-actions"));
+    await checkSettingsFocus(page, guide, "mobile settings: Shift+Tab exposes setup guide");
+
+    await more.click();
+    for (const action of await page.locator("#settings-secondary-actions button:visible").all()) {
+      await page.keyboard.press("Tab");
+      check("mobile settings: Tab reaches " + await action.innerText(),
+        await action.evaluate((button) => document.activeElement === button));
+    }
+    await page.keyboard.press("Tab");
+    check("mobile settings: Tab exits More to Cancel",
+      await page.locator("#cancel-settings-button").evaluate((button) => document.activeElement === button)
+      && await page.isHidden("#settings-secondary-actions"));
+
+    await page.click("#settings-subtab-general-daemon");
+    const interval = page.locator("#daemon-poll-interval");
+    const original = await interval.inputValue();
+    await interval.fill("2000");
+    await page.waitForSelector("#settings-dirty-indicator", { state: "visible" });
+    for (const width of [568, 390]) {
+      await page.setViewportSize({ width, height: 320 });
+      await shortcut.press("Enter");
+      await checkSettingsFocus(page, "#packwatch-refresh-button", `short settings ${width}: shortcut exposes refresh`);
+      await page.keyboard.press("Tab");
+      await checkSettingsFocus(page, guide, `short settings ${width}: Tab exposes setup guide`);
+    }
+    check("landscape settings: shortcut preserves draft", await interval.inputValue() === "2000");
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.click("#settings-subtab-general-daemon");
+    await interval.fill("100");
+    await page.click("#save-settings-button");
+    await checkSettingsFocus(page, "#daemon-poll-interval", "mobile settings: Save focuses invalid refresh interval");
+    const range = page.locator("#daemon-poll-error");
+    const described = (await interval.getAttribute("aria-describedby") || "").split(/\s+/);
+    check("mobile settings: invalid interval describes the allowed range",
+      await interval.getAttribute("aria-invalid") === "true" && described.includes("daemon-poll-error")
+      && await range.isVisible() && /250\b.*60,?000\b/s.test(await range.innerText())
+      && await range.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const body = node.closest(".settings-dialog-body").getBoundingClientRect();
+        return box.top >= body.top && box.bottom <= body.bottom;
+      }));
+    await interval.fill(original);
+    check("mobile settings: correction clears error", await interval.getAttribute("aria-invalid") !== "true"
+      && await range.isHidden() && await page.isHidden("#settings-validation-summary"));
+    check("mobile settings: no settings submitted", !writes.length && await page.isHidden("#settings-token-dialog"), writes.join(","));
+  } finally {
+    await page.close();
+  }
+}
+
 const home = mkdtempSync(join(tmpdir(), "tinytop-ui-qa-"));
 const exportDir = join(home, "ui-exports");
 const port = await freePort();
@@ -197,6 +288,7 @@ try {
   await page.setViewportSize({ width: 1600, height: 1000 });
 
   // ---- 6. Settings dialog: every tab + sub-tab ------------------------------
+  await checkMobileSettings(browser, base);
   await page.goto(`${base}/`, { waitUntil: "networkidle" });
   await page.click("#settings-open-button");
   await page.waitForSelector("#settings-dialog[open]");
