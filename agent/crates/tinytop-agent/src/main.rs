@@ -31,6 +31,7 @@ mod hub_link;
 mod llm_guide;
 mod mcp;
 mod otel;
+mod packwatch;
 mod redact;
 mod service;
 mod settings_token;
@@ -115,6 +116,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "export" => run_export_cmd(rest).await,
         "token" => run_token_cmd(rest),
         "hub" => hub_cmd::run(rest).await,
+        "packwatch" => packwatch::cli(rest).await.map_err(Into::into),
         "mcp" => run_mcp(rest).await,
         "skill" | "integration" => skill::run_skill_cmd(rest),
         "--skill" => {
@@ -1943,7 +1945,7 @@ fn pre_image_remove_allowed(
 
 async fn serve(args: &[String], defaults: ServeDefaults) -> Result<(), Box<dyn std::error::Error>> {
     let options = parse_serve_options(args, defaults)?;
-    writer::serve(options).await?;
+    packwatch::serve(options).await?;
     Ok(())
 }
 

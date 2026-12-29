@@ -811,6 +811,37 @@
                   </div>
                   <p class="settings-help settings-runtime-note" id="alerts-status-line" hidden></p>
                 </fieldset>
+                <fieldset class="settings-group packwatch-settings-group" id="packwatch-settings-group">
+                  <legend class="settings-legend">PackWatch health</legend>
+                  <div class="packwatch-toolbar">
+                    <p class="settings-help">Read-only local health and paired observations. Refresh uses the settings token. Configure checks with <code>tinytop packwatch</code>.</p>
+                    <button class="mini-button secondary" id="packwatch-refresh-button" type="button">Refresh health</button>
+                  </div>
+                  <p class="settings-help settings-runtime-note" id="packwatch-status" role="status" aria-live="polite">Refresh to load health. This snapshot does not update automatically.</p>
+                  <div class="packwatch-content" id="packwatch-content" aria-busy="false" hidden>
+                    <p class="packwatch-summary" id="packwatch-summary"></p>
+                    <p class="settings-help" id="packwatch-policy"></p>
+                    <section aria-labelledby="packwatch-checks-heading">
+                      <h3 id="packwatch-checks-heading">Checks at last refresh</h3>
+                      <p class="settings-help" id="packwatch-checks-note"></p>
+                      <ul class="packwatch-list" id="packwatch-checks"></ul>
+                    </section>
+                    <section aria-labelledby="packwatch-incidents-heading">
+                      <h3 id="packwatch-incidents-heading">Incidents</h3>
+                      <p class="settings-help" id="packwatch-incidents-note"></p>
+                      <ul class="packwatch-list" id="packwatch-incidents"></ul>
+                    </section>
+                    <section aria-labelledby="packwatch-delivery-heading">
+                      <h3 id="packwatch-delivery-heading">Alert delivery</h3>
+                      <dl class="packwatch-delivery" id="packwatch-delivery"></dl>
+                    </section>
+                    <details class="packwatch-events">
+                      <summary>Recent health transitions</summary>
+                      <p class="settings-help" id="packwatch-transitions-note"></p>
+                      <ol class="packwatch-list" id="packwatch-transitions"></ol>
+                    </details>
+                  </div>
+                </fieldset>
               </div>
 
               <div class="settings-subtab-panel" id="settings-subpanel-general-display" role="tabpanel" aria-labelledby="settings-subtab-general-display" data-settings-subpanel="display" data-subtab-parent="general" hidden>

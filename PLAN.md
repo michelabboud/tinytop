@@ -4,7 +4,7 @@ One entry per plan under `docs/plans/`. A plan not listed here as approved has n
 
 | Plan | What it is | Status | Written | Approved | Last updated |
 |---|---|---|---|---|---|
-| [PackWatch](docs/plans/2026-12-28-packwatch-mesh.md) · [Offline simulator](docs/plans/packwatch.html) | Local checks, paired LAN peers and failure drills | Design approved, implementation pending | 2026-12-28 | 2026-12-29 | 2026-12-29 |
+| [PackWatch](docs/plans/2026-12-28-packwatch-mesh.md) · [Offline simulator](docs/plans/packwatch.html) | Local checks, paired LAN peers and failure drills | LAN implementation in progress, release qualification pending | 2026-12-28 | 2026-12-29 | 2026-12-29 |
 | [Registry and backlog](docs/plans/2026-12-27-distribution.md) | Verify published crates and reconcile historical status | done | 2026-12-27 | approved 2026-12-27 | 2026-12-28 |
 | [0.34.0](docs/plans/2026-12-26-034.md) | Distribution, hub reliability, local data, performance and mobile | shipped | 2026-12-26 | approved 2026-12-26 | 2026-12-26 |
 | [`docs/plans/2026-12-04-track-4-windows-macos-plan.md`](docs/plans/2026-12-04-track-4-windows-macos-plan.md) | Track 4 (Option C — Full Hardware Parity): Windows & macOS collector parity (`0.23.0`), native DXGI/PDH & IOKit GPU (`0.24.0`), Windows Scheduled Task & macOS `launchd` (`0.25.0`), Homebrew/Scoop packaging & 4-platform native CI builds (`0.26.0`) | done 2026-12-04 (`0.23.0`–`0.26.0` shipped & verified on native 4-platform CI) | 2026-12-04 | approved 2026-12-04 (Michel: "C") | 2026-12-04 |

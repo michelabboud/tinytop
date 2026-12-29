@@ -125,6 +125,8 @@ See [INSTALL.md](https://github.com/michelabboud/tinytop/blob/main/INSTALL.md) f
 
 ## What You Get
 
+**Development preview** · [PackWatch](https://github.com/michelabboud/tinytop/blob/main/docs/guides/PACKWATCH.md) lets paired agents monitor named services and HTTP endpoints independently of the Hub. It is off by default. TCP 4290 is reserved for an explicitly enabled private mesh listener.
+
 - **Native OS telemetry (zero shell-outs):**
   - **Core metrics:** CPU utilization & cores, RAM & swap, load averages, uptime, and automatic WSL vs. native Linux detection.
   - **Disk & Network I/O:** Live read/write throughput, IOPS, and non-loopback RX/TX traffic rates.

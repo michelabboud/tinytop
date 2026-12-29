@@ -1,5 +1,11 @@
 # Progress
 
+## PackWatch implementation · 2026-12-29
+
+[Operator guide](docs/guides/PACKWATCH.md) · [Transport assessment](docs/reports/packwatch-transport.md) · [Qualification](docs/reports/packwatch-qualification.md)
+
+The development build includes local checks, authenticated LAN peers, incident history, alert delivery and dashboard status. Native qualification and a separately reviewed release are required before 0.35.0. The Hub presentation, site overlays and local recovery remain later stages.
+
 ## PackWatch design · 2026-12-29
 
 [Plan](docs/plans/2026-12-28-packwatch-mesh.md) · [Decision](docs/adr/0059-packwatch.md) · [Animated walkthrough](docs/plans/packwatch.html)

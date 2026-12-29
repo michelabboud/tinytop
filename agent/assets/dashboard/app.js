@@ -713,6 +713,18 @@ const elements = {
   webhookTestButton: document.querySelector("#alerts-test-button"),
   webhookTestStatus: document.querySelector("#alerts-test-status"),
   webhookStatusLine: document.querySelector("#alerts-status-line"),
+  packwatchRefreshButton: document.querySelector("#packwatch-refresh-button"),
+  packwatchStatus: document.querySelector("#packwatch-status"),
+  packwatchContent: document.querySelector("#packwatch-content"),
+  packwatchSummary: document.querySelector("#packwatch-summary"),
+  packwatchPolicy: document.querySelector("#packwatch-policy"),
+  packwatchChecks: document.querySelector("#packwatch-checks"),
+  packwatchChecksNote: document.querySelector("#packwatch-checks-note"),
+  packwatchIncidents: document.querySelector("#packwatch-incidents"),
+  packwatchIncidentsNote: document.querySelector("#packwatch-incidents-note"),
+  packwatchTransitions: document.querySelector("#packwatch-transitions"),
+  packwatchTransitionsNote: document.querySelector("#packwatch-transitions-note"),
+  packwatchDelivery: document.querySelector("#packwatch-delivery"),
   interfacesSettingsGroup: document.querySelector("#interfaces-settings-group"),
   daemonMode: document.querySelector("#daemon-mode"),
   daemonInterfacesMcpEnabled: document.querySelector("#daemon-interfaces-mcp-enabled"),
@@ -5987,6 +5999,176 @@ elements.resetSettingsButton?.addEventListener("click", () => {
 elements.restoreDefaultSettingsButton?.addEventListener("click", () => {
   restoreDefaultSettings();
 });
+
+// Health is fetched only on an explicit owner action. Never add this private
+// endpoint to telemetry polling or persist its response in browser storage.
+function packwatchKey(value) {
+  if (typeof value !== "string") return "Unknown check";
+  const local = /^local\/([A-Za-z0-9_.-]{1,48})$/u.exec(value);
+  if (local) return `This agent / ${local[1]}`;
+  const peer = /^peer\/([a-f0-9]{64})\/([A-Za-z0-9_.-]{1,48})$/u.exec(value);
+  if (peer) return `Peer ${peer[1]} / ${peer[2]}`;
+  const heartbeat = /^heartbeat\/([a-f0-9]{64})$/u.exec(value);
+  if (heartbeat) return `Peer ${heartbeat[1]} / reachability`;
+  return "Unknown check";
+}
+
+function packwatchReason(value) {
+  return typeof value === "string" && /^[a-z0-9_]{1,64}$/u.test(value)
+    ? value.replaceAll("_", " ")
+    : "Reason unavailable";
+}
+
+function packwatchCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? String(value) : "—";
+}
+
+function packwatchTime(value) {
+  if (!Number.isSafeInteger(value) || value <= 0) return "Time unavailable";
+  const date = new Date(value * 1000);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString() : "Time unavailable";
+}
+
+function packwatchRow(title, status, detail) {
+  const row = document.createElement("li");
+  row.className = "packwatch-row";
+  const heading = document.createElement("div");
+  heading.className = "packwatch-row-heading";
+  const name = document.createElement("strong");
+  name.textContent = title;
+  const badge = document.createElement("span");
+  badge.className = "packwatch-state";
+  badge.dataset.state = status;
+  badge.textContent = status;
+  const description = document.createElement("p");
+  description.textContent = detail;
+  heading.append(name, badge);
+  row.append(heading, description);
+  return row;
+}
+
+function renderPackwatch(snapshot) {
+  // Bounds protect both the settings dialog and assistive technology from a
+  // large retained history. The summary always names omitted records.
+  const maxChecks = 128;
+  const maxHistory = 40;
+  const configuration = snapshot.configuration;
+  const profiles = new Map([["monitor", "Monitor"], ["watchdog-only", "Watchdog only"], ["combined", "Combined"]]);
+  const profile = profiles.get(configuration.profile) ?? "Unknown profile";
+  const running = snapshot.running === true;
+  const peers = Array.isArray(snapshot.peers) ? snapshot.peers.length : 0;
+  setText(elements.packwatchSummary, `${profile} · ${running ? "Running" : "Stopped"} · ${peers} paired peers`);
+  const empty = !running && !peers && configuration.profile === "monitor" &&
+    !configuration.checks?.length && !configuration.mesh_enabled && !configuration.alerts;
+  const policy = empty || configuration.interval_seconds === undefined
+    ? "No PackWatch policy is configured. Add checks with tinytop packwatch."
+    : `Every ${packwatchCount(configuration.interval_seconds)}s · Timeout ${packwatchCount(configuration.timeout_seconds)}s · Open after ${packwatchCount(configuration.failures)} failures · Recover after ${packwatchCount(configuration.recoveries)} successes · Alerts ${configuration.alerts === true ? "on" : "off"} · Mesh ${configuration.mesh_enabled === true ? "on" : "off"}`;
+  const zone = (label) => typeof label === "string" && /^[a-zA-Z0-9_.-]{1,48}$/u.test(label) ? label : "unassigned";
+  const peerZones = new Map((Array.isArray(snapshot.peers) ? snapshot.peers : []).slice(0, 32)
+    .filter((p) => p && typeof p.id === "string").map((p) => [p.id, zone(p.failure_zone)]));
+  const localZone = zone(configuration.failure_zone);
+  const sharedZone = localZone !== "unassigned" && [...peerZones.values()].includes(localZone);
+  const coverage = { windows: "Windows · Check sign-in coverage", linux: "Linux · Check user lingering and WSL startup", macos: "macOS · Check login coverage" };
+  const platform = Object.hasOwn(coverage, configuration.platform) ? coverage[configuration.platform] : "";
+  setText(elements.packwatchPolicy, empty ? policy : [policy, platform, "Local zone " + localZone,
+    sharedZone ? "Observers on the same physical host can fail together" : ""].filter(Boolean).join(" · "));
+  const states = Array.isArray(snapshot.states) ? snapshot.states : [];
+  const checks = states.slice(0, maxChecks).filter((item) => item && typeof item === "object");
+  setText(elements.packwatchChecksNote, states.length
+    ? `${checks.length} of ${states.length} observations. Ages are measured at refresh; process presence is separate from application readiness.`
+    : empty ? "No observations yet. PackWatch checks are off."
+      : "No observations yet. Start the agent with a check or a paired peer to see results.");
+  elements.packwatchChecks?.replaceChildren(...checks.map((item) => {
+    const status = !running ? "stale" : ["healthy", "unhealthy", "unknown", "stale"].includes(item.state) ? item.state : "unknown";
+    const remote = /^(?:peer|heartbeat)\/([a-f0-9]{64})(?:\/|$)/u.exec(item.key);
+    const location = remote ? "Zone " + (peerZones.get(remote[1]) ?? "unassigned") + " · " : "";
+    return packwatchRow(packwatchKey(item.key), status,
+      `${location}${packwatchReason(item.reason)} · ${packwatchCount(item.age_seconds)}s old at refresh · ${packwatchTime(item.observed_at)} · Failures ${packwatchCount(item.consecutive_failures)} · Recoveries ${packwatchCount(item.consecutive_recoveries)}`);
+  }));
+  const incidents = (Array.isArray(snapshot.incidents) ? snapshot.incidents : [])
+    .filter((item) => item && typeof item === "object");
+  const open = incidents.filter((item) => item.state === "open");
+  const recent = incidents.filter((item) => item.state !== "open");
+  // Active incidents remain ahead of historical recoveries, ordered newest first.
+  const newest = (a, b) => (Number(b.opened_at) || 0) - (Number(a.opened_at) || 0);
+  const visible = [...open.sort(newest), ...recent.sort(newest)].slice(0, maxHistory);
+  setText(elements.packwatchIncidentsNote, incidents.length
+    ? `${open.length} open · Showing ${visible.length} of ${incidents.length} retained incidents.`
+    : "No retained incidents.");
+  elements.packwatchIncidents?.replaceChildren(...visible.map((item) => {
+    const status = ["open", "recovered", "revoked"].includes(item.state) ? item.state : "unknown";
+    const ending = item.state === "recovered"
+      ? ` · Recovered ${packwatchTime(item.recovered_at)}: ${packwatchReason(item.recovery_reason)}` : "";
+    const deliveries = (Array.isArray(item.notifications) ? item.notifications : []).slice(0, 2)
+      .filter((n) => n && ["pending", "delivered", "failed", "suppressed"].includes(n.status))
+      .map((n) => ` · Delivery ${packwatchCount(n.sequence)} ${n.status} (${packwatchCount(n.attempts)} attempts)`).join("");
+    return packwatchRow(packwatchKey(item.key), status,
+      `Opened ${packwatchTime(item.opened_at)}: ${packwatchReason(item.opening_reason)}${ending} · Transition ${packwatchCount(item.transition_sequence)}${deliveries}`);
+  }));
+  const transitions = (Array.isArray(snapshot.transitions) ? snapshot.transitions : [])
+    .filter((item) => item && typeof item === "object")
+    .sort((a, b) => (Number(b.observed_at) || 0) - (Number(a.observed_at) || 0));
+  setText(elements.packwatchTransitionsNote, transitions.length
+    ? `Showing ${Math.min(transitions.length, maxHistory)} of ${transitions.length} retained transitions.`
+    : "No retained transitions.");
+  elements.packwatchTransitions?.replaceChildren(...transitions.slice(0, maxHistory).map((item) => {
+    const status = ["open", "opened", "opening", "recovered", "recovery", "revoked"].includes(item.transition) ? item.transition : "unknown";
+    return packwatchRow(packwatchKey(item.key), status,
+      `${packwatchTime(item.observed_at)} · ${packwatchReason(item.reason)} · Sequence ${packwatchCount(item.sequence)}`);
+  }));
+  const notifications = snapshot.notifications ?? {};
+  const counts = ["pending", "delivered", "failed", "suppressed", "attempts"].map((key) => {
+    const group = document.createElement("div");
+    const label = document.createElement("dt");
+    label.textContent = key.charAt(0).toUpperCase() + key.slice(1);
+    const value = document.createElement("dd");
+    value.textContent = packwatchCount(notifications[key]);
+    group.append(label, value);
+    return group;
+  });
+  elements.packwatchDelivery?.replaceChildren(...counts);
+  setHidden(elements.packwatchContent, false);
+}
+
+async function refreshPackwatch() {
+  const button = elements.packwatchRefreshButton;
+  if (!button || button.disabled) return;
+  button.disabled = true;
+  setHidden(elements.packwatchContent, true);
+  for (const list of [elements.packwatchChecks, elements.packwatchIncidents, elements.packwatchTransitions, elements.packwatchDelivery]) list?.replaceChildren();
+  setText(elements.packwatchSummary, "");
+  setText(elements.packwatchPolicy, "");
+  elements.packwatchContent?.setAttribute("aria-busy", "true");
+  setText(elements.packwatchStatus, "Loading private health status…");
+  try {
+    const response = await settingsFetch(apiPath("/api/packwatch"), { method: "GET", cache: "no-store" });
+    if (!response.ok) {
+      const message = response.status === 404
+        ? "PackWatch is unavailable on this daemon."
+        : response.status === 401 || response.status === 403
+          ? "PackWatch needs the settings token. Refresh to try again."
+          : "Health status could not be loaded. Refresh to try again.";
+      setText(elements.packwatchStatus, message);
+      return;
+    }
+    const document = await response.json();
+    if (!document || typeof document !== "object" || Array.isArray(document) || !document.configuration || typeof document.configuration !== "object" || Array.isArray(document.configuration)) {
+      throw new Error("invalid_health_document");
+    }
+    renderPackwatch(document);
+    setText(elements.packwatchStatus, `Snapshot refreshed ${new Date().toLocaleTimeString()}. Refresh again for current health.`);
+  } catch {
+    // Error bodies may contain paths or targets. Only fixed local copy reaches
+    // the page; a failed refresh also removes the previous private snapshot.
+    setHidden(elements.packwatchContent, true);
+    setText(elements.packwatchStatus, "Health status could not be loaded. Check the connection and refresh to try again.");
+  } finally {
+    elements.packwatchContent?.setAttribute("aria-busy", "false");
+    button.disabled = false;
+  }
+}
+
+elements.packwatchRefreshButton?.addEventListener("click", () => { void refreshPackwatch(); });
 
 elements.webhookTestButton?.addEventListener("click", async () => {
   const button = elements.webhookTestButton;

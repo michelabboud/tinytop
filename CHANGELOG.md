@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.34.3 - PackWatch development checkpoint
+
+- Add optional watchdog-only and combined profiles, local process, service and HTTP checks, durable incidents and ordered webhook retries.
+- Pair explicit LAN peers with mutual TLS. Share selected check results and detect stale observations without relying on the Hub.
+- Inspect health with the CLI or a token-protected dashboard panel. Existing installations start with monitoring only.
+
 ## 0.34.2 - Design checkpoint
 
 - Document the PackWatch rollout and provide a self-contained failure simulator. The agent still runs its existing monitoring profiles.
