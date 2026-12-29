@@ -17,7 +17,7 @@ homepage = "https://github.com/michelabboud/tinytop"
 
 [package]
 name = "tinytop"
-version = "0.34.5"
+version = "0.34.6"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -114,10 +114,10 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 time.workspace = true
-tinytop-collectors = { version = "=0.34.5", path = "crates/tinytop-collectors", default-features = false }
+tinytop-collectors = { version = "=0.34.6", path = "crates/tinytop-collectors", default-features = false }
 tinytop-link = { version = "=0.1.1", path = "crates/tinytop-link", features = ["client"] }
-tinytop-store = { version = "=0.34.5", path = "crates/tinytop-store" }
-tinytop-types = { version = "=0.34.5", path = "crates/tinytop-types" }
+tinytop-store = { version = "=0.34.6", path = "crates/tinytop-store" }
+tinytop-types = { version = "=0.34.6", path = "crates/tinytop-types" }
 tokio.workspace = true
 
 [dev-dependencies]

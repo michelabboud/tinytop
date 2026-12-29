@@ -163,3 +163,15 @@ Michel requested all six workflow audit fixes after PR #8 merged. Keep the exist
 6. Improve touch targets and separate secondary file and reset controls on compact screens.
 
 Test the actual dashboard at desktop, phone and reduced viewport widths, including keyboard navigation, stale data, errors and re-entry. Preserve current monitoring behavior and review the integrated change before merge. No release or installation is part of this follow-up.
+
+### 0.34.6 · Keyboard and validation recovery
+
+Close More when keyboard focus leaves the disclosure. Keep the new destination
+focused. Preserve Escape and normal activation for every secondary action.
+On short screens let the toolbar scroll with the panel and reveal Refresh
+health after a shortcut jump. Keep the sticky age and action on tall screens.
+Show the existing refresh range error beside the input. On a refused save,
+reveal the Daemon pane and focus the invalid interval, or expose the summary
+for other errors. Clear the field error on correction and keep invalid edits
+local. Verify both keyboard directions, short windows and invalid saves
+against an isolated daemon. Preserve the existing settings protocol.

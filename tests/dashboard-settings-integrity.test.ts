@@ -184,16 +184,19 @@ describe("an unreadable form never reaches the network", () => {
     // The end of the chain: the guard is worthless if the save ignores it.
     const calls: string[] = [];
     const statuses: string[] = [];
+    let revealed = false;
     const save = new Function(
       "collectDaemonSettingsFromForm",
       "validateDaemonSettings",
       "renderSettingsStatus",
+      "revealSettingsError",
       "fetch",
       `${extractFunction(app, "saveDaemonSettings")}; return saveDaemonSettings;`,
     )(
       () => ({}),
       () => settingsIntegrityErrors([{ name: "L1 raw days", reason: "detached" }]),
       (message: string) => statuses.push(message),
+      () => { revealed = true; },
       (url: string) => {
         calls.push(url);
         throw new Error("the save must not reach the network");
@@ -202,6 +205,7 @@ describe("an unreadable form never reaches the network", () => {
 
     await save();
     expect(calls).toEqual([]);
+    expect(revealed).toBe(true);
     expect(statuses).toEqual(["Fix validation errors before saving."]);
   });
 
