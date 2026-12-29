@@ -2317,7 +2317,7 @@ body[data-theme="thermal"] .thermal-card--critical {
 
 #packwatch-warning:not([hidden]) {
   display: block;
-  color: var(--text);
+  color: var(--amber);
 }
 
 .packwatch-guide {

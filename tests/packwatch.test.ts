@@ -91,9 +91,11 @@ describe("PackWatch private read-only health panel", () => {
     expect(page.elements.packwatchIncidents.textContent).toContain("Delivery 1 delivered (2 attempts)");
   });
 
-  test("unconfigured agents show an honest empty state without needing optional arrays", () => {
-    const page = dashboard();
-    page.renderPackwatch({ configuration: { profile: "monitor", checks: [], interval_seconds: 5, timeout_seconds: 2, failures: 3, recoveries: 2, alerts: false, mesh_enabled: false }, running: false, peers: [] });
+  test("unconfigured agents show an honest empty state without needing optional arrays", async () => {
+    const page = dashboard(async () => Response.json({ configuration: { profile: "monitor", checks: [], interval_seconds: 5, timeout_seconds: 2, failures: 3, recoveries: 2, alerts: false, mesh_enabled: false }, running: false, peers: [] }));
+    await page.refreshPackwatch();
+    page.advance(11000);
+    expect(page.elements.packwatchWarning.hidden).toBe(true);
     expect(page.elements.packwatchSummary.textContent).toContain("Monitor · Stopped");
     expect(page.elements.packwatchPolicy.textContent).toContain("No PackWatch policy is configured");
     expect(page.elements.packwatchChecksNote.textContent).toContain("No observations yet");

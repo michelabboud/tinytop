@@ -6133,6 +6133,7 @@ function renderPackwatch(snapshot) {
   });
   elements.packwatchDelivery?.replaceChildren(...counts);
   setHidden(elements.packwatchContent, false);
+  return empty ? undefined : configuration.interval_seconds;
 }
 
 let packwatchTimer;
@@ -6201,8 +6202,8 @@ async function refreshPackwatch() {
     if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot) || !snapshot.configuration || typeof snapshot.configuration !== "object" || Array.isArray(snapshot.configuration)) {
       throw new Error("invalid_health_document");
     }
-    renderPackwatch(snapshot);
-    trackPackwatchAge(snapshot.configuration.interval_seconds, start, wallStart);
+    const interval = renderPackwatch(snapshot);
+    trackPackwatchAge(interval, start, wallStart);
     setText(elements.packwatchStatus, `Snapshot refreshed ${new Date(wallStart).toLocaleTimeString()}. Refresh again for current health.`);
   } catch {
     if (generation !== packwatchGeneration) return;
