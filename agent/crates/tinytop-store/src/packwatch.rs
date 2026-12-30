@@ -142,6 +142,15 @@ impl Observation<'_> {
     }
 }
 
+/// Latest incident per local key (including retired labels). Contains no destination, target,
+/// credentials, peer data, or unbounded notification details.
+pub struct LocalIncident {
+    pub id: i64,
+    pub sequence: i64,
+    pub state: String,
+    pub delivery: String,
+}
+
 impl HealthStore {
     /// Open a separate health database. Existing evidence is never invalidated
     /// here: status/configuration clients also open this store.
@@ -815,6 +824,42 @@ impl HealthStore {
         .map_err(db_error)?;
         prune(&mut tx, now).await?;
         tx.commit().await.map_err(db_error)
+    }
+
+    /// The dashboard truncates closed incidents globally. Reporting instead
+    /// needs the most recent transition for each local key, even if
+    /// an unrelated check has flapped many times. Never infer recovery when
+    /// the last transition was a revocation.
+    pub async fn local_incidents(&self) -> Result<BTreeMap<String, LocalIncident>, String> {
+        let rows = sqlx::query(
+            "SELECT i.key, i.id, i.state, i.transition_sequence, n.status
+             FROM health_incidents i
+             JOIN (SELECT key, MAX(id) latest FROM health_incidents
+                   WHERE key GLOB 'local/*' GROUP BY key) recent ON recent.latest = i.id
+             LEFT JOIN health_notifications n ON n.incident_id = i.id
+                  AND n.sequence = i.transition_sequence
+             WHERE i.state IN ('open','recovered')",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db_error)?;
+        rows.into_iter()
+            .map(|row| {
+                let key: String = row.try_get("key").map_err(db_error)?;
+                let id: i64 = row.try_get("id").map_err(db_error)?;
+                let sequence: i64 = row.try_get("transition_sequence").map_err(db_error)?;
+                let status: Option<String> = row.try_get("status").map_err(db_error)?;
+                Ok((
+                    key,
+                    LocalIncident {
+                        id,
+                        sequence,
+                        state: row.try_get("state").map_err(db_error)?,
+                        delivery: status.unwrap_or_else(|| "unknown".into()),
+                    },
+                ))
+            })
+            .collect()
     }
 
     /// A consistent snapshot. Ages are nonnegative despite wall-clock rollback;
@@ -1646,6 +1691,46 @@ mod tests {
             );
             store.pool.close().await;
         }
+    }
+
+    #[tokio::test]
+    async fn local_incidents_keep_latest_transition_and_exclude_peer_evidence() {
+        let (_directory, store) = fixture().await;
+        for key in ["local/web", "peer/site/web", "local/unpaged"] {
+            store
+                .record(key, "unhealthy", "test", 100, 1, 1, key != "local/unpaged")
+                .await
+                .unwrap();
+        }
+        let open = store.local_incidents().await.unwrap();
+        assert_eq!(open.len(), 2);
+        assert_eq!(open["local/unpaged"].delivery, "suppressed");
+        assert_eq!(open["local/web"].delivery, "pending");
+        store
+            .record("local/web", "healthy", "test", 101, 1, 1, true)
+            .await
+            .unwrap();
+        let closed = store.local_incidents().await.unwrap();
+        assert_eq!(closed["local/web"].sequence, 2);
+        assert_eq!(closed["local/web"].state, "recovered");
+        store
+            .record("local/web", "unhealthy", "test", 102, 1, 1, true)
+            .await
+            .unwrap();
+        let reopened = store.local_incidents().await.unwrap();
+        assert_eq!(reopened["local/web"].state, "open");
+        assert!(reopened["local/web"].id > open["local/web"].id);
+        store
+            .reset("local/web", 103, "check_changed")
+            .await
+            .unwrap();
+        assert!(
+            !store
+                .local_incidents()
+                .await
+                .unwrap()
+                .contains_key("local/web")
+        );
     }
 
     #[tokio::test]

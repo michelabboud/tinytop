@@ -4,7 +4,7 @@
 //! Each connection handles one bounded request. No Hub credentials are used.
 
 mod cursor;
-mod state;
+pub(super) mod state;
 #[cfg(test)]
 mod tests;
 

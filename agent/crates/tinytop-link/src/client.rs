@@ -329,6 +329,72 @@ impl HubClient {
         })
     }
 
+    fn endpoint(&self, path: &str) -> String {
+        format!(
+            "{}{path}",
+            self.url
+                .strip_suffix(PATH_BATCH)
+                .expect("HubClient batch URL")
+        )
+    }
+
+    /// Request an authenticated, short-lived upload window. A successful
+    /// telemetry connection alone is never a grant for local health data.
+    pub async fn packwatch_window(&self) -> Result<crate::packwatch::Capabilities, LinkError> {
+        use crate::packwatch::{CAPABILITIES_PATH, CAPABILITY, Capabilities};
+        let response = self
+            .http
+            .get(self.endpoint(CAPABILITIES_PATH))
+            .bearer_auth(&self.token)
+            .header("cache-control", "no-store")
+            .send()
+            .await
+            .map_err(|e| from_reqwest(&e))?;
+        if response.status() != StatusCode::OK {
+            return Err(packwatch_error(response.status()));
+        }
+        let reply: Capabilities = read_reply(response).await?;
+        if reply.watermark > crate::packwatch::MAX_NUMBER
+            || reply.capability != CAPABILITY
+            || reply.window.len() != 64
+            || !reply.window.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(LinkError::BadReply(
+                "unsupported PackWatch capability".into(),
+            ));
+        }
+        Ok(reply)
+    }
+
+    /// Upload only a validated, uncompressed snapshot. No batch cursor is
+    /// read or advanced by this operation.
+    pub async fn send_packwatch(
+        &self,
+        snapshot: &crate::packwatch::Snapshot,
+    ) -> Result<(), LinkError> {
+        use crate::packwatch::{MAX_BYTES, SNAPSHOT_PATH};
+        snapshot
+            .validate()
+            .map_err(|e| LinkError::Local(e.into()))?;
+        let body = json_body(snapshot)?;
+        if body.len() > MAX_BYTES {
+            return Err(LinkError::Local("PackWatch snapshot too large".into()));
+        }
+        let response = self
+            .http
+            .post(self.endpoint(SNAPSHOT_PATH))
+            .bearer_auth(&self.token)
+            .header(CONTENT_TYPE, "application/json")
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| from_reqwest(&e))?;
+        match response.status() {
+            StatusCode::NO_CONTENT => Ok(()),
+            status => Err(packwatch_error(status)),
+        }
+    }
+
     /// Sends a body made by [`pack`].
     pub async fn send(&self, body: Vec<u8>) -> Result<BatchReply, LinkError> {
         debug_assert!(body.len() <= MAX_BODY_BYTES);
@@ -343,5 +409,19 @@ impl HubClient {
             .await
             .map_err(|error| from_reqwest(&error))?;
         read_reply(response).await
+    }
+}
+
+fn packwatch_error(status: StatusCode) -> LinkError {
+    match status {
+        StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED => {
+            LinkError::BadReply("PackWatch unsupported".into())
+        }
+        StatusCode::TOO_MANY_REQUESTS => LinkError::TooMany { retry_after: None },
+        status if status.is_server_error() => LinkError::TooSlow("PackWatch unavailable".into()),
+        _ => LinkError::Refused {
+            code: status.as_u16().to_string(),
+            message: "PackWatch request refused".into(),
+        },
     }
 }

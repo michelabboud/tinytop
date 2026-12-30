@@ -597,7 +597,7 @@ fn mutation_lock(directory: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-fn read_private<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
+pub(in crate::packwatch) fn read_private<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     let file = private_open(path)?;
     let mut bytes = Vec::new();
     file.take((MAX_STATE_BYTES + 1) as u64)
@@ -609,7 +609,11 @@ fn read_private<T: DeserializeOwned>(path: &Path) -> Result<T, String> {
     serde_json::from_slice(&bytes).map_err(|_| "mesh_state_json_invalid".into())
 }
 
-fn write_private<T: Serialize>(path: &Path, value: &T, replace: bool) -> Result<(), String> {
+pub(in crate::packwatch) fn write_private<T: Serialize>(
+    path: &Path,
+    value: &T,
+    replace: bool,
+) -> Result<(), String> {
     let bytes = serde_json::to_vec(value).map_err(|_| "mesh_state_encoding_failed".to_string())?;
     if bytes.len() > MAX_STATE_BYTES {
         return Err("mesh_state_too_large".into());

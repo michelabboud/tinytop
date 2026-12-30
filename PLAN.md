@@ -4,7 +4,7 @@ One entry per plan under `docs/plans/`. A plan not listed here as approved has n
 
 | Plan | What it is | Status | Written | Approved | Last updated |
 |---|---|---|---|---|---|
-| [PackWatch](docs/plans/2026-12-28-packwatch-mesh.md) · [Offline simulator](docs/plans/packwatch.html) | Local checks, paired LAN peers and failure drills | LAN implementation merged, release qualification in progress | 2026-12-28 | 2026-12-29 | 2026-12-29 |
+| [PackWatch](docs/plans/2026-12-28-packwatch-mesh.md) · [Offline simulator](docs/plans/packwatch.html) | Local checks, paired LAN peers and failure drills | Hub and private-site development in progress, lifecycle evidence deferred | 2026-12-28 | 2026-12-29 | 2026-12-29 |
 | [Registry and backlog](docs/plans/2026-12-27-distribution.md) | Verify published crates and reconcile historical status | done | 2026-12-27 | approved 2026-12-27 | 2026-12-28 |
 | [0.34.0](docs/plans/2026-12-26-034.md) | Distribution, hub reliability, local data, performance and mobile | shipped | 2026-12-26 | approved 2026-12-26 | 2026-12-26 |
 | [`docs/plans/2026-12-04-track-4-windows-macos-plan.md`](docs/plans/2026-12-04-track-4-windows-macos-plan.md) | Track 4 (Option C — Full Hardware Parity): Windows & macOS collector parity (`0.23.0`), native DXGI/PDH & IOKit GPU (`0.24.0`), Windows Scheduled Task & macOS `launchd` (`0.25.0`), Homebrew/Scoop packaging & 4-platform native CI builds (`0.26.0`) | done 2026-12-04 (`0.23.0`–`0.26.0` shipped & verified on native 4-platform CI) | 2026-12-04 | approved 2026-12-04 (Michel: "C") | 2026-12-04 |
@@ -26,8 +26,17 @@ unavailable platform coverage in the [matrix](docs/reports/packwatch-acceptance.
 Review code and evidence independently before a release decision. Preserve
 existing agents and data during all drills.
 
-The second batch covers opt-in Hub health reporting after the core acceptance
-gate. The third qualifies enrolled private sites. The fourth adds separately
+The December 30 sequencing decision permits opt-in Hub reporting and
+private-site qualification in parallel with the remaining platform drills. The fourth adds separately
 opted-in local recovery only after observation quality is established. See the
 [follow-on designs](docs/plans/packwatch-follow-on.md). Keep each protocol and
 action boundary independently reviewed. Never grant repair authority to peers.
+
+## PackWatch · December 30, 2026
+
+Michel approved parallel Hub and private-site development. P1C remains a release
+requirement. Keep this workstation running. Preserve local data and existing
+fleet settings. Review the shared contract, then exercise both endpoints, the
+read-only dashboard, disabled and incompatible configurations, stale evidence,
+revocation and isolated remote sites. Require independent review before merge.
+P3 service actions stay out of scope. Production mode applies.

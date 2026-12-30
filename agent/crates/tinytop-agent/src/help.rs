@@ -517,6 +517,18 @@ const SECTIONS: &[Section] = &[
                 description: "Show effective checks, peers, incidents and deliveries. All commands accept --sqlite and print JSON.",
             },
             Row {
+                usage: "tinytop packwatch hub preview --share ID[,ID...]",
+                description: "Preview the enrolled Hub recipient and selected local labels. Sends nothing.",
+            },
+            Row {
+                usage: "tinytop packwatch hub on --share ID[,ID...] --confirm CONFIRMATION",
+                description: "Enable selected local reports using the preview confirmation. Repeat after enrollment or revision changes.",
+            },
+            Row {
+                usage: "tinytop packwatch hub status|off",
+                description: "Inspect reporting and last delivery, or disable health uploads independently of telemetry.",
+            },
+            Row {
                 usage: "tinytop packwatch profile set monitor|watchdog-only|combined",
                 description: "Choose the startup profile. Restart the service after changing profiles. Monitor is the default.",
             },

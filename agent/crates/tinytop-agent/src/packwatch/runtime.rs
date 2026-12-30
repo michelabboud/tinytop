@@ -17,7 +17,7 @@ const HEADERS: &str = "TINYTOP_PACKWATCH_HEADERS";
 pub(super) fn now() -> i64 {
     ::time::OffsetDateTime::now_utc().unix_timestamp()
 }
-fn unix_ms() -> u64 {
+pub(super) fn unix_ms() -> u64 {
     (::time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000)
         .try_into()
         .unwrap_or_default()
@@ -266,6 +266,15 @@ pub(super) async fn run(
                 jobs.spawn(async move { session.local(check, slots, out).await });
             }
         }
+        let reporting = hub::Reporter {
+            directory: dir.clone(),
+            store: store.clone(),
+            revision: rev,
+            config: current.cfg.clone(),
+            observations: rx.clone(),
+            publish: current.publish.clone(),
+        };
+        jobs.spawn(reporting.run());
         if current.cfg.alerts {
             jobs.spawn(deliveries(store.clone()));
         }

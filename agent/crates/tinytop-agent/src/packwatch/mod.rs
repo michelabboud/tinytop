@@ -12,6 +12,7 @@ use std::{
 use tinytop_store::{database_path_from_url, packwatch::HealthStore, private_files};
 
 mod cli;
+mod hub;
 mod mesh;
 mod probes;
 mod runtime;
