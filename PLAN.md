@@ -40,3 +40,15 @@ fleet settings. Review the shared contract, then exercise both endpoints, the
 read-only dashboard, disabled and incompatible configurations, stale evidence,
 revocation and isolated remote sites. Require independent review before merge.
 P3 service actions stay out of scope. Production mode applies.
+
+## PackWatch local recovery · 2026-12-30
+
+Michel approved development of the remaining work. Implement the [local
+policy](docs/adr/0061-local-recovery.md) in production mode. The coordinator
+owns CLI opt-in, policy binding, docs and integration. Separate owners handle
+the manager, private audit transactions and decision worker. Review each
+boundary before merge. Test suppression first, then a dedicated isolated
+service, grace cancellation, restart verification, durable limits, failure
+and reconciliation. Re-run fleet-independent checks and native CI. Do not
+arm live services. The earlier deferral of disruptive workstation and Mac
+lifecycle drills remains in force. Keep release and rollout gated on P1C.

@@ -529,6 +529,22 @@ const SECTIONS: &[Section] = &[
                 description: "Inspect reporting and last delivery, or disable health uploads independently of telemetry.",
             },
             Row {
+                usage: "tinytop packwatch recovery preview|observe --service ID --ready ID",
+                description: "Show the required unit marker or observe an opted-in Linux user service and its loopback check.",
+            },
+            Row {
+                usage: "tinytop packwatch recovery arm --confirm POLICY_ID",
+                description: "Allow bounded starts after sustained local failure. Review the policy from observe first.",
+            },
+            Row {
+                usage: "tinytop packwatch recovery status|off",
+                description: "Inspect local decisions or cancel future starts. An issued start cannot be recalled.",
+            },
+            Row {
+                usage: "tinytop packwatch recovery reconcile --unit NAME.service --confirm NAME.service",
+                description: "After manual inspection, clear an unresolved attempt with recovery off and the runner stopped.",
+            },
+            Row {
                 usage: "tinytop packwatch profile set monitor|watchdog-only|combined",
                 description: "Choose the startup profile. Restart the service after changing profiles. Monitor is the default.",
             },

@@ -15,6 +15,7 @@ mod cli;
 mod hub;
 mod mesh;
 mod probes;
+mod recovery;
 mod runtime;
 pub use cli::cli;
 

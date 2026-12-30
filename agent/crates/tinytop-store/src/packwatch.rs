@@ -24,6 +24,9 @@ use sqlx::{
 #[cfg(any(not(windows), test))]
 use crate::private_files;
 
+mod recovery;
+pub use recovery::{RecoveryEvidence, RecoveryReading, RecoveryRequest};
+
 const SCHEMA_VERSION: i64 = 2;
 // "TTPW", distinguishing this database from telemetry and unrelated SQLite files.
 const APPLICATION_ID: i64 = 0x5454_5057;
@@ -1505,7 +1508,7 @@ fn verify_private_file(path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    struct TestDirectory(PathBuf);
+    pub(super) struct TestDirectory(PathBuf);
 
     impl TestDirectory {
         fn new() -> Self {
@@ -1518,7 +1521,7 @@ mod tests {
             Self(path)
         }
 
-        fn database(&self) -> PathBuf {
+        pub(super) fn database(&self) -> PathBuf {
             self.0.join("packwatch.sqlite")
         }
     }
@@ -1534,7 +1537,7 @@ mod tests {
         }
     }
 
-    async fn fixture() -> (TestDirectory, HealthStore) {
+    pub(super) async fn fixture() -> (TestDirectory, HealthStore) {
         let directory = TestDirectory::new();
         let store = HealthStore::open(&directory.database())
             .await

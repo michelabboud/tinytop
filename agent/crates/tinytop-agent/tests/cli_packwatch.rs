@@ -353,3 +353,46 @@ fn hub_sharing_is_bound_to_consent_configuration_and_enrollment() {
     assert_eq!(status(), serde_json::json!({"enabled":false}));
     assert!(!node.path().exists());
 }
+
+#[test]
+fn recovery_is_local_and_requires_a_paired_loopback_check() {
+    let n = Node::new();
+    assert_eq!(n.ok(&["recovery", "status"])["mode"], "off");
+    n.call(&["recovery", "arm", "--confirm", "stale"], None, false);
+    n.ok(&["profile", "set", "watchdog-only"]);
+    n.ok(&[
+        "check",
+        "add",
+        "service",
+        "--id",
+        "svc",
+        "--name",
+        match std::env::consts::OS {
+            "linux" => "user:demo.service",
+            "macos" => "system/demo",
+            _ => "demo",
+        },
+    ]);
+    for (id, url) in [
+        ("nonlocal", "http://example.org:8000/"),
+        ("local", "http://127.0.0.1:8080/private"),
+    ] {
+        n.ok(&["check", "add", "http", "--id", id, "--url", url]);
+        let valid = id == "local" && cfg!(target_os = "linux");
+        let result = n.call(
+            &["recovery", "preview", "--service", "svc", "--ready", id],
+            None,
+            valid,
+        );
+        if valid {
+            assert!(
+                result["documentation"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("file:///tinytop/packwatch/v1/demo.service/")
+            );
+            assert!(!result.to_string().contains("private"));
+        }
+    }
+    assert_eq!(n.ok(&["recovery", "off"])["mode"], "off");
+}
