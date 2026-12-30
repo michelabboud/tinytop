@@ -224,6 +224,74 @@ independent end-to-end path before testing an outage. A tunnel problem can
 leave the application available locally. Avoid drawing conclusions about
 host power from a missing heartbeat. See the [two-site exercise](../reports/packwatch-sites.md).
 
+## Optional local recovery on Linux
+
+Recovery starts **off**. No peer, Hub, dashboard, webhook or settings import
+can turn it on. Windows and macOS continue observing. One local installation
+can watch one opted-in user service for recovery. Only use this on a service
+you own and have approved for automatic starts. For an isolated exercise
+run `python3 scripts/packwatch-recovery-qa.py /absolute/path/to/tinytop --run`
+as a regular Linux user. This reloads the user manager, creates a temporary
+unit, tests it and removes it. It prints the private evidence directory.
+
+First configure a watchdog-only or combined profile. Use two enabled checks
+with at least two consecutive failures each. Keep freshness at most 60 seconds
+and allow time for the recovery threshold plus one interval in under 120 seconds.
+Use an unauthenticated HTTP endpoint on 127.0.0.1 or [::1] with an explicit
+port, a 2xx success code and no query or fragment. The service owner must
+verify that the endpoint belongs to that unit.
+
+```sh
+tinytop packwatch check add service --id app --name user:demo.service
+tinytop packwatch check add http --id app-ready --url http://127.0.0.1:8080/ready
+tinytop packwatch recovery preview --service app --ready app-ready
+```
+
+Review the pair. Put the exact returned `documentation` value after
+`Documentation=` under [Unit] in the selected unit file. This marker binds
+the unit, observer, state directory and endpoint. Use a regular file owned
+by your account in ~/.config/systemd/user or your runtime systemd/user
+directory. Only the owner may write it. The supported subset permits
+Description, the single marker, Type=simple or exec, a direct absolute
+ExecStart, Restart=no and optional WantedBy=default.target. No drop-ins,
+aliases, hooks, manager retries or additional dependencies. Do not opt in
+a wrapper, supervisor, interpreter running arbitrary input or a service
+that controls other services. PackWatch trusts the account and installed
+service code. It cannot constrain what that service does when started.
+
+Reload with `systemctl --user daemon-reload` and verify normal operation
+before continuing. Observe records local decisions without starting anything.
+
+```sh
+tinytop packwatch recovery observe --service app --ready app-ready
+tinytop packwatch recovery status
+tinytop packwatch recovery arm --confirm POLICY_ID
+```
+
+Use the ID returned by observe after reviewing the unit and checks. Status
+shows the saved mode, budgets and recent decisions. An armed policy still
+requires both fresh local incidents and a manager-confirmed unexpected
+exit (code 1 through 199) from the same invocation for 60 seconds. A missing
+service, an intentional stop, a signal or a remote failure cannot qualify.
+PackWatch rechecks both probes and the unit, reserves an attempt and asks
+the same user manager to start that unit. It never elevates privileges.
+A manager success still requires fresh successful checks within 120 seconds.
+
+**Before maintenance** run `tinytop packwatch recovery off` and verify off.
+If the edit lock is busy, retry after dispatch ends. Systemd cannot atomically
+check failure and start, so an operator stop in that short gap can race a
+start. Off prevents future starts and cannot recall an issued one. Remove
+the marker and reload the manager to withdraw permission. After configuration
+changes, use off, preview and observe again.
+
+Each service gets one attempt per incident, a 30-minute cooldown and at most
+two attempts in 24 hours across policy changes. A crash, timeout or uncertain
+outcome can block more starts. Inspect the local status, service journal,
+readiness and clock. With recovery off and the PackWatch runner stopped, use
+`tinytop packwatch recovery reconcile --unit demo.service --confirm demo.service`
+only after resolving the failure. This preserves incident and time limits.
+Restart observation and verify health before considering a new grant.
+
 ## Preserve and restore
 
 `config export` includes local targets. Protect the resulting JSON.
@@ -240,7 +308,12 @@ first. Open incidents are retained separately.
 `tinytop packwatch mesh off` keeps local checks active.
 `tinytop packwatch disable` selects monitoring and clears the listener
 address. Restart to resume normal monitoring. Both preserve pairing
-and history. Before rollback, stop the service and back up the private
+and history. The private recovery grant lives in
+`recovery.json`. Its audit history retains 1,024 events and the latest 100
+are visible in recovery status. Budgets persist for up to 256 units without
+eviction. Before rollback, turn recovery off, stop the service and back up the private
 directory, settings and history together. Restore only on the same
-machine under the correct account. Reconcile remote revocations before
+machine under the correct account. Keep recovery off during restore.
+An older snapshot can also roll back budgets. Check actual starts against
+the service journal and allow a full 24 hours before rearming if uncertain. Reconcile remote revocations before
 resuming. Verify normal telemetry and the Hub link after rollback.

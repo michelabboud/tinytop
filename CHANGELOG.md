@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.34.9 - Local PackWatch recovery
+
+- Preview and observe one opted-in Linux user service. A separately armed policy can start it after sustained local failure. Inspect decisions and turn recovery off before maintenance.
+
 ## 0.34.8 - Optional PackWatch reporting
 
 - Preview and select local checks to report to an enrolled Hub. Reporting is off by default and grants no peer access.

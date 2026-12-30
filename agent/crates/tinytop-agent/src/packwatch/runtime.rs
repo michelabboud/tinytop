@@ -275,6 +275,12 @@ pub(super) async fn run(
             publish: current.publish.clone(),
         };
         jobs.spawn(reporting.run());
+        jobs.spawn(recovery::worker::run(
+            dir.clone(),
+            store.clone(),
+            rev,
+            current.cfg.clone(),
+        ));
         if current.cfg.alerts {
             jobs.spawn(deliveries(store.clone()));
         }

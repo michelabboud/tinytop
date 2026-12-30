@@ -24,7 +24,7 @@ before changing those contracts. Require deep review of each trust change and mi
 | --- | --- | --- |
 | P1D | Implement alongside P1C. Today's isolated agent and Hub can establish the telemetry, outage and old-version baselines. | Both repositories pass the compatibility matrix on named binaries. This optional capability does not gate the core release or private sites. |
 | P2 | Review paired transport alongside P1C. Existing private-address checks, grants and expiry can be exercised in an isolated lab now. | Qualify each supported topology on independently hosted sites. Record unsupported topologies. No dependency on Hub availability. |
-| P3 | Observation quality must be proven first. A separate future implementation plan and explicit opt-in are required. Today only observe disposable services and record eligibility decisions manually. | Require native platform receipts and review of the local authority boundary before enabling a specific service. No blanket activation. |
+| P3 | Linux development approved on December 30. Follow [ADR 0061](../adr/0061-local-recovery.md) and use disposable units. | Require native platform receipts and review of the local authority boundary before enabling a specific service. No blanket activation. |
 
 For each row retain both successful and failed runs, binary identities, system and service versions, sanitized
 configuration, timing, expected and observed transitions, and rollback results. Record missing environments
@@ -107,11 +107,11 @@ telemetry advances and mesh grants remain unchanged. Preserve separate backups f
 Rollback by revoking site grants at both ends and withdrawing only the dedicated route permissions.
 Verify local checks and unaffected LAN pairs still work. Preserve trust history and incident evidence.
 
-## P3 · Future local service recovery
+## P3 · Local service recovery
 
-This is a proposed safety design. Existing PackWatch remains observational. A future owner must opt in
+Recovery is off by default. The service owner must opt in
 separately on each host and for each exact service. Start with observation-only decisions and a disposable
-service. Treat the following as minimum requirements for that future implementation plan.
+service. Treat the following as minimum requirements for implementation.
 
 1. **Policy owner** defines an owner-protected local policy outside settings import, dashboard, Hub, peer and
    webhook interfaces. Bind a single native service identity, manager scope, local service check, local readiness
@@ -135,7 +135,7 @@ service. Treat the following as minimum requirements for that future implementat
    Manager success alone leaves the incident open. On timeout or failure, notify the operator locally, retain
    the open incident and require manual intervention. Disabling cancels queued work and preserves the audit trail.
 
-| Future disposable drill | Required evidence |
+| Disposable drill | Required evidence |
 | --- | --- |
 | Default installation, observation-only policy, imported configuration or attempted remote instruction | Zero manager operations. No network interface can arm a policy or select a target. |
 | Remote outage, forged status in a fixture, local application healthy, or operator intentionally stops service | Zero operations. Record the local reason for suppression without accepting remote data as authorization. |

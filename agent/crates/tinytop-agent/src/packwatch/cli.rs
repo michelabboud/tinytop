@@ -2,7 +2,7 @@ use super::*;
 use std::{collections::BTreeMap, io::Read};
 
 #[derive(Default)]
-struct Flags(BTreeMap<String, String>);
+pub(super) struct Flags(BTreeMap<String, String>);
 impl Flags {
     fn parse(args: &[String]) -> Result<(Vec<&str>, Self), String> {
         let mut words = Vec::new();
@@ -29,10 +29,10 @@ impl Flags {
     fn take(&mut self, k: &str) -> Option<String> {
         self.0.remove(k)
     }
-    fn need(&mut self, k: &str) -> Result<String, String> {
+    pub(super) fn need(&mut self, k: &str) -> Result<String, String> {
         self.take(k).ok_or_else(|| format!("missing {k}"))
     }
-    fn done(&self) -> Result<(), String> {
+    pub(super) fn done(&self) -> Result<(), String> {
         if self.0.is_empty() {
             Ok(())
         } else {
@@ -139,7 +139,17 @@ async fn execute(dir: &Path, words: &[&str], f: &mut Flags) -> Result<Value, Str
         return Ok(json!({"delivered":true}));
     }
     prepare(dir)?;
+    // A status poll must never contend with an impending dispatch.
+    if words == ["recovery", "status"] {
+        let store = HealthStore::open(&dir.join(DATABASE)).await?;
+        let (rev, cfg) = load(&store).await?;
+        return recovery::execute(dir, &store, rev, &cfg, "status", f).await;
+    }
     let _write = lock(dir, "edit.lock")?;
+    if words == ["recovery", "off"] {
+        f.done()?;
+        return recovery::off(dir);
+    }
     // Stopping uploads must not depend on a working health store or mesh.
     if words == ["hub", "off"] {
         f.done()?;
@@ -148,6 +158,9 @@ async fn execute(dir: &Path, words: &[&str], f: &mut Flags) -> Result<Value, Str
     let store = HealthStore::open(&dir.join(DATABASE)).await?;
     reconcile(dir, &store).await?;
     let (rev, old) = load(&store).await?;
+    if let ["recovery", action] = words {
+        return recovery::execute(dir, &store, rev, &old, action, f).await;
+    }
     let mut cfg = old.clone();
     let trust = mesh::MeshStore::new(dir.into());
     match words {
