@@ -5,7 +5,8 @@
 //! every few seconds. The hub's [`BatchReply`] says how often to send and which
 //! minute of history it wants next. It can ask for nothing else.
 //!
-//! Every type here ignores fields it does not know, so either side can be newer.
+//! Telemetry types ignore unknown fields so either side can be newer.
+//! The opt-in [PackWatch](packwatch) protocol negotiates a closed schema.
 //! None of them has a field for a command line, a file path of tinytop, or a
 //! setting: data that must stay on the machine has nowhere to go.
 
@@ -14,6 +15,7 @@
 
 pub mod join_line;
 pub mod limits;
+pub mod packwatch;
 pub mod wire;
 
 #[cfg(feature = "client")]

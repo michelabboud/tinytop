@@ -258,3 +258,98 @@ fn packwatch_per_check_options_restrict_sharing_and_report_coverage() {
         false,
     );
 }
+
+#[test]
+fn hub_sharing_is_bound_to_consent_configuration_and_enrollment() {
+    let node = Node::new();
+    let file = node.dir.path().join("history.sqlite.hub-link.json");
+    let mut link = tinytop_link::state::LinkState {
+        host: "127.0.0.1".into(),
+        port: 4280,
+        authorities: vec![],
+        proven_authorities: vec![],
+        machine_id: "fixture-machine".into(),
+        machine_name: "fixture".into(),
+        token: "private-enrollment-value".into(),
+        send_processes: false,
+        hide_mounts: false,
+        name_salt: "fixture".into(),
+        floor: tinytop_link::Pace::default(),
+        pending_replay: None,
+    };
+    let preview = ["hub", "preview", "--share", "web"];
+    let status = || node.ok(&["hub", "status"]);
+    assert_eq!(status()["enabled"], false);
+    node.ok(&[
+        "check",
+        "add",
+        "http",
+        "--id",
+        "web",
+        "--url",
+        "http://127.0.0.1/private-route",
+    ]);
+    node.ok(&[
+        "check",
+        "add",
+        "agent",
+        "--id",
+        "private",
+        "--privacy",
+        "local-only",
+    ]);
+    node.ok(&["check", "add", "agent", "--id", "pulse"]);
+    node.call(&preview, None, false);
+    link.save(&file).unwrap();
+    node.call(&preview, None, false); // monitor cannot send
+    node.ok(&["profile", "set", "watchdog-only"]);
+    for invalid in [
+        "private",
+        "web,private",
+        "web,web",
+        "peer/foreign",
+        "missing",
+    ] {
+        node.call(&["hub", "preview", "--share", invalid], None, false);
+    }
+    let proposed = node.ok(&preview);
+    assert_eq!(proposed["recipient"]["machine_id"], link.machine_id);
+    assert_eq!(proposed["labels"], serde_json::json!(["web"]));
+    assert_eq!(status()["enabled"], false);
+    let confirmation = proposed["confirmation"].as_str().unwrap();
+    node.call(
+        &["hub", "on", "--share", "pulse", "--confirm", confirmation],
+        None,
+        false,
+    );
+    let activate = ["hub", "on", "--share", "web", "--confirm", confirmation];
+    assert_eq!(node.ok(&activate)["enabled"], true);
+    for report in [proposed.clone(), status()] {
+        let json = report.to_string();
+        assert!(!json.contains(&link.token));
+        assert!(!json.contains("private-route"));
+    }
+    assert!(node.ok(&["config", "export"]).get("hub").is_none());
+    link.token = "replacement-enrollment".into();
+    link.save(&file).unwrap();
+    assert_eq!(status()["enabled"], false);
+    node.call(&activate, None, false);
+    let fresh = node.ok(&preview);
+    let activate = [
+        "hub",
+        "on",
+        "--share",
+        "web",
+        "--confirm",
+        fresh["confirmation"].as_str().unwrap(),
+    ];
+    assert_eq!(node.ok(&activate)["enabled"], true);
+    let mut cfg = node.ok(&["config", "export"]);
+    cfg["checks"][0]["target"] = serde_json::json!("http://127.0.0.1/changed");
+    node.call(&["config", "import", "--input", "-"], Some(&cfg), true);
+    assert_eq!(status()["enabled"], false);
+    node.call(&activate, None, false);
+    node.ok(&["hub", "off"]);
+    assert_eq!(status(), serde_json::json!({"enabled":false}));
+    assert!(!node.path().exists());
+}

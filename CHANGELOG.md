@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.34.8 - Optional PackWatch reporting
+
+- Preview and select local checks to report to an enrolled Hub. Reporting is off by default and grants no peer access.
+
 ## 0.34.7 - PackWatch qualification
 
 - Exercise PackWatch on native runners and document separate release, private site and local recovery checks.

@@ -140,12 +140,36 @@ async fn execute(dir: &Path, words: &[&str], f: &mut Flags) -> Result<Value, Str
     }
     prepare(dir)?;
     let _write = lock(dir, "edit.lock")?;
+    // Stopping uploads must not depend on a working health store or mesh.
+    if words == ["hub", "off"] {
+        f.done()?;
+        return hub::off(dir);
+    }
     let store = HealthStore::open(&dir.join(DATABASE)).await?;
     reconcile(dir, &store).await?;
     let (rev, old) = load(&store).await?;
     let mut cfg = old.clone();
     let trust = mesh::MeshStore::new(dir.into());
     match words {
+        ["hub", action @ ("preview" | "on")] => {
+            let labels = f.need("--share")?.split(',').map(str::to_owned).collect();
+            let confirm = if *action == "on" {
+                Some(f.need("--confirm")?)
+            } else {
+                None
+            };
+            f.done()?;
+            let incidents = if confirm.is_some() {
+                store.local_incidents().await?
+            } else {
+                BTreeMap::new()
+            };
+            return hub::select(dir, rev, &old, labels, confirm, incidents);
+        }
+        ["hub", "status"] => {
+            f.done()?;
+            return hub::status(dir, rev, &old);
+        }
         ["config", "export"] => {
             f.done()?;
             return serde_json::to_value(cfg).map_err(|e| e.to_string());

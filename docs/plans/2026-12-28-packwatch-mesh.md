@@ -131,7 +131,7 @@ Before activation, preserve binary, settings and database backups with integrity
 
 ## P1D optional Hub presentation
 
-After P1C, an interface owner may add independently enabled health uploads and a read-only Hub view through a separately reviewed protocol capability. Display observer, evidence age, incident state and delivery status. Older Hubs retain telemetry behavior. Hub outage preserves local operation. Hub membership grants no mesh trust. The 0.35.0 core milestone stands independently of this optional stage.
+Under the December 30 sequencing decision, an interface owner may develop independently enabled health uploads and a read-only Hub view through a separately reviewed protocol capability. Display observer, evidence age, incident state and delivery status. Older Hubs retain telemetry behavior. Hub outage preserves local operation. Hub membership grants no mesh trust. The 0.35.0 core milestone stands independently of this optional stage.
 
 ## P2 private sites
 

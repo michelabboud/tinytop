@@ -176,6 +176,54 @@ separately, then seek confirmation from another physical machine. They
 share power and hardware. User services can stop at logout or sleep.
 Validate reboot, logout and service-manager coverage on the actual host.
 
+## Report selected checks to a Hub
+
+Reporting is optional. Use a joined machine in `combined` or `watchdog-only`
+mode. Start with a working local check, for example `pulse`. A trusted Hub
+administrator must enable that exact machine ID on a compatible Hub.
+Ordinary telemetry continues independently. Monitor mode sends no health
+reports. Watchdog-only sends no telemetry batches.
+
+1. Run `tinytop packwatch hub preview --share pulse`. This sends nothing.
+   Verify the host, port, `recipient.machine_id` and check labels. Labels are
+   visible to authorized Hub readers. Avoid names containing private details.
+   Local-only checks, peer reports and targets cannot be selected.
+2. Give the Hub administrator the machine ID. Never share the link file.
+   The administrator enables that ID using the Hub's `--packwatch-machine`
+   option. Allowing a machine grants no access to peer observations.
+3. Use the exact selection and confirmation from the preview. For example,
+   with the preview value in the shell variable `confirmation`, run
+   `tinytop packwatch hub on --share pulse --confirm "$confirmation"`.
+   Use a comma-separated list for multiple labels. A new configuration,
+   enrollment or destination requires a fresh preview and confirmation.
+4. Run `tinytop packwatch hub status`. Verify `last_result`, age since the
+   last success and skipped attempts. A local grant alone cannot establish
+   delivery. An earlier Hub may return `unsupported_or_invalid_reply`.
+   For `not_enabled_on_hub`, check the ID on the Hub. For
+   `restored_sender_reenroll`, the sender counter is behind the Hub.
+   Re-enroll and repeat the selection. Never edit the counter.
+5. Run `tinytop packwatch hub off` to cancel future reports. A report already
+   received remains visible until it ages out or the administrator removes
+   the machine from reporting. Disable reporting on both ends to roll back.
+   Protect the private reporting file alongside the rest of the health store.
+
+The Hub shows the latest local status, bounded reason, evidence age,
+incident number, transition and delivery outcome for each selected check.
+The full incident history stays local. An interruption can hide transitions
+that occurred between uploads. Stale evidence cannot establish recovery.
+The Hub cannot restart anything or send another notification for an incident.
+
+## Across private sites
+
+Keep the listener on loopback behind a dedicated, authenticated tunnel or
+use an explicitly routed private address. Use separate loopback ports for
+the two endpoints and forward each origin's advertised port unchanged.
+Ensure the tunnel restarts independently of the monitored workload.
+Pair only the intended neighbors. Check one local readiness target and an
+independent end-to-end path before testing an outage. A tunnel problem can
+leave the application available locally. Avoid drawing conclusions about
+host power from a missing heartbeat. See the [two-site exercise](../reports/packwatch-sites.md).
+
 ## Preserve and restore
 
 `config export` includes local targets. Protect the resulting JSON.

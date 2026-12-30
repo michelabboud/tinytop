@@ -1,6 +1,6 @@
 # PackWatch follow-on stages
 
-Dev mode: production. Design only, December 29, 2026.
+Dev mode: production. P1D and P2 approved for parallel development on December 30, 2026. P1C still gates release.
 Health labels can expose private workloads. A false recovery can hide an outage.
 A compromised reporter could misattribute evidence at ingestion. Bind each upload to its authenticated machine.
 A site operator could route traffic beyond its grant. Require pinned peers and locally selected labels at both ends.
@@ -22,8 +22,8 @@ before changing those contracts. Require deep review of each trust change and mi
 
 | Stage | Entry and work possible now | Exit and next work |
 | --- | --- | --- |
-| P1D | Complete P1C before implementing. Today's isolated agent and Hub can establish the telemetry, outage and old-version baselines. | Both repositories pass the compatibility matrix on named binaries. This optional capability does not gate the core release or private sites. |
-| P2 | Review paired transport and complete P1C. Existing private-address checks, grants and expiry can be exercised in an isolated lab now. | Qualify each supported topology on independently hosted sites. Record unsupported topologies. No dependency on Hub availability. |
+| P1D | Implement alongside P1C. Today's isolated agent and Hub can establish the telemetry, outage and old-version baselines. | Both repositories pass the compatibility matrix on named binaries. This optional capability does not gate the core release or private sites. |
+| P2 | Review paired transport alongside P1C. Existing private-address checks, grants and expiry can be exercised in an isolated lab now. | Qualify each supported topology on independently hosted sites. Record unsupported topologies. No dependency on Hub availability. |
 | P3 | Observation quality must be proven first. A separate future implementation plan and explicit opt-in are required. Today only observe disposable services and record eligibility decisions manually. | Require native platform receipts and review of the local authority boundary before enabling a specific service. No blanket activation. |
 
 For each row retain both successful and failed runs, binary identities, system and service versions, sanitized

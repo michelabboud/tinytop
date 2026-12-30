@@ -740,3 +740,77 @@ async fn unpaired_client_certificate_is_rejected_even_if_client_trusts_server() 
     stop.send(true).unwrap();
     server.await.unwrap().unwrap();
 }
+
+#[tokio::test]
+async fn peer_certificate_clock_skew_fails_closed_and_fresh_session_recovers() {
+    use rustls::{CertificateError, Error, pki_types::UnixTime, time_provider::TimeProvider};
+
+    // Change only the verifier's wall clock. Host time and Tokio deadlines stay real.
+    #[derive(Debug)]
+    struct At(UnixTime);
+    impl TimeProvider for At {
+        fn current_time(&self) -> Option<UnixTime> {
+            Some(self.0)
+        }
+    }
+
+    let a = Node::new();
+    let b = Node::new();
+    let (peer_b, peer_a) = pair_nodes(
+        &a,
+        &b,
+        "127.0.0.1:4290".parse().unwrap(),
+        "127.0.0.1:4291".parse().unwrap(),
+    );
+    let now = UnixTime::now().as_secs();
+    let day = Duration::from_hours(24).as_secs();
+    // Exercise each side independently, then require a successful new handshake.
+    for skew_client in [true, false] {
+        for seconds in [now - day, now + 366 * day, now] {
+            let mut client = client_config(&a.identity, &peer_b).unwrap();
+            let mut server = server_config(&b.identity, std::slice::from_ref(&peer_a)).unwrap();
+            let clock = Arc::new(At(UnixTime::since_unix_epoch(Duration::from_secs(seconds))));
+            if skew_client {
+                client.time_provider = clock;
+            } else {
+                server.time_provider = clock;
+            }
+            let (left, right) = tokio::io::duplex(MAX_FRAME_BYTES);
+            let name = ServerName::try_from(CERTIFICATE_NAME).unwrap();
+            let connector = TlsConnector::from(Arc::new(client));
+            let acceptor = TlsAcceptor::from(Arc::new(server));
+            let (connected, accepted) = tokio::time::timeout(REQUEST_TIMEOUT, async {
+                tokio::join!(connector.connect(name, left), acceptor.accept(right))
+            })
+            .await
+            .expect("clock test handshake stalled");
+            if seconds == now {
+                connected.unwrap();
+                accepted.unwrap();
+                continue;
+            }
+            let failure = if skew_client {
+                connected.err()
+            } else {
+                accepted.err()
+            }
+            .expect("out-of-window certificate accepted");
+            let reason = failure.get_ref().and_then(|e| e.downcast_ref::<Error>());
+            if seconds < now {
+                assert!(matches!(
+                    reason,
+                    Some(Error::InvalidCertificate(
+                        CertificateError::NotValidYetContext { .. }
+                    ))
+                ));
+            } else {
+                assert!(matches!(
+                    reason,
+                    Some(Error::InvalidCertificate(
+                        CertificateError::ExpiredContext { .. }
+                    ))
+                ));
+            }
+        }
+    }
+}
