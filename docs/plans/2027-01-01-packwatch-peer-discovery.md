@@ -20,7 +20,7 @@ Pairing two machines means finding each address and port, writing both into comm
 1. `tinytop packwatch discover [--seconds 5]` listens once, lists candidates and exits.
 2. `tinytop packwatch announce on|off` lets a machine with an enabled listener be found.
 3. An announcement holds the port, the protocol version and a short form of the fingerprint. It holds no check names, zones, operating system or TinyTop version.
-4. The list marks machines that are already paired, and those whose known address has changed.
+4. Mark possible paired matches and possible address changes as unverified hints.
 
 **Not in scope:** automatic pairing, following a peer to a new address by itself, search across networks, and a list in the dashboard.
 
