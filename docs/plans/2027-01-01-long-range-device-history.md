@@ -1,7 +1,7 @@
 # Long-range history for heat, GPU, disk and network
 
-**Status:** draft, 2027-01-01. Needs Michel's go. Nothing is built.
-**Dev mode:** production. Once approved, tasks run back to back.
+**Status:** Plan approved 2027-01-01. Measurement first.
+**Dev mode:** production.
 
 ## Why
 
@@ -72,8 +72,6 @@ Tasks run in this order. Task 2 changes storage, so it gets a deep review of its
 - **Downgrade.** An older TinyTop refuses a v9 file. The upgrade note has to ask for a backup first.
 - **Cost per tick.** The backlog records a past case where SQLite work grew with the file. Task 3 compares collection time on a large file, and a regression stops the plan.
 
-## Decisions for Michel
+## Implementation decision
 
-1. Keep every sensor, or only the hottest of each chip beyond 30 days? Suggested: every sensor at 1 minute, and the hottest per chip at 5 minutes and 1 hour. That cuts most of the size on machines with many cores.
-2. Include CPU, memory and I/O pressure? Suggested: yes, if task 2 stays within the estimate. It needs a raw table first.
-3. Should the archive hold these rows too? Suggested: not in the first version.
+Measure storage with dbstat for 5 and 60 sensors before changing the live schema. Include index and retention costs. Compare retaining every sensor with coarser per-chip history. Keep pressure, archive changes and any new retention policy out of this measurement.
