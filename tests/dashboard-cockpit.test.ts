@@ -17,6 +17,20 @@ const app = readFileSync("agent/assets/dashboard/app.js", "utf8");
 const styles = readFileSync("agent/assets/dashboard/styles.css", "utf8");
 
 describe("cockpit layout & multi-column alert rules", () => {
+  test("alerts on the hottest channel per drive, ignoring RPM, PWM and unknown kinds", () => {
+    const sensors = [
+      { chip: "nvme", kind: "temp", stableId: "drive-nvme-a-temp1", value: 92 },
+      { chip: "nvme", kind: "temp", stableId: "drive-nvme-a-temp2", value: 96 },
+      { chip: "nvme", kind: "temp", stableId: "drive-nvme-b-temp1", value: 94 },
+      { chip: "board", kind: "fan", value: 1600 },
+      { chip: "board", kind: "pwm", value: 255 },
+      { chip: "board", kind: "power", value: 500 },
+    ];
+    const alerts = deriveStatusAlerts({ sensors }).filter((a) => a.targetSection === "thermals");
+    expect(alerts.map((a) => a.id)).toEqual(["thermal-drive-nvme-a", "thermal-drive-nvme-b"]);
+    expect(alerts[0].metric).toBe("96.0°C");
+  });
+
   test("recognizes all four layout modes and identifies cockpit presets", () => {
     expect(LAYOUT_MODES).toEqual(["standard", "bento", "mission", "wallboard"]);
     expect(isCockpitLayout("standard")).toBe(false);
@@ -49,7 +63,7 @@ describe("cockpit layout & multi-column alert rules", () => {
       swap: { usedPercent: 5.0, usedBytes: 0.4e9, totalBytes: 8e9 },
       load: { one: 2.1, five: 1.9, fifteen: 1.8 },
       filesystems: [{ mount: "/", device: "/dev/disk3s1s1", usedPercent: 44 }],
-      sensors: [{ id: "pmu-1", label: "PMU tdie1", chip: "smc", kind: "temperature", value: 58.2 }],
+      sensors: [{ id: "pmu-1", label: "PMU tdie1", chip: "smc", kind: "temp", value: 58.2 }],
       gpus: [{ id: "gpu0", name: "Apple M3 Max", busyPercent: 12, temperatureC: 54 }],
       pressure: { cpu: { someAvg10: 0.2 }, memory: { someAvg10: 0 }, io: { someAvg10: 0.4 } },
     };
@@ -67,8 +81,8 @@ describe("cockpit layout & multi-column alert rules", () => {
         { mount: "/data", device: "/dev/nvme1n1", usedPercent: 78.0 },
       ],
       sensors: [
-        { id: "pmu-3", label: "PMU tdie3", chip: "smc", kind: "temperature", value: 97.4 },
-        { id: "gpu-0", label: "GPU MTR 0", chip: "smc", kind: "temperature", value: 84.0 },
+        { id: "pmu-3", label: "PMU tdie3", chip: "smc", kind: "temp", value: 97.4 },
+        { id: "gpu-0", label: "GPU MTR 0", chip: "smc", kind: "temp", value: 84.0 },
       ],
       gpus: [{ id: "gpu0", name: "RTX 4090", busyPercent: 94, temperatureC: 88 }],
       pressure: { cpu: { someAvg10: 14.2 }, memory: { someAvg10: 0.5 }, io: { someAvg10: 28.0 } },
