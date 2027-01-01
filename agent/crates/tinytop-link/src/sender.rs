@@ -145,6 +145,7 @@ pub struct LinkStatus {
 /// an indefinitely incompatible hub from growing a queue in memory.
 #[derive(Debug)]
 struct RefusedMinutes {
+    notice: String,
     /// Retry even if there is no later nonempty minute to prove recovery.
     retry_at: Instant,
     first_ms: i64,
@@ -610,6 +611,7 @@ impl<S: Source> Sender<S> {
                 return true;
             }
             let refused = self.refused.get_or_insert_with(|| RefusedMinutes {
+                notice: problem.clone(),
                 retry_at: Instant::now() + HISTORY_RETRY,
                 first_ms: start_ms,
                 last_ms: start_ms,
@@ -629,8 +631,8 @@ impl<S: Source> Sender<S> {
                 && refused.alike < ALIKE_REFUSALS
                 && refused.count < MOST_REFUSALS as u64
             {
-                // The next live status must explain even a lone refused minute.
-                self.history_error = Some(problem);
+                // Keep probing before reporting a stalled history stream.
+                // A later accepted minute may immediately resolve this run.
                 return false;
             }
         }
@@ -773,8 +775,12 @@ impl<S: Source> Sender<S> {
             NOT_READY_RETRY
         };
         self.history_after = Some(Instant::now() + wait);
-        if problem.is_some() {
-            self.history_error = problem;
+        if let Some(problem) = problem {
+            self.history_error = Some(problem);
+        } else if let Some(run) = &self.refused {
+            // No later sample exists to distinguish one bad minute from a
+            // rejected stream. Report it on the next successful live exchange.
+            self.history_error = Some(run.notice.clone());
         }
         None
     }
