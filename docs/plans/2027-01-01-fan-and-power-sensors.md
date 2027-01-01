@@ -1,7 +1,7 @@
 # Fan speed, fan control and power sensors
 
-**Status:** draft, 2027-01-01. Needs Michel's go. Nothing is built.
-**Dev mode:** production. Once approved, tasks run back to back.
+**Status:** Plan approved 2027-01-01. Fans and PWM ready for implementation.
+**Dev mode:** production.
 
 ## Why
 
@@ -20,13 +20,13 @@ A rising temperature raises the next question: is the fan turning? The [sensors 
 3. Opt in per chip, in the way `thermal.extraChips` works, because board chips often list unconnected fans and nonsense values.
 4. Filter kinds in every place that assumes heat: the Thermals cards and matrix, the sort by headroom, the rolling status list, and the MCP text that promises "temperatures in °C".
 
-**Not in scope:** setting a fan speed, voltages and currents (the sensors plan rules them out), and alerts on a stopped fan (decision 2).
+**Not in scope:** setting a fan speed, voltages and currents (the sensors plan rules them out), and alerts on a stopped fan.
 
 ## Design
 
 - No schema change. `sensor_dim.kind` stores the kind, and unknown kinds are already skipped on read.
 - `max_c` and `crit_c` stay empty for these kinds. Their names say Celsius, and a fan limit means a minimum.
-- New settings block `fans: { "enabled": false, "chips": [] }`, plus the same shape for `power`.
+- New settings block `fans: { "enabled": false, "chips": [] }`, with a later separate block for power.
 
 ## Tasks
 
@@ -34,16 +34,15 @@ A rising temperature raises the next question: is the fan turning? The [sensors 
 | --- | --- | --- | --- |
 | 1 | Make each consumer check the kind before the new kinds exist | `ladder-rules.js`, `app.js`, `mcp.rs` | A mixed fixture: a fan never appears as a temperature |
 | 2 | Correct the status list, see below | `ladder-rules.js`, `tests/dashboard-cockpit.test.ts` | A hot reading with the real wire value `temp` appears |
-| 3 | Read the three kinds | `tinytop-collectors/src/thermal.rs` | Fixtures with missing labels, 0 RPM, PWM at 0 and 255 |
+| 3 | Read fan and PWM values first | `tinytop-collectors/src/thermal.rs` | Fixtures with missing labels, 0 RPM, PWM at 0 and 255 |
 | 4 | Settings, import and export | `tinytop-store/src/` | Round trip, and an old document keeps its values |
-| 5 | Cards for fans and power with their own units | `agent/assets/dashboard/` | Browser check at 1280 and 390 px |
+| 5 | Cards for fans and PWM with their own units | `agent/assets/dashboard/` | Browser check at 1280 and 390 px |
 | 6 | Real hardware with a controllable fan | none | Readings compared with the kernel files |
 
 Task 1 comes first, because shipping the collector without it would show wrong temperatures.
 
 **Found while planning:** `deriveStatusAlerts` in `ladder-rules.js` accepts only `kind === "temperature"`, and the daemon sends `"temp"`. Heat therefore never reaches the rolling status list. The tests use the same wrong word, so they pass. Checked at `636ec0e` by calling the function with both values. Webhook alerts use the right word and aren't affected. This can be fixed before the rest of the plan.
 
-## Decisions for Michel
+## Implementation decision
 
-1. Build fans and power together, or fans first? Suggested: fans and PWM first, and power only when one of your machines reports it.
-2. Alert when a fan that was turning stops? Suggested: later. Many fans stop on purpose at low load.
+Implement read-only fan RPM and PWM first. Require an enabled chip list and keep zero readings. A stopped fan can be intentional, so leave alerts out. Defer power collection and its settings until hardware can validate the units.
