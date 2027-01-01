@@ -31,6 +31,17 @@ describe("cockpit layout & multi-column alert rules", () => {
     expect(alerts[0].metric).toBe("96.0°C");
   });
 
+  test("a drive channel over its own critical limit takes precedence over a hotter safe channel", () => {
+    const sensors = [
+      { chip: "nvme", kind: "temp", stableId: "drive-nvme-a-temp1", value: 85, crit: 100 },
+      { chip: "nvme", kind: "temp", stableId: "drive-nvme-a-temp2", value: 80, crit: 75 },
+    ];
+    const alerts = deriveStatusAlerts({ sensors }).filter((a) => a.targetSection === "thermals");
+    expect(alerts.length).toBe(1);
+    expect(alerts[0].metric).toBe("80.0°C");
+    expect(alerts[0].sev).toBe("crit");
+  });
+
   test("recognizes all four layout modes and identifies cockpit presets", () => {
     expect(LAYOUT_MODES).toEqual(["standard", "bento", "mission", "wallboard"]);
     expect(isCockpitLayout("standard")).toBe(false);

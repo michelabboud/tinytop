@@ -2011,16 +2011,16 @@ export function deriveStatusAlerts(snapshot, thresholds = {}, options = {}) {
   }
 
   const sensors = [];
-  const hottestDriveChannels = new Map();
+  const worstDriveChannels = new Map();
   for (const sensor of displaySensors(snapshot)) {
     if (!isTemperatureSensor(sensor) || !Number.isFinite(sensor.value)) continue;
     const drive = driveKey(sensor);
     if (!drive) sensors.push(sensor);
-    else if (!hottestDriveChannels.has(drive) || sensor.value > hottestDriveChannels.get(drive).value) {
-      hottestDriveChannels.set(drive, sensor);
+    else if (!worstDriveChannels.has(drive) || sensorHeadroomC(sensor) < sensorHeadroomC(worstDriveChannels.get(drive))) {
+      worstDriveChannels.set(drive, sensor);
     }
   }
-  sensors.push(...hottestDriveChannels.values());
+  sensors.push(...worstDriveChannels.values());
   const historyMap = options.thermalHistory;
   const thermalAlerts = [];
   for (const sensor of sensors) {

@@ -622,12 +622,23 @@ fn sensor_key(sensor: &tinytop_store::SensorReading, all: bool) -> &str {
 }
 
 impl OtelPipeline {
-    fn record_hardware(&self, snapshot: &SystemSnapshot, disabled: &HashSet<&str>, all: bool) {
+    fn record_hardware(
+        &self,
+        snapshot: &SystemSnapshot,
+        disabled: &HashSet<&str>,
+        all: bool,
+        drives: &[tinytop_store::SensorReading],
+    ) {
         use std::collections::BTreeMap;
         let emit_temp = !disabled.contains("hw.temperature");
         if emit_temp {
             let mut readings = BTreeMap::<&str, f64>::new();
-            for sensor in &snapshot.sensors {
+            for sensor in snapshot
+                .sensors
+                .iter()
+                .filter(|s| !s.stable_id.starts_with("drive-"))
+                .chain(drives)
+            {
                 if sensor.kind != tinytop_store::SensorKind::Temp || !sensor.value.is_finite() {
                     continue;
                 }
@@ -842,6 +853,7 @@ impl OtelPipeline {
         &self,
         snapshot: &SystemSnapshot,
         settings: &OtelSettings,
+        drives: &[tinytop_store::SensorReading],
     ) -> Result<(), String> {
         let disabled = settings
             .disabled_metrics
@@ -849,7 +861,7 @@ impl OtelPipeline {
             .map(String::as_str)
             .collect::<HashSet<_>>();
         self.record_snapshot(snapshot, &disabled);
-        self.record_hardware(snapshot, &disabled, settings.all_sensors);
+        self.record_hardware(snapshot, &disabled, settings.all_sensors, drives);
         let metrics = self.collect()?;
         self.exporter
             .export(&metrics)
@@ -1081,7 +1093,7 @@ mod tests {
             .expect("receiver pipeline should build");
 
         pipeline
-            .collect_and_export(&snapshot, &settings)
+            .collect_and_export(&snapshot, &settings, &[])
             .await
             .expect("loopback receiver should accept one export");
         let (headers, body) = receiver.await.expect("receiver should capture one request");
@@ -1773,8 +1785,9 @@ mod tests {
         let (_fixture, state) = crate::writer::tests::test_state("otel-failure-collection").await;
         let snapshot = fixture_snapshot();
 
-        let (failure, collections) =
-            tokio::join!(pipeline.collect_and_export(&snapshot, &settings), async {
+        let (failure, collections) = tokio::join!(
+            pipeline.collect_and_export(&snapshot, &settings, &[]),
+            async {
                 crate::writer::collect_and_store(&state)
                     .await
                     .expect("first collection should complete");
@@ -1785,7 +1798,8 @@ mod tests {
                     .stats()
                     .await
                     .expect("store stats should read")
-            });
+            }
+        );
 
         let failure = failure.expect_err("port 1 should refuse the export");
         let mut status = OtelStatus::from_settings(&settings);
@@ -1849,7 +1863,7 @@ mod tests {
         let ((failure, export_resolved), (second_collection_completed, stats)) = tokio::join!(
             async {
                 let failure = pipeline
-                    .collect_and_export(&fixture_snapshot(), &settings)
+                    .collect_and_export(&fixture_snapshot(), &settings, &[])
                     .await;
                 (failure, Instant::now())
             },

@@ -430,6 +430,11 @@ pub(crate) struct CaptureCompletion {
 }
 
 impl AppState {
+    fn pending_drive_sample(&self, exported: Option<i64>) -> Option<DriveSample> {
+        self.recent_drive_sample()
+            .filter(|sample| Some(sample.captured_at_ms) != exported)
+    }
+
     pub(crate) fn recent_drive_sample(&self) -> Option<DriveSample> {
         let cache = self.drive_sample.lock().unwrap_or_else(|p| p.into_inner());
         cache
@@ -1965,6 +1970,7 @@ async fn run_otel_export_loop(
     let latest_snapshot = state.latest_snapshot.subscribe();
     let mut pipeline: Option<OtelPipeline> = None;
     let mut schedule = OtelSchedule::default();
+    let mut exported_drive_ms = None;
     let mut last_warn_ms: Option<i64> = None;
 
     // Lock invariant: no `.await`, pipeline shutdown, or store call may run
@@ -2085,7 +2091,19 @@ async fn run_otel_export_loop(
         {
             let attempt_started_ms = now;
             schedule.mark_attempt(attempt_started_ms);
-            let result = current.collect_and_export(&snapshot, &settings).await;
+            // Sampling and OTLP clocks are independent. Never re-read a disk for an export.
+            let pending = state.pending_drive_sample(exported_drive_ms);
+            let drives = pending
+                .as_ref()
+                .map_or(&[][..], |sample| sample.sensors.as_slice());
+            let result = current
+                .collect_and_export(&snapshot, &settings, drives)
+                .await;
+            if result.is_ok()
+                && let Some(sample) = pending
+            {
+                exported_drive_ms = Some(sample.captured_at_ms);
+            }
             let completed_ms = now_ms().unwrap_or(attempt_started_ms);
             match result {
                 Ok(()) => {
@@ -4958,7 +4976,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn drive_sample_is_display_only_and_expires() {
+    async fn slow_drive_sample_exports_once_and_expires() {
         let (_fixture, state) = test_state("drive-snapshot").await;
         let sample = insert_fixture_snapshot(&state.store, 1_000).await;
         state
@@ -4976,6 +4994,11 @@ pub(crate) mod tests {
             sample: DriveSample::fresh(&sensors, 900),
         };
         let (_, live) = request_json(router(state.clone()), "/api/snapshot").await;
+        assert_eq!(
+            state.pending_drive_sample(None).unwrap().captured_at_ms,
+            900
+        );
+        assert!(state.pending_drive_sample(Some(900)).is_none());
         assert_eq!(live["driveSample"]["capturedAtMs"], 900);
         assert_eq!(live["driveSample"]["sensors"].as_array().unwrap().len(), 1);
         assert!(!live["sensors"].to_string().contains("drive-nvme"));

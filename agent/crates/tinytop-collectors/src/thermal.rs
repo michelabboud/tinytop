@@ -86,9 +86,7 @@ pub fn read_values(hwmon_root: &Path, sensors: &[ThermalSensor]) -> Vec<SensorRe
         .filter_map(|sensor| {
             let chip_root = hwmon_root.join(&sensor.hwmon_entry);
             // A hot-plugged replacement may now occupy the cached hwmon index.
-            if sensor.kind != SensorKind::Temp
-                && read_trimmed_nonempty(&chip_root.join("name")).as_deref() != Some(&sensor.chip)
-            {
+            if read_trimmed_nonempty(&chip_root.join("name")).as_deref() != Some(&sensor.chip) {
                 return None;
             }
             let value = match sensor.kind {
@@ -547,6 +545,15 @@ mod tests {
             Some("120000\n"),
         );
         fixture
+    }
+
+    #[test]
+    fn cached_temperature_slot_must_still_belong_to_the_opted_in_chip() {
+        let fixture = sheep_fixture();
+        let initial = scan(fixture.root(), &[]);
+        assert_eq!(initial.sensors.len(), 5);
+        fixture.write("hwmon1/name", "drivetemp\n");
+        assert!(read_values(fixture.root(), &initial.sensors).is_empty());
     }
 
     #[test]
