@@ -1,5 +1,22 @@
 # PLAN.md — the plan that is running right now
 
+## 2027-01-01 · Monitoring and update detection
+
+| Plan | Decision |
+| --- | --- |
+| [Drive temperatures](docs/plans/2027-01-01-drive-temperatures.md) | Separate NVMe and SATA controls, stable slot IDs and slow sampling |
+| [Cooling](docs/plans/2027-01-01-fan-and-power-sensors.md) | Read fan and PWM channels on selected chips. Wait for power hardware. |
+| [OTLP](docs/plans/2027-01-01-otel-heat-and-gpu-metrics.md) | Export bounded hardware gauges |
+| [History](docs/plans/2027-01-01-long-range-device-history.md) | [Measurement complete](docs/reports/2027-01-01-device-history.md). No migration in this batch. |
+| [Release checks](docs/plans/2027-01-01-update-check.md) | Local consent, detection only |
+| [Path prefix](docs/plans/2027-01-01-base-path.md) | Lower priority, tied to a routing need |
+| [Update installation](docs/plans/2027-01-01-verified-update-install.md) | Require verified provenance and rollback tests |
+| [Peer discovery](docs/plans/2027-01-01-packwatch-peer-discovery.md) | Corrected the service name. P1C remains a prerequisite. |
+
+Check settings compatibility, isolated sensor and export fixtures, real hardware
+when available, browser behavior and the workspace suite before integration.
+Keep existing services and live configuration unchanged.
+
 One entry per plan under `docs/plans/`. A plan not listed here as approved has no go.
 
 | Plan | What it is | Status | Written | Approved | Last updated |

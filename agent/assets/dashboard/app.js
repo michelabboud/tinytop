@@ -2897,7 +2897,9 @@ function buildFanCard(sensor) {
   card.className = "thermal-card fan-card";
   const kind = document.createElement("span");
   kind.className = "thermal-chip-tag";
-  kind.textContent = `${sensor.chip} · ${sensor.kind === "pwm" ? "PWM duty" : "Fan speed"}`;
+  const chipIndex = /-(\d+)-(?:fan|pwm)\d+$/u.exec(sensor.stableId ?? "");
+  const chip = chipIndex ? `${sensor.chip} #${Number(chipIndex[1]) + 1}` : sensor.chip;
+  kind.textContent = `${chip} · ${sensor.kind === "pwm" ? "PWM duty" : "Fan speed"}`;
   const value = document.createElement("strong");
   value.className = "fan-value";
   value.textContent = formatFanValue(sensor);
@@ -4540,6 +4542,7 @@ function daemonSettingsControlManifest() {
       ["Interval seconds", elements.daemonOtelIntervalSec],
       ["Headers environment variable", elements.daemonOtelHeadersEnvVar],
       ["Service name", elements.daemonOtelServiceName],
+      ["Individual temperature channels", elements.daemonOtelAllSensors],
       ["Resource attributes", elements.daemonOtelResourceAttributes],
     );
     // The metric checkboxes are queried THROUGH this container, and

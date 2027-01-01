@@ -1,5 +1,12 @@
 # Progress
 
+## 0.34.10 · 2027-01-01
+
+Merged plans 14 through 21. Implemented Linux drive and cooling measurements,
+bounded hardware export and release detection. [Measured device retention](docs/reports/2027-01-01-device-history.md)
+using disposable databases. No production schema change. This is a development
+checkpoint. Platform lifecycle evidence remains required for release.
+
 ## PackWatch implementation · 2026-12-29
 
 [Operator guide](docs/guides/PACKWATCH.md) · [Transport assessment](docs/reports/packwatch-transport.md) · [Qualification](docs/reports/packwatch-qualification.md)

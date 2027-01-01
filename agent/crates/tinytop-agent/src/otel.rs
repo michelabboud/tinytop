@@ -610,6 +610,15 @@ fn fixed_resource(settings: &OtelSettings, hostname: &str) -> Resource {
 const MAX_SENSOR_POINTS: usize = 32;
 const MAX_GPU_DEVICES: usize = 8;
 
+fn hardware_sensor_id(key: &str) -> String {
+    if key.starts_with("hwmon-") || key.starts_with("drive-") {
+        format!("sensor:{key}")
+    } else {
+        // Platform IDs can be derived from a display label or device path.
+        format!("sensor:{}", crate::exporter::sha256_hex(key.as_bytes()))
+    }
+}
+
 fn sensor_key(sensor: &tinytop_store::SensorReading, all: bool) -> &str {
     let id = sensor.stable_id.as_str();
     if all {
@@ -657,7 +666,7 @@ impl OtelPipeline {
             for (key, value) in readings {
                 self.instruments
                     .temperature
-                    .record(value, &[KeyValue::new("hw.id", format!("sensor:{key}"))]);
+                    .record(value, &[KeyValue::new("hw.id", hardware_sensor_id(key))]);
             }
         }
         let mut adapters = snapshot
@@ -1134,6 +1143,23 @@ mod tests {
             max: None,
             crit: None,
         }
+    }
+
+    #[tokio::test]
+    async fn platform_channel_labels_do_not_enter_hardware_attributes() {
+        let mut sample = fixture_snapshot();
+        sample.sensors = vec![sample_temp("windows_sensors:private_label", 46.0)];
+        let out = capture_snapshot(
+            OtelSettings {
+                all_sensors: true,
+                ..Default::default()
+            },
+            HashMap::new(),
+            sample,
+        )
+        .await;
+        assert_eq!(first_f64_value(&out.request, "hw.temperature"), 46.0);
+        assert!(!request_body_contains(&out.body, "private_label"));
     }
 
     #[tokio::test]

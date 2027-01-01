@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.34.10 - Hardware monitoring and release checks
+
+- Choose NVMe and SATA temperatures independently on Linux. Both default to off. SATA temperature reads can interrupt drive standby.
+- Display fan speed and PWM duty on selected chips without changing their settings. Drive alerts use the channel closest to its critical limit.
+- Existing OTLP exporters gain up to 64 points per export for available temperature and GPU readings. Individual sensor channels are optional.
+- Run `tinytop update check` or use the local dashboard to check GitHub for stable releases. Daily checks require local opt-in. No installation or restart occurs.
+
 ## 0.34.9 - Local PackWatch recovery
 
 - Preview and observe one opted-in Linux user service. A separately armed policy can start it after sustained local failure. Inspect decisions and turn recovery off before maintenance.

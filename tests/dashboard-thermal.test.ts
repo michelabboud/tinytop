@@ -545,6 +545,16 @@ describe("dashboard thermal DOM contracts", () => {
     expect(expandWrap.hidden).toBe(true);
   });
 
+  test("pairs cooling cards by adapter on a dual GPU machine", () => {
+    const { render, fanCards } = thermalRenderer();
+    render([0, 1].flatMap((gpu) => ["fan", "pwm"].map((kind) => ({
+      stableId: `hwmon-amdgpu-${gpu}-${kind}1`, chip: "amdgpu", kind, value: 100,
+    }))));
+    const tags = withClass(fanCards, "thermal-chip-tag").map((node) => node.textContent);
+    expect(tags.sort()).toEqual(["amdgpu #1 · Fan speed", "amdgpu #1 · PWM duty",
+      "amdgpu #2 · Fan speed", "amdgpu #2 · PWM duty"]);
+  });
+
   test("keeps fan and PWM values out of temperature summaries, headroom, bars and session peaks", () => {
     const { render, fanCards, groups, panel, summary, state } = thermalRenderer();
     const fans = [
