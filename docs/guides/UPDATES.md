@@ -32,8 +32,8 @@ for release metadata with the user agent `tinytop`. GitHub sees the request's
 source address. TinyTop sends no machine name, telemetry or installed version.
 The request times out after five seconds. The daemon saves the result locally
 and waits 24 hours between successful automatic checks. Failures increase the
-delay to two, four and then eight days. The last successful result and time
-remain visible after an error. A manual check asks again immediately.
+delay to two, four and then eight days. A successful result expires after 24 hours.
+After an error, the last success time remains visible without a release offer. A manual check asks again immediately.
 
 The dashboard reads cached status with `GET /api/updates`. A local
 settings-token holder can use `POST /api/updates/check` for one check or

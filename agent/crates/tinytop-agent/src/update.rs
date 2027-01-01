@@ -120,17 +120,19 @@ async fn lookup(#[cfg(test)] endpoint: &str) -> Result<String, &'static str> {
     parse(&body, target)
 }
 
-fn install_route(exe: &Path) -> &'static str {
+fn install_route(exe: &Path, os: &str) -> &'static str {
     let Some(dir) = exe.parent() else {
         return UNKNOWN;
     };
     let Some(prefix) = dir.parent() else {
         return UNKNOWN;
     };
+    let unix_installer = matches!(os, "linux" | "macos");
     if dir.ends_with("bin") {
-        if prefix
-            .parent()
-            .is_some_and(|p| p.ends_with("Cellar/tinytop"))
+        if unix_installer
+            && prefix
+                .parent()
+                .is_some_and(|p| p.ends_with("Cellar/tinytop"))
             && prefix.join("INSTALL_RECEIPT.json").is_file()
         {
             return "Homebrew: brew upgrade tinytop";
@@ -155,21 +157,27 @@ fn install_route(exe: &Path) -> &'static str {
             return "Cargo: cargo install tinytop --locked";
         }
     }
-    if prefix.ends_with("apps/tinytop")
+    if os == "windows"
+        && prefix.ends_with("apps/tinytop")
         && dir.join("manifest.json").is_file()
         && dir.join("install.json").is_file()
     {
         return "Scoop: scoop update tinytop";
     }
-    if prefix.ends_with("WinGet/Packages")
+    if os == "windows" && prefix.ends_with("WinGet/Packages")
         && dir
             .file_name()
             .and_then(|s| s.to_str())
             .is_some_and(|s| s.starts_with("MichelAbboud.TinyTop_"))
+        // A folder name alone cannot tell us which program WinGet manages.
+        && let Some(root) = prefix.parent()
+        && let Ok(linked) = root.join("Links/tinytop.exe").canonicalize()
+        && exe.canonicalize().is_ok_and(|actual| actual == linked)
     {
         return "WinGet: winget upgrade MichelAbboud.TinyTop";
     }
-    if let Ok(digest) = file_digest(exe)
+    if unix_installer
+        && let Ok(digest) = file_digest(exe)
         && dir
             .join(format!(".tinytop-install-sh-{digest}"))
             .symlink_metadata()
@@ -205,7 +213,7 @@ async fn route() -> &'static str {
     tokio::task::spawn_blocking(|| {
         *ROUTE.get_or_init(|| {
             std::env::current_exe()
-                .map(|path| install_route(&path))
+                .map(|path| install_route(&path, std::env::consts::OS))
                 .unwrap_or(UNKNOWN)
         })
     })
@@ -282,7 +290,28 @@ fn clock() -> Result<i64, &'static str> {
     crate::now_ms().map_err(|_| "System clock unavailable.")
 }
 
+fn fresh(cache: &UpdateCache, now: i64) -> bool {
+    cache.failures == 0
+        && cache
+            .last_success_ms
+            .is_some_and(|last| (0..DAY_MS).contains(&now.saturating_sub(last)))
+}
+
 impl Checks {
+    pub(crate) async fn set_daily(
+        &self,
+        store: &SqliteHistoryStore,
+        daily: bool,
+    ) -> Result<(), &'static str> {
+        // A disable waits for an already authorized check to finish. A scheduled
+        // check obtains this same lock before it reads consent.
+        let _guard = self.busy.lock().await;
+        store
+            .set_daily_updates_enabled(daily)
+            .await
+            .map_err(|_| STORAGE)
+    }
+
     async fn cache(&self, store: &SqliteHistoryStore) -> Result<UpdateCache, &'static str> {
         let cache = store.update_cache().await.map_err(|_| STORAGE)?;
         if cache.platform == platform().unwrap_or_default() {
@@ -295,8 +324,11 @@ impl Checks {
     pub(crate) async fn status(&self, store: &SqliteHistoryStore) -> Result<Value, &'static str> {
         let daily = store.daily_updates_enabled().await.map_err(|_| STORAGE)?;
         let cache = self.cache(store).await?;
-        let mut value = match cache.latest {
-            Some(version) => describe(&version, INSTALLED, route().await)?,
+        let mut value = match cache.latest.as_deref() {
+            Some(version) if fresh(&cache, clock()?) => {
+                describe(version, INSTALLED, route().await)?
+            }
+            Some(_) => json!({"installed":INSTALLED, "status":"stale"}),
             None => json!({"installed":INSTALLED, "status":"unchecked"}),
         };
         value["daily"] = daily.into();
@@ -432,12 +464,92 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("tinytop");
         std::fs::write(&exe, b"binary").unwrap();
-        assert_eq!(install_route(&exe), UNKNOWN);
+        assert_eq!(install_route(&exe, "linux"), UNKNOWN);
         let hash = file_digest(&exe).unwrap();
         std::fs::create_dir(dir.path().join(format!(".tinytop-install-sh-{hash}"))).unwrap();
-        assert!(install_route(&exe).starts_with("install.sh"));
+        assert!(install_route(&exe, "linux").starts_with("install.sh"));
         std::fs::write(&exe, b"new binary").unwrap();
-        assert_eq!(install_route(&exe), UNKNOWN);
+        assert_eq!(install_route(&exe, "linux"), UNKNOWN);
+    }
+
+    #[test]
+    fn update_expiry_and_failed_refresh() {
+        let mut cache = UpdateCache {
+            last_success_ms: Some(100),
+            ..Default::default()
+        };
+        assert!(fresh(&cache, 100 + DAY_MS - 1));
+        assert!(!fresh(&cache, 100 + DAY_MS));
+        assert!(!fresh(&cache, 99));
+        cache.failures = 1;
+        assert!(!fresh(&cache, 101));
+    }
+
+    #[test]
+    fn update_installer_os_and_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let package = dir
+            .path()
+            .join("WinGet/Packages/MichelAbboud.TinyTop_source");
+        std::fs::create_dir_all(&package).unwrap();
+        let exe = package.join("tinytop.exe");
+        std::fs::write(&exe, b"binary").unwrap();
+        assert_eq!(install_route(&exe, "windows"), UNKNOWN);
+        #[cfg(unix)]
+        {
+            let links = dir.path().join("WinGet/Links");
+            std::fs::create_dir_all(&links).unwrap();
+            std::os::unix::fs::symlink(&exe, links.join("tinytop.exe")).unwrap();
+            assert!(install_route(&exe, "windows").starts_with("WinGet"));
+            assert_eq!(install_route(&exe, "linux"), UNKNOWN);
+        }
+        let scoop = dir.path().join("apps/tinytop/1.0.0");
+        std::fs::create_dir_all(&scoop).unwrap();
+        let exe = scoop.join("tinytop.exe");
+        std::fs::write(&exe, b"binary").unwrap();
+        assert_eq!(install_route(&exe, "windows"), UNKNOWN);
+        for receipt in ["manifest.json", "install.json"] {
+            std::fs::write(scoop.join(receipt), b"{}").unwrap();
+        }
+        assert!(install_route(&exe, "windows").starts_with("Scoop"));
+        assert_eq!(install_route(&exe, "macos"), UNKNOWN);
+        let brew = dir.path().join("Cellar/tinytop/1.0.0");
+        std::fs::create_dir_all(brew.join("bin")).unwrap();
+        let exe = brew.join("bin/tinytop");
+        std::fs::write(&exe, b"binary").unwrap();
+        assert_eq!(install_route(&exe, "macos"), UNKNOWN);
+        std::fs::write(brew.join("INSTALL_RECEIPT.json"), b"{}").unwrap();
+        assert!(install_route(&exe, "macos").starts_with("Homebrew"));
+        assert_eq!(install_route(&exe, "windows"), UNKNOWN);
+    }
+
+    #[tokio::test]
+    async fn update_disable_serializes_with_inflight_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SqliteHistoryStore::connect(&format!(
+            "sqlite://{}",
+            tmp.path().join("history.db").display()
+        ))
+        .await
+        .unwrap();
+        let checks = Checks::default();
+        checks.set_daily(&store, true).await.unwrap();
+        let running = checks.busy.lock().await;
+        {
+            let disable = checks.set_daily(&store, false);
+            tokio::pin!(disable);
+            tokio::select! {
+                biased;
+                _ = &mut disable => panic!("disable acknowledged before the current check completed"),
+                _ = tokio::task::yield_now() => {}
+            }
+            drop(running);
+            disable.await.unwrap();
+        }
+        assert!(!store.daily_updates_enabled().await.unwrap());
+        checks.check(&store, false).await.unwrap();
+        assert_eq!(store.update_cache().await.unwrap().last_attempt_ms, 0);
+        store.close().await.unwrap();
     }
 
     #[tokio::test]

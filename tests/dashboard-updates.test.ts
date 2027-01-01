@@ -73,3 +73,36 @@ test("a denied check restores controls and never advertises a stale result", asy
   expect(nodes.get("#update-check").disabled).toBe(false);
   expect(nodes.get("#release-notice").hidden).toBe(true);
 });
+
+test("changing snapshot cadence never registers another release check timer", () => {
+  const fn = app.slice(app.indexOf("function restartPollingTimer()"), app.indexOf("async function responseErrorMessage"));
+  const active = new Set([1]);
+  let id = 1;
+  const ctx: any = {
+    state: { timer: 1, pollMs: 2000 }, IS_EMBED_VIEW: false,
+    fetchSnapshot() {},
+    window: { clearInterval: (key: number) => active.delete(key), setInterval() { active.add(++id); return id; } },
+  };
+  runInNewContext(fn, ctx);
+  ctx.restartPollingTimer();
+  ctx.restartPollingTimer();
+  expect(active.size).toBe(1);
+  expect(active.has(ctx.state.timer)).toBe(true);
+});
+
+test("expired or failed release checks clear the previous status and offer", async () => {
+  const { ctx, nodes, cached } = setup();
+  ctx.renderReleaseCheck({ ...cached, status: "current", failed: true });
+  expect(nodes.get("#update-result").textContent).toContain("Last check failed.");
+  expect(nodes.get("#update-result").textContent.includes("Up to date")).toBe(false);
+  ctx.renderReleaseCheck({ ...cached, status: "stale" });
+  expect(nodes.get("#update-release").hidden).toBe(true);
+  expect(nodes.get("#release-notice").hidden).toBe(true);
+  await ctx.refreshReleaseCheck();
+  expect(nodes.get("#release-notice").hidden).toBe(false);
+  ctx.fetch = async () => { throw new Error("offline"); };
+  await ctx.refreshReleaseCheck();
+  expect(nodes.get("#release-notice").hidden).toBe(true);
+  expect(nodes.get("#update-release").hidden).toBe(true);
+  expect(nodes.get("#update-result").textContent).toContain("unavailable");
+});

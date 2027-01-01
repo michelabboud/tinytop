@@ -4991,12 +4991,6 @@ function restartPollingTimer() {
   if (!state.timer) return;
   window.clearInterval(state.timer);
   state.timer = window.setInterval(fetchSnapshot, state.pollMs);
-  if (!IS_EMBED_VIEW) {
-    void refreshReleaseCheck();
-    // Only read the daemon cache. The browser never asks GitHub directly.
-    const releaseCacheRefreshMs = 15 * 60 * 1000;
-    window.setInterval(() => refreshReleaseCheck(), releaseCacheRefreshMs);
-  }
 }
 
 async function responseErrorMessage(response, fallback) {
@@ -8269,6 +8263,7 @@ const releaseCheck = {
   message: document.querySelector("#update-message"),
   notice: document.querySelector("#release-notice"),
   link: document.querySelector("#update-release"),
+  lastSuccess: "",
   busy: false,
 };
 
@@ -8282,14 +8277,18 @@ function renderReleaseCheck(info) {
     current: "Up to date",
     ahead: "This build is newer than the latest release",
     unchecked: "No successful check yet",
+    stale: "Previous result expired",
   };
   const last = info.lastSuccessMs ? " Last success " + new Date(info.lastSuccessMs).toLocaleString() + "." : "";
-  const versions = "Installed " + info.installed + (info.latest ? ", latest " + info.latest : "") + ".";
-  setText(result, [info.failed ? "Last check failed." : "", labels[info.status] + ".", versions, info.method, last].filter(Boolean).join(" "));
-  const available = info.status === "available" && !info.failed;
+  releaseCheck.lastSuccess = last;
+  const fresh = !info.failed && info.status !== "stale";
+  const versions = "Installed " + info.installed + (fresh && info.latest ? ", latest " + info.latest : "") + ".";
+  const label = info.failed ? "Last check failed" : labels[info.status];
+  setText(result, [label + ".", versions, info.method, last].filter(Boolean).join(" "));
+  const available = fresh && info.status === "available";
   setText(notice, available ? "TinyTop " + info.latest + " available · Settings → General → Daemon" : "");
   setHidden(notice, !available);
-  const validVersion = /^\d+\.\d+\.\d+$/u.test(info.latest);
+  const validVersion = fresh && /^\d+\.\d+\.\d+$/u.test(info.latest);
   setHidden(link, !validVersion);
   if (validVersion) link.href = "https://github.com/michelabboud/tinytop/releases/tag/v" + info.latest;
   else link.removeAttribute("href");
@@ -8316,7 +8315,11 @@ async function refreshReleaseCheck(action = "read") {
     setText(ui.message, "");
   } catch (error) {
     if (!read || !ui.group.hidden) setText(ui.message, error instanceof Error ? error.message : "Update checks unavailable.");
-    if (manual) setHidden(ui.notice, true);
+    if (read || manual) {
+      setHidden(ui.notice, true);
+      setHidden(ui.link, true);
+      setText(ui.result, "Current release status unavailable." + ui.lastSuccess);
+    }
   } finally {
     ui.busy = false;
     ui.manual.disabled = ui.daily.disabled = false;
