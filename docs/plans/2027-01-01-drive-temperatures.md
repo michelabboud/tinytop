@@ -12,7 +12,7 @@ TinyTop shows CPU and GPU heat and leaves out drives. The [sensors plan](2026-08
 - Worth protecting: drive identity. A serial number identifies hardware for good.
 - Entry points: world-readable files under `/sys/class/hwmon` and `/sys/class/nvme`. No new listener, no root, no child process.
 - Rule: a serial number is never stored, shown, exported or logged.
-- Off by default. Switched off means that no drive file is opened.
+- Off by default. Without either switch or an existing explicit drivetemp opt-in, skip drive readings.
 
 ## Scope
 
@@ -40,7 +40,7 @@ TinyTop shows CPU and GPU heat and leaves out drives. The [sensors plan](2026-08
 | 3 | Setting, import and export, refusal text | `tinytop-store/src/thermal_settings.rs` | Round trip, and an old document keeps its values |
 | 4 | Alerts per drive, in Rust and in the dashboard rules | `alert_readings.rs`, `ladder-rules.js` | Two hot drives give two messages, and the test that compares both lists passes |
 | 5 | Dashboard group "Drives", doctor check, guides | `agent/assets/dashboard/`, `main.rs`, `INSTALL.md`, `API.md` | Browser check at 1280 and 390 px |
-| 6 | Real hardware: one host with NVMe, one with a SATA disk | none | `tinytop collect --json`, and the same ids after a reboot |
+| 6 | Real hardware: one host with NVMe, one with a SATA disk | none | `tinytop collect --json --sqlite <disposable-configured-URL>`, and the same ids after a reboot |
 
 Order: 1, then 2 and 3, then 4 and 5, then 6.
 
@@ -51,4 +51,4 @@ Order: 1, then 2 and 3, then 4 and 5, then 6.
 
 ## Implementation decision
 
-Enable NVMe and SATA independently. Both start off. A SATA read may wake a sleeping disk. Existing explicit drivetemp choices continue to work. When the dedicated reader is enabled it owns the drive to avoid duplicate readings. Show the model without a serial number. Verify identity across reordered and replaced drives.
+Enable NVMe and SATA independently. Both start off. A SATA read may wake a sleeping disk. Existing explicit drivetemp choices continue to work. When the dedicated reader is enabled it owns the drive to avoid duplicate readings. Show the model without a serial number. Identity follows the slot across scan reordering. Replacement hardware in the same slot can inherit history.
