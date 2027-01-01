@@ -5,7 +5,7 @@
 
 ## Why
 
-Nothing tells an installed TinyTop that a newer release exists. The [self-update proposal](2026-12-28-consent-based-self-update.md) starts with detection only and sets the rules. This plan turns that first slice into tasks. Installing (slices 2 to 4) is a separate plan with its own go.
+Nothing tells an installed TinyTop that a newer release exists. The [self-update proposal](2026-12-28-consent-based-self-update.md) starts with detection only and sets the rules. This plan turns that first slice into tasks. Installing (slices 2 to 4) is a separate plan gated on provenance.
 
 ## Threat sketch
 
