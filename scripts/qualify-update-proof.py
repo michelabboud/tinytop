@@ -7,6 +7,7 @@ import platform
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 
 
@@ -66,14 +67,19 @@ def verify(path, args):
         "--signer-workflow", WORKFLOW, "--source-ref", f"refs/tags/v{args.version}",
         "--source-digest", args.commit, "--deny-self-hosted-runners",
         "--predicate-type", "https://slsa.dev/provenance/v1",
-    ], check=True, timeout=90)
+    ], check=True, timeout=90, stderr=subprocess.PIPE, text=True,
+       env={**os.environ, "NO_COLOR": "1"})
 
 
 def qualify(args):
     check_offer(args)
     with tempfile.TemporaryDirectory(prefix="tinytop-proof-") as directory:
         path = stage(args, Path(directory))
-        verify(path, args)
+        try:
+            verify(path, args)
+        except subprocess.CalledProcessError as error:
+            print(error.stderr, file=sys.stderr)
+            raise
         # Keep the name, length and policy constant. Compare against the same
         # independently supplied digest before considering any execution.
         with path.open("r+b") as dst:
@@ -81,13 +87,19 @@ def qualify(args):
             dst.seek(0)
             dst.write(bytes([first[0] ^ 1]))
         with path.open("rb") as control:
-            if hashlib.file_digest(control, "sha256").hexdigest() == args.digest:
+            changed = hashlib.file_digest(control, "sha256").hexdigest()
+            if changed == args.digest:
                 raise RuntimeError("negative control did not change the digest")
         try:
             verify(path, args)
-        except subprocess.CalledProcessError:
-            print("Original proof verified. Changed bytes failed the digest check.")
-            print("GitHub CLI returned nonzero on the changed file. Review its diagnostic.")
+        except subprocess.CalledProcessError as error:
+            # Only the CLI's explicit no-attestation response for these bytes
+            # qualifies. Unknown diagnostics and connection errors fail closed.
+            expected = f"✗ No attestations found for subject sha256:{changed}"
+            if error.returncode != 1 or expected not in (error.stderr or "").splitlines():
+                print(error.stderr, file=sys.stderr)
+                raise SystemExit(2) from error
+            print("Original proof verified. No attestation for the altered digest.")
         else:
             raise RuntimeError("unexpected proof for the changed file")
 

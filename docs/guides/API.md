@@ -293,6 +293,12 @@ Every route that returns processes returns the same object: `/api/snapshot`, `/s
 | `parentPid`, `startedAt` | integer, RFC 3339 string | when the collector has them | Parent process id and start time |
 | `gpuPercent` | number | when a per-process GPU source exists | GPU share |
 
+A process can exit between enumeration and the swap read. TinyTop checks
+the process start time afterward and omits an uncertain swap value. Very
+new processes can therefore lack a swap reading during their first second.
+A second collection inside the minimum process CPU sampling interval waits
+for the remainder of that interval before refreshing the process table.
+
 **How many rows.** `topProcessCount` (N, `1`–`50`, default `12`) is the length of *each* of two lists: the top N by CPU and the top N by memory (RSS plus swap). A sample carries their union with each process once, so between N and 2N rows, or fewer on a host that runs fewer than N processes: the CPU list first, in CPU order, then the processes that are only in the memory list, in memory order. `processes.length` is therefore between N and 2N. No route takes a parameter to choose a list; a client builds them itself:
 
 - **By CPU:** the rows that have `cpuRank`, sorted by it.

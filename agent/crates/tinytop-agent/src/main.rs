@@ -70,7 +70,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let raw_args = std::env::args().skip(1).collect::<Vec<_>>();
     let (presentation, args) = help::Presentation::initialize_and_filter(&raw_args)?;
 
-    let default_url = format!("http://{DEFAULT_HOST}:{}", default_dashboard_port());
+    let default_url = || {
+        default_service_url(
+            DEFAULT_HOST,
+            default_dashboard_port(),
+            std::env::var("TINYTOP_BASE_PATH").unwrap_or_default(),
+        )
+    };
     let default_db_path = default_sqlite_url()
         .ok()
         .and_then(|u| database_path_from_url(&u).ok());
@@ -80,7 +86,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             "{}",
             help::render_short(
                 presentation.stdout_colored(),
-                &default_url,
+                &default_url()?,
                 default_db_path.as_deref()
             )
         );
@@ -160,7 +166,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "{}",
                 help::render_unknown_command_stderr(
                     presentation.stderr_colored(),
-                    &default_url,
+                    &default_url()?,
                     default_db_path.as_deref()
                 )
             );

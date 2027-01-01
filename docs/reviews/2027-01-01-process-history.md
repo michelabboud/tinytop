@@ -39,3 +39,9 @@ test `process_cpu_warning_tracks_the_first_fixed_start_across_history_routes`
 covers a missing event, the first of multiple fixed starts, and both history
 representations. See [ADR 0066](../adr/0066-process-history.md) for the
 boundary and its limitations.
+
+A second review found that changing density could restore a saved memory sort
+on a CPU-only capture. The density control now leaves the displayed sort
+alone. The Chrome fixture switched to Comfortable and back to Compact at
+720 px. The CPU column retained descending sort and its accessibility state.
+The GPU table fit 662 available pixels with a 229 px command column.

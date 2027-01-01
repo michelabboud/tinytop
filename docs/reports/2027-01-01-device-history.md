@@ -18,8 +18,7 @@ cases include 12,288 bytes for the schema, series table and its unique index.
 
 Coarser chip summaries saved about 40% in both cases but lost per-channel
 identity. Keep all channels in the design for now. Both full-channel tests
-fit the estimates of 22 MB and 260 MB. Before adopting a schema, measure
-mixed devices and late data under sustained writes. These numbers exclude
+fit the estimates of 22 MB and 260 MB. The sensor-only totals exclude
 raw history, the write-ahead log, free pages after pruning and all unrelated
 tables. No live data was accessed or migrated.
 
@@ -30,10 +29,14 @@ retained. It adds load, memory and temperature for each GPU, total disk
 reads and writes, and network traffic in each direction. The series have
 distinct values so a fold across devices changes the expected mean.
 
-| Sensors | GPUs | Series | Expected late samples in 24 hours | Expected expired rows |
-| ---: | ---: | ---: | ---: | ---: |
-| 5 | 1 | 12 | 288 | 21,024 |
-| 60 | 2 | 70 | 1,680 | 122,640 |
+[Ubuntu 24.04 CI, job 164766900953](https://github.com/michelabboud/tinytop/actions/runs/53206989730/job/164766900953)
+ran the script on SQLite 3.45.1 at merge candidate `2c6a60b`
+(`7fed8ad` plus `178b8d4`). Both histories retained their target row counts.
+
+| Sensors | GPUs | Series | Starting bytes | Final bytes | Free bytes after pruning | Late samples | Expired rows |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 1 | 12 | 48,390,144 | 48,394,240 | 8,192 | 288 | 21,024 |
+| 60 | 2 | 70 | 283,238,400 | 283,279,360 | 4,096 | 1,680 | 122,640 |
 
 Each scenario starts with all three tiers at capacity. It then advances
 one day in 1,440 transactions, one per simulated minute. Every hour, after
@@ -43,8 +46,13 @@ parents and compares the result to the 60 individual minutes. The late
 reading raises the maximum to 91.25 and the sample count from 720 to 721.
 An unweighted average of five-minute means would fail this check.
 
-The script requires an indexed time range for reads and per-series
-pruning. It checks final row counts at every tier and prints occupied
-bytes before and after the day, free pages in bytes, expired rows and
-late sample counts. The table above gives expected counts pending the
-measurement run. No production migration is part of this experiment.
+SQLite used the primary key for both range reads and per-series pruning
+in all three tiers. All 1,968 late readings yielded the expected sample
+count, weighted mean, minimum and maximum. Starting and final bytes
+measure occupied pages via `dbstat`. Free pages are shown separately.
+
+Allow about 283 MB of additional occupied storage for the larger workload
+before raw history, journal space or migration overhead. This in-memory
+experiment establishes storage and fold behavior. File-backed throughput,
+migration recovery and hardware-specific variation remain outside this
+experiment. No production migration ran.

@@ -88,6 +88,8 @@ jobs:
         run: |
           set -euo pipefail
           python3 ../scripts/test-update-proof.py
+          cargo test --locked -j 2 -p tinytop-collectors --test linux_collector live_swap_read_cost_on_this_host -- --ignored --nocapture
+          cargo test --locked -j 2 -p tinytop-store --test migration_v6 populated_v5_migration_time_at_a_live_row_count -- --ignored --nocapture
           test "$(df --output=avail -k . | tail -1)" -gt 4194304
           cargo test --locked -j 2 -p tinytop-store --test ladder_maintenance profile_populated_history_writer -- --ignored --nocapture
           python3 ../scripts/measure-device-history.py

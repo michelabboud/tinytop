@@ -43,6 +43,18 @@ class ProofTest(unittest.TestCase):
             gate["qualify"](self.offer)
         run.assert_called_once()
 
+    @patch("subprocess.run")
+    def test_changed_file_requires_an_explicit_rejection_for_its_digest(self, run):
+        changed = hashlib.sha256(b"gixture").hexdigest()
+        expected = f"✗ No attestations found for subject sha256:{changed}"
+        for diagnostic in ("network error", expected[:-1], "", None):
+            run.side_effect = [None, subprocess.CalledProcessError(1, "gh", stderr=diagnostic)]
+            with self.assertRaises(SystemExit) as exit_status:
+                gate["qualify"](self.offer)
+            self.assertEqual(exit_status.exception.code, 2)
+        run.side_effect = [None, subprocess.CalledProcessError(1, "gh", stderr=expected)]
+        gate["qualify"](self.offer)
+
     def test_policy_on_both_controls(self):
         observed = []
 

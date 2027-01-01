@@ -38,3 +38,8 @@ things. A fan can stop at low load, and 0 RPM is a valid sample. TinyTop
 does not set fan speeds or raise stopped-fan alerts. In cockpit layouts,
 look under **Power & Board** or the **Fans and PWM** panel on hosts that
 only report cooling data. Missing channels stay absent.
+
+On older Linux Apple machines, explicitly select `applesmc` to read a
+fan exposed at `hwmonN/device/fan1_input`. If the driver exposes only
+control files, or reading the input fails, TinyTop leaves RPM unavailable.
+A PWM duty value alone cannot establish the rotor speed.

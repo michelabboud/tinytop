@@ -239,3 +239,20 @@ fn rendered_service_keeps_the_cli_path_over_the_environment() {
     assert!(text.contains("--base-path") && text.contains("/tools/mon"));
     assert!(!text.contains("/other"));
 }
+
+#[test]
+fn dashboard_hint_includes_the_mount() {
+    for args in [vec![], vec!["unknown-command"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+            .env("TINYTOP_BASE_PATH", "/tools/mon")
+            .args(&args)
+            .output()
+            .unwrap();
+        let text = if args.is_empty() {
+            output.stdout
+        } else {
+            output.stderr
+        };
+        assert!(String::from_utf8_lossy(&text).contains("/tools/mon"));
+    }
+}
