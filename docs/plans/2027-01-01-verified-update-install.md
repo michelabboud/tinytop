@@ -28,17 +28,17 @@ Linux, installed by `install.sh`, running as the user service. Package managers 
    | [GitHub artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) | No key to keep. Free for public repositories. Ties a file to this repository's workflow | Checking inside the program needs a Sigstore library, or the GitHub CLI on each machine |
    | A signing key whose public half is built into TinyTop | Small, works offline | Michel has to keep the key safe, and needs a plan for changing it |
 
-   Both change the release workflow. That needs Michel's word, and nothing in this plan changes it before then.
-2. **Stage.** Download next to the installed file with owner-only rights, check space, proof and digest, then run the new file with `--version` only.
-3. **Apply.** Write a journal entry first. Stop the service, make and check a database backup with the existing `db backup`, rename the old binary aside, rename the new one in, start, and wait for `/health` and a fresh sample.
-4. **Go back.** If the start fails, restore the old binary together with the backup that matches it. An old binary never opens a migrated database. After a crash, the journal says which step to finish or undo.
-5. **Confirm.** `tinytop update install --version X.Y.Z` shows the version, the restart and any schema change, and asks. The dashboard can show the command, and doesn't run it in the first version.
+   Both change the release workflow. The check-only release leaves the workflow unchanged.
+2. **Confirm.** The local command shows the exact version, artifact, digest, restart and schema implications. Require consent before downloading, executing, writing or stopping anything. Cancel on any change. Keep the dashboard informational.
+3. **Stage.** Download next to the installed file with owner-only rights, check space, proof and digest, then run the new file with `--version` only.
+4. **Apply.** Write a journal entry first. Quiesce all writers, make and check a database backup with the existing `db backup`, rename the old binary aside, rename the new one in, start, and wait for `/health` and a fresh sample.
+5. **Go back.** If the start fails, restore the old binary together with the backup that matches it. An old binary never opens a migrated database. After a crash, the journal says which step to finish or undo.
 
 ## Tasks
 
 | # | Task | Files | Evidence |
 | --- | --- | --- | --- |
-| 1 | ADR: proof of origin, after decision 1 | `docs/adr/` | Two independent reviews |
+| 1 | ADR: proof of origin | `docs/adr/` | Two independent reviews |
 | 2 | Releases carry the proof | `.github/workflows/build-binaries.yml`, `docs/guides/RELEASE_BUILDS.md` | A test release verifies, a changed byte fails |
 | 3 | Stage and verify | `tinytop-agent/src/update/` | Wrong proof, wrong system, short file, full disk and a link in place of a file all stop before anything runs |
 | 4 | Journal, apply, go back | same, `service.rs` | Killed after every step on a copy, and each run ends with a working service and complete history |
