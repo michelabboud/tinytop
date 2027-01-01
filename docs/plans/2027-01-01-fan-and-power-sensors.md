@@ -15,7 +15,7 @@ A rising temperature raises the next question: is the fan turning? The [sensors 
 
 ## Scope
 
-1. Read `fan<N>_input` (RPM), `pwm<N>` (0 to 255, shown as percent) and `power<N>_average` or `power<N>_input` (microwatts, shown as watts) on Linux.
+1. Read `fan<N>_input` (RPM) and `pwm<N>` (0 to 255, shown as percent) on Linux.
 2. Show each kind with its own unit. The dashboard's Thermals views treat every reading as °C today, so a fan at 1,200 RPM would be drawn as 1,200 °C.
 3. Opt in per chip, in the way `thermal.extraChips` works, because board chips often list unconnected fans and nonsense values.
 4. Filter kinds in every place that assumes heat: the Thermals cards and matrix, the sort by headroom, the rolling status list, and the MCP text that promises "temperatures in °C".
