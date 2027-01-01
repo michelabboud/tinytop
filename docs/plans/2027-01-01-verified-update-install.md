@@ -1,7 +1,7 @@
 # Install an update after consent
 
-**Status:** draft, 2027-01-01. Needs Michel's go. Nothing is built.
-**Dev mode:** production. Once approved, tasks run back to back.
+**Status:** Plan approved 2027-01-01. Blocked on verified provenance.
+**Dev mode:** production.
 **Depends on:** the [self-update proposal](2026-12-28-consent-based-self-update.md), whose rules apply here, and its first slice, the update check.
 
 ## Why
@@ -47,7 +47,6 @@ Linux, installed by `install.sh`, running as the user service. Package managers 
 
 Tasks run in this order. macOS and Windows get their own plans after task 6. Windows can't replace a running file the same way.
 
-## Decisions for Michel
+## Implementation decision
 
-1. Attestations or a signing key? Suggested: attestations first, because they also help everyone who downloads by hand. Add the in-program check once its library is vetted.
-2. Is the added risk worth it while Homebrew, Scoop and `install.sh` work? Suggested: build the update check and task 2 first, then decide on the rest from use.
+Require independently verified provenance bound to the expected repository, release workflow, tag and artifact digest before running any downloaded code. A checksum alone is insufficient. Prefer attestations. Keep installation disabled until verification, recovery and rollback have been demonstrated on a disposable system.
