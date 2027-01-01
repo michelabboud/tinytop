@@ -11,7 +11,7 @@ The export sends 17 metrics and none of them covers temperature or GPU. [ADR 002
 
 - Worth protecting: the collector's bill and the host's identity. Every sensor and adapter adds a series, and many services charge per series.
 - Trust boundary: the configured OTLP endpoint. No new endpoint, credential or read path ([ADR 0015](../adr/0015-opentelemetry-metrics-push-export.md)).
-- Sent per device: a structural id, the chip or driver name, and the label. No serial number, process or path.
+- Use a stable structural ID and chip or driver name. Omit changing channel labels from hottest-per-chip series. No serial number, process or path.
 
 ## Scope
 
