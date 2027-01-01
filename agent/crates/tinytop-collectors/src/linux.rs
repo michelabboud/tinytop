@@ -304,8 +304,7 @@ pub struct LinuxCollector {
     slow_refresh_pending: bool,
     thermal_sensors: Vec<ThermalSensor>,
     thermal_root: PathBuf,
-    thermal_enabled: bool,
-    thermal_extra_chips: Vec<String>,
+    last_drive_scan: Option<Instant>,
     last_swap_scan: Option<SwapScanStats>,
     swap_cache: ProcessSwapCache,
     swap_budget_warning: SwapBudgetWarning,
@@ -338,8 +337,7 @@ impl Default for LinuxCollector {
             slow_refresh_pending: false,
             thermal_sensors: Vec::new(),
             thermal_root: PathBuf::from(DEFAULT_THERMAL_ROOT),
-            thermal_enabled: false,
-            thermal_extra_chips: Vec::new(),
+            last_drive_scan: None,
             last_swap_scan: None,
             swap_cache: ProcessSwapCache::default(),
             swap_budget_warning: SwapBudgetWarning::default(),
@@ -371,8 +369,7 @@ impl LinuxCollector {
             slow_refresh_pending: false,
             thermal_sensors: Vec::new(),
             thermal_root: PathBuf::from(DEFAULT_THERMAL_ROOT),
-            thermal_enabled: false,
-            thermal_extra_chips: Vec::new(),
+            last_drive_scan: None,
             last_swap_scan: None,
             swap_cache: ProcessSwapCache::default(),
             swap_budget_warning: SwapBudgetWarning::default(),
@@ -476,12 +473,18 @@ impl LinuxCollector {
                     self.gpu_adapters = gpu.detect();
                 }
             }
-            if self.thermal_enabled {
+            if self.config.thermal_enabled || !self.config.fan_chips.is_empty() {
                 #[cfg(test)]
                 {
                     self.thermal_scan_calls = self.thermal_scan_calls.saturating_add(1);
                 }
-                let scan = thermal::scan(&self.thermal_root, &self.thermal_extra_chips);
+                let scan = thermal::scan_selected(
+                    &self.thermal_root,
+                    self.config.thermal_enabled,
+                    &self.config.thermal_extra_chips,
+                    &self.config.fan_chips,
+                    self.config.drive_sata,
+                );
                 self.thermal_sensors = scan.sensors;
             } else {
                 self.thermal_sensors.clear();
@@ -541,11 +544,20 @@ impl LinuxCollector {
             let busy = gpu.process_busy();
             (samples, busy)
         });
-        let sensors = if self.thermal_enabled {
-            thermal::read_values(&self.thermal_root, &self.thermal_sensors)
-        } else {
-            Vec::new()
-        };
+        let mut sensors = thermal::read_values(&self.thermal_root, &self.thermal_sensors);
+        // Slow-source retries or an unrelated settings refresh must not wake SATA disks.
+        if (self.config.drive_nvme || self.config.drive_sata)
+            && self
+                .last_drive_scan
+                .is_none_or(|last| now.duration_since(last) >= self.config.filesystems_interval)
+        {
+            sensors.extend(thermal::read_drives(
+                &self.thermal_root,
+                self.config.drive_nvme,
+                self.config.drive_sata,
+            ));
+            self.last_drive_scan = Some(now);
+        }
         self.previous_proc_stat_text = Some(fast.current_proc_stat_text.clone());
         self.last_swap_scan = Some(fast.swap_scan);
         if let Some(warning) = self.swap_budget_warning.check(fast.swap_scan, now) {
@@ -647,10 +659,17 @@ fn empty_slow_sources() -> CollectorResult<LinuxSlowSources> {
 impl Collector for LinuxCollector {
     fn configure(&mut self, config: CollectorConfig) {
         self.configure_calls = self.configure_calls.saturating_add(1);
-        self.thermal_enabled = config.thermal_enabled;
-        self.thermal_extra_chips
-            .clone_from(&config.thermal_extra_chips);
-        if self.config.include_container_mounts != config.include_container_mounts {
+        if self.config.drive_nvme != config.drive_nvme
+            || self.config.drive_sata != config.drive_sata
+        {
+            self.last_drive_scan = None;
+        }
+        if self.config.include_container_mounts != config.include_container_mounts
+            || self.config.thermal_enabled != config.thermal_enabled
+            || self.config.thermal_extra_chips != config.thermal_extra_chips
+            || self.config.fan_chips != config.fan_chips
+            || self.config.drive_sata != config.drive_sata
+        {
             self.slow_refresh_pending = true;
         }
         if self.config != config {
@@ -2595,6 +2614,35 @@ mod thermal_tests {
                 "non-existent fallback path"
             }
         );
+    }
+
+    #[test]
+    fn drive_reads_follow_detail_interval_and_clear_on_disable() {
+        let tree = Fixture::new("slow-drive");
+        tree.write("hwmon0/name", "nvme");
+        tree.write("hwmon0/temp1_input", "47000");
+        tree.write("0000:04:00.0/nvme/nvme1/model", "Example");
+        std::os::unix::fs::symlink(
+            tree.root().join("0000:04:00.0/nvme/nvme1"),
+            tree.root().join("hwmon0/device"),
+        )
+        .unwrap();
+        let mut collector = LinuxCollector::with_clock(Instant::now);
+        collector.thermal_root = tree.root().to_path_buf();
+        let mut config = CollectorConfig {
+            drive_nvme: true,
+            ..Default::default()
+        };
+        collector.configure(config.clone());
+        assert_eq!(collector.collect().unwrap().sensors[0].value, 47.);
+        tree.write("hwmon0/temp1_input", "52000");
+        assert!(collector.collect().unwrap().sensors.is_empty());
+        collector.last_drive_scan = Some(Instant::now() - config.filesystems_interval);
+        assert_eq!(collector.collect().unwrap().sensors[0].value, 52.);
+        config.drive_nvme = false;
+        collector.configure(config);
+        assert!(collector.collect().unwrap().sensors.is_empty());
+        assert!(collector.last_drive_scan.is_none());
     }
 
     #[test]

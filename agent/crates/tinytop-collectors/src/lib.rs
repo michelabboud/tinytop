@@ -52,6 +52,10 @@ pub struct CollectorConfig {
     pub filesystems_interval: Duration,
     pub thermal_enabled: bool,
     pub thermal_extra_chips: Vec<String>,
+    pub drive_nvme: bool,
+    pub drive_sata: bool,
+    /// Empty means no fan or PWM reads.
+    pub fan_chips: Vec<String>,
     /// Keep mounts under a container-runtime root (see
     /// [`container_mounts::CONTAINER_RUNTIME_MOUNT_PREFIXES`]) in the sample.
     /// Off by default: one container host can add thousands of aliased mounts
@@ -66,6 +70,9 @@ impl Default for CollectorConfig {
             filesystems_interval: Duration::from_secs(60),
             thermal_enabled: false,
             thermal_extra_chips: Vec::new(),
+            drive_nvme: false,
+            drive_sata: false,
+            fan_chips: Vec::new(),
             include_container_mounts: false,
         }
     }
