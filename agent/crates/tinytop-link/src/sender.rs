@@ -145,6 +145,8 @@ pub struct LinkStatus {
 /// an indefinitely incompatible hub from growing a queue in memory.
 #[derive(Debug)]
 struct RefusedMinutes {
+    /// Retry even if there is no later nonempty minute to prove recovery.
+    retry_at: Instant,
     first_ms: i64,
     last_ms: i64,
     reason: String,
@@ -505,6 +507,7 @@ impl<S: Source> Sender<S> {
     fn clear_refusals(&mut self) {
         if self.refused.take().is_some() || self.is_history_held {
             self.history_after = None;
+            self.history_error = None;
         }
         self.is_history_held = false;
         self.probe_later = false;
@@ -590,6 +593,9 @@ impl<S: Source> Sender<S> {
             self.shrink_refill(block);
             return false;
         }
+        let problem = format!(
+            "the hub refuses this machine's history ({code}): {message}. Retrying automatically. Check the hub version and logs before local history expires"
+        );
         if let Some(start_ms) = block.first_ms {
             // The same fault can name another column or count in every minute.
             let reason: String = message
@@ -604,6 +610,7 @@ impl<S: Source> Sender<S> {
                 return true;
             }
             let refused = self.refused.get_or_insert_with(|| RefusedMinutes {
+                retry_at: Instant::now() + HISTORY_RETRY,
                 first_ms: start_ms,
                 last_ms: start_ms,
                 reason: reason.clone(),
@@ -622,6 +629,8 @@ impl<S: Source> Sender<S> {
                 && refused.alike < ALIKE_REFUSALS
                 && refused.count < MOST_REFUSALS as u64
             {
+                // The next live status must explain even a lone refused minute.
+                self.history_error = Some(problem);
                 return false;
             }
         }
@@ -629,7 +638,7 @@ impl<S: Source> Sender<S> {
         self.is_history_held = true;
         self.probe_later = false;
         self.history_after = Some(Instant::now() + HISTORY_RETRY);
-        self.history_error = Some(format!("the hub refuses this machine's history: {message}"));
+        self.history_error = Some(problem);
         let history_error = self.history_error.clone();
         self.status
             .send_modify(|status| status.history_error = history_error);
@@ -713,6 +722,15 @@ impl<S: Source> Sender<S> {
     /// is nothing to send now.
     async fn next_block(&mut self, from_ms: i64) -> Option<MinuteBlock> {
         let to_ms = self.finished_until();
+        // A quiet source can have no more minutes to probe. Recheck the
+        // original minute on the slow schedule without advancing the cursor.
+        if self
+            .refused
+            .as_ref()
+            .is_some_and(|run| Instant::now() >= run.retry_at)
+        {
+            self.is_history_held = true;
+        }
         let most = if self.is_history_held {
             1
         } else {

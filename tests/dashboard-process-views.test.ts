@@ -10,6 +10,8 @@ import {
   processCounterText,
   processListsFrom,
   processViewFor,
+  displayedProcessSort,
+  normalizeHistorySamples,
   sortProcessRows,
   swapBytesSortValue,
 } from "../agent/assets/dashboard/ladder-rules.js";
@@ -166,9 +168,24 @@ describe("the list the table shows", () => {
     expect(pids(shown.rows)).toEqual([1, 2]);
     expect(shown.memoryAvailable).toBe(false);
     expect(shown.notice).toBe(NO_MEMORY_LIST_NOTICE);
-    // The sentence is there in the CPU view too: it is what explains the
-    // unavailable "By memory" button.
-    expect(processViewFor(capture, "cpu").notice).toBe(NO_MEMORY_LIST_NOTICE);
+    expect(processViewFor(capture, "cpu").notice).toBeNull();
+  });
+
+  test("the visible sort follows the fallback without rewriting the saved sort", () => {
+    const saved = naturalProcessSort("memory");
+    expect(displayedProcessSort("cpu", saved, true)).toEqual(naturalProcessSort("cpu"));
+    expect(displayedProcessSort("memory", saved, true)).toEqual({ key: "rank", direction: "desc" });
+    expect(displayedProcessSort("cpu", { key: "gpu", direction: "asc" }, false)).toEqual(naturalProcessSort("cpu"));
+    expect(displayedProcessSort("cpu", { key: "pid", direction: "asc" }, true).key).toBe("pid");
+  });
+
+  test("historical CPU uncertainty survives normalization only for marked samples", () => {
+    const samples = normalizeHistorySamples([
+      { capturedAtMs: 1, snapshot: {}, processCpuUnreliable: true },
+      { capturedAtMs: 2, snapshot: {} },
+    ], "raw");
+    expect(samples[0].processCpuUnreliable).toBe(true);
+    expect(samples[1].processCpuUnreliable).toBeUndefined();
   });
 
   test("the sentence is plain and says what is shown instead", () => {
@@ -366,7 +383,11 @@ describe("the list control is a real control, and there is still one switch impl
 
   test("the notice is real text announced politely, hidden until there is something to say", () => {
     expect(html).toMatch(/<p class="[^"]*\bprocess-view-notice\b[^"]*" id="process-view-notice" role="status" hidden><\/p>/u);
-    expect(app).toContain('setHidden(elements.processViewNotice, shown.notice === null)');
+    expect(app).toContain('node.textContent === (message ?? "") && node.hidden === !message');
+    expect(app).toContain('header?.setAttribute("aria-sort"');
+    expect(html).toContain('id="process-cpu-warning"');
+    expect(html).toContain('Top processes per list');
+    expect(html).toContain('aria-describedby="process-count-help"');
   });
 
   test("an unavailable memory list keeps the button focusable", () => {
@@ -406,7 +427,7 @@ describe("the list control is a real control, and there is still one switch impl
 
   test("the table renders the shown list and counts it", () => {
     expect(app).toContain("const shown = processViewFor(processes, state.processView);");
-    expect(app).toContain("const visible = filteredProcesses(sortProcesses(shown.rows));");
+    expect(app).toContain("const visible = filteredProcesses(sortProcesses(shown.rows, sort));");
     expect(app).toContain("setText(elements.processCount, processCounterText(visible.length, shown.rows.length));");
     expect(app).not.toContain("${processes.length} rows");
   });

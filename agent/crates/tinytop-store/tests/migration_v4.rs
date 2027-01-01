@@ -157,7 +157,7 @@ async fn seed_v3_process_rows(pool: &SqlitePool) {
 }
 
 #[tokio::test]
-async fn fresh_database_is_created_at_v4() {
+async fn fresh_database_is_created_at_current_version() {
     // Break caught: fresh databases retain v3 process text or omit the GPU tables.
     let fixture = TempDatabase::new("fresh");
     SqliteHistoryStore::connect(&fixture.url)
@@ -189,7 +189,7 @@ async fn fresh_database_is_created_at_v4() {
 }
 
 #[tokio::test]
-async fn v3_fixture_migrates_to_v4_converting_started_at_and_creating_gpu_tables() {
+async fn v3_fixture_migrates_to_current_version_converting_started_at_and_creating_gpu_tables() {
     // Break caught: the rebuild drops rows, retains text, or silently coerces malformed text to zero.
     let fixture = TempDatabase::new("v3");
     let pool = fixture.raw_pool(true).await;
@@ -238,7 +238,7 @@ async fn v3_fixture_migrates_to_v4_converting_started_at_and_creating_gpu_tables
 }
 
 #[tokio::test]
-async fn migrated_v4_schema_equals_a_fresh_v4_schema() {
+async fn migrated_v3_schema_equals_a_fresh_current_schema() {
     // Break caught: migration and fresh DDL disagree in column order, nullability, keys, or indexes.
     let migrated = TempDatabase::new("migrated-shape");
     let pool = migrated.raw_pool(true).await;
@@ -282,8 +282,8 @@ async fn migrated_v4_schema_equals_a_fresh_v4_schema() {
 }
 
 #[tokio::test]
-async fn a_v2_fixture_chains_to_v4() {
-    // Break caught: the dispatcher stops after v2-to-v3 instead of completing v4.
+async fn a_v2_fixture_chains_to_current_version() {
+    // Break caught: the dispatcher stops after v2-to-v3 before reaching the current version.
     let fixture = TempDatabase::new("v2-chain");
     let pool = fixture.raw_pool(true).await;
     apply_groups(&pool, CREATE_SCHEMA_V2_SQL).await;
@@ -304,7 +304,7 @@ async fn a_v2_fixture_chains_to_v4() {
 }
 
 #[tokio::test]
-async fn a_v0_fixture_chains_to_v4() {
+async fn a_v0_fixture_chains_to_current_version() {
     // Break caught: an uninitialized v0 file is created at an intermediate schema version.
     let fixture = TempDatabase::new("v0-chain");
     let pool = fixture.raw_pool(true).await;

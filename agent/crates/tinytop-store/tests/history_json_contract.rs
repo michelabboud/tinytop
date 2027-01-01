@@ -8,6 +8,7 @@ use tinytop_types::{
 #[test]
 fn history_sample_serializes_with_dashboard_field_names() {
     let sample = HistorySample {
+        process_cpu_unreliable: false,
         captured_at_ms: 1_772_000_000_000,
         snapshot: minimal_snapshot(),
     };
@@ -50,6 +51,7 @@ fn history_sample_with_a_gpu_serializes_with_dashboard_field_names() {
     });
 
     let value = serde_json::to_value(HistorySample {
+        process_cpu_unreliable: false,
         captured_at_ms: 1_772_000_000_000,
         snapshot,
     })

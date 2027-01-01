@@ -1062,6 +1062,41 @@ async fn a_refused_minute_waits_until_another_one_shows_that_it_is_alone() {
     assert_eq!(now(&sender).minutes_left_out, 1);
 }
 
+#[tokio::test]
+async fn a_lone_refused_minute_is_explained_and_retried_without_new_samples() {
+    let kept = kept_from(START_MS);
+    let hub = FakeHub::start(
+        HUB_A,
+        keeping(&kept, |batch| {
+            batch
+                .minutes
+                .as_ref()
+                .map(|_| refusal(400, error_code::BAD_REQUEST, "old format"))
+        }),
+    )
+    .await;
+    let mut sender = sender(&hub, Machine::with_minutes(1));
+    run_for(&mut sender, Duration::from_secs(60)).await;
+    let status = now(&sender);
+    assert!(status.connected);
+    let error = status.history_error.expect("explain a single refusal");
+    for text in [
+        "old format",
+        "Retrying automatically",
+        "Check the hub version and logs",
+    ] {
+        assert!(error.contains(text), "{error}");
+    }
+    hub.answer(keeping(&kept, |_| None));
+    run_for(&mut sender, Duration::from_secs(180)).await;
+    assert_eq!(kept.lock().expect("lock").next_ms, START_MS);
+    run_for(&mut sender, Duration::from_secs(180)).await;
+    assert_eq!(kept.lock().expect("lock").next_ms, START_MS + MINUTE_MS);
+    let status = now(&sender);
+    assert_eq!(status.history_error, None);
+    assert_eq!((status.minutes_behind, status.minutes_left_out), (0, 0));
+}
+
 // A hub that is slow, busy or broken
 
 #[tokio::test]

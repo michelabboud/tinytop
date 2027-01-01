@@ -45,7 +45,17 @@ pub(crate) fn scan_selected(
     let mut chip_entries = read_dir_sorted(hwmon_root);
 
     for chip_entry in chip_entries.drain(..) {
-        let chip_root = chip_entry.path();
+        let mut chip_root = chip_entry.path();
+        let mut hwmon_entry = std::path::PathBuf::from(chip_entry.file_name());
+        // Older applesmc drivers expose fan inputs on the device link.
+        // Only inspect this layout for explicitly requested Apple fans.
+        if !chip_root.join("name").exists()
+            && fan_chips.iter().any(|name| name == "applesmc")
+            && read_trimmed_nonempty(&chip_root.join("device/name")).as_deref() == Some("applesmc")
+        {
+            chip_root.push("device");
+            hwmon_entry.push("device");
+        }
         let Some(chip) = read_trimmed_nonempty(&chip_root.join("name")) else {
             scan.skipped_unnamed_chips += 1;
             continue;
@@ -72,7 +82,7 @@ pub(crate) fn scan_selected(
                 chip: chip.clone(),
                 label,
                 attr,
-                hwmon_entry: chip_entry.file_name(),
+                hwmon_entry: hwmon_entry.clone().into_os_string(),
             });
         }
     }
@@ -311,6 +321,21 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.root).expect("remove thermal fixture root");
         }
+    }
+
+    #[test]
+    fn legacy_apple_fans_are_opt_in_and_recheck_identity() {
+        let tree = Fixture::new("apple-fans");
+        tree.write("hwmon1/device/name", "applesmc");
+        tree.write("hwmon1/device/fan1_input", "790");
+        tree.write("hwmon1/device/fan1_output", "2300");
+        assert!(scan(tree.root(), &[]).sensors.is_empty());
+        let scan = super::scan_selected(tree.root(), false, &[], &["applesmc".into()], false);
+        let values = read_values(tree.root(), &scan.sensors);
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].value, 790.);
+        tree.write("hwmon1/device/name", "replacement");
+        assert!(read_values(tree.root(), &scan.sensors).is_empty());
     }
 
     #[test]

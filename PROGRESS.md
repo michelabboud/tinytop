@@ -1,5 +1,14 @@
 # Progress
 
+## 0.34.11 (development)
+
+- Serve the dashboard under a configured path and preserve it in service definitions.
+- Read legacy Apple fan RPM on Linux when explicitly selected.
+- Guard old history migrations and process identity. Improve process settings,
+  history reliability, compact tables and announcements.
+- Report and retry declined Hub history without silently discarding samples.
+- Request artifact provenance during tagged binary publication. Installation stays disabled.
+
 ## 0.34.10 · 2027-01-01
 
 Merged plans 14 through 21. Implemented Linux drive and cooling measurements,

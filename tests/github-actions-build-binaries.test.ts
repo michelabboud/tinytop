@@ -61,6 +61,17 @@ describe("on-demand binary build workflow", () => {
     expect(workflow).toContain("CARGO_REGISTRY_TOKEN");
   });
 
+  test("signing is confined to tagged publication and precedes binary upload", () => {
+    const [build, publish] = readWorkflow().split("\n  publish-assets:");
+    expect(build).not.toContain("id-token: write");
+    expect(publish).toContain("startsWith(github.ref, 'refs/tags/v')");
+    expect(publish).toContain("attestations: write");
+    expect(publish).toContain("subject-path: dist/${{ matrix.asset_name }}");
+    expect(publish.indexOf("actions/attest@")).toBeGreaterThan(publish.indexOf("sha256sum --check"));
+    expect(publish.indexOf("gh release upload")).toBeGreaterThan(publish.indexOf("actions/attest@"));
+    expect(publish).toContain("needs: publish-assets");
+  });
+
   test("runs native collector tests, runtime QA, and native OS service QA on every platform", () => {
     const workflow = readWorkflow();
 

@@ -1370,6 +1370,7 @@ async fn run_export_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error
         let mut collector = NativeCollector::default();
         let snapshot = collector.collect()?;
         samples.push(HistorySample {
+            process_cpu_unreliable: false,
             captured_at_ms: now,
             snapshot,
         });
@@ -1975,6 +1976,7 @@ where
     let mut host = lookup(defaults.host_env)
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_HOST.to_string());
+    let mut base_path = lookup("TINYTOP_BASE_PATH").unwrap_or_default();
     let mut port = match lookup(defaults.port_env) {
         Some(raw) => parse_nonzero_port(defaults.port_env, &raw)?,
         None => defaults.default_port,
@@ -2004,6 +2006,13 @@ where
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--base-path" => {
+                base_path = require_value(args, index, "--base-path")?;
+                if base_path.is_empty() {
+                    return Err("--base-path requires a path".into());
+                }
+                index += 2;
+            }
             "--host" => {
                 host = require_value(args, index, "--host")?;
                 index += 2;
@@ -2074,6 +2083,7 @@ where
     }
 
     Ok(writer::ServeOptions {
+        base_path: validate_base_path(base_path)?,
         host,
         port,
         sqlite_url,
@@ -2449,6 +2459,7 @@ async fn run_service_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_HOST.to_string());
+    let mut base_path = std::env::var("TINYTOP_BASE_PATH").ok().unwrap_or_default();
     let mut port = std::env::var("PORT")
         .ok()
         .and_then(|raw| parse_nonzero_port("PORT", &raw).ok())
@@ -2475,6 +2486,13 @@ async fn run_service_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             }
             "--rust" => {
                 index += 1;
+            }
+            "--base-path" => {
+                base_path = require_value(args, index, "--base-path")?;
+                if base_path.is_empty() {
+                    return Err("--base-path requires a path".into());
+                }
+                index += 2;
             }
             "--host" => {
                 host = require_value(args, index, "--host")?;
@@ -2505,6 +2523,7 @@ async fn run_service_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     service::run_service(
         action,
         &service::ServiceConfig {
+            base_path: validate_base_path(base_path)?,
             executable,
             host,
             port,
@@ -2521,6 +2540,7 @@ async fn run_status_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_HOST.to_string());
+    let mut base_path = std::env::var("TINYTOP_BASE_PATH").ok().unwrap_or_default();
     let mut port = std::env::var("PORT")
         .ok()
         .and_then(|raw| parse_nonzero_port("PORT", &raw).ok())
@@ -2531,6 +2551,13 @@ async fn run_status_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--base-path" => {
+                base_path = require_value(args, index, "--base-path")?;
+                if base_path.is_empty() {
+                    return Err("--base-path requires a path".into());
+                }
+                index += 2;
+            }
             "--host" => {
                 host = require_value(args, index, "--host")?;
                 index += 2;
@@ -2558,7 +2585,14 @@ async fn run_status_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error
         Some(url) => url,
         None => default_sqlite_url().unwrap_or_else(|_| "unavailable".to_string()),
     };
-    service::run_status(&host, port, &sqlite_url, json_output).await
+    service::run_status(
+        &host,
+        port,
+        &validate_base_path(base_path)?,
+        &sqlite_url,
+        json_output,
+    )
+    .await
 }
 
 async fn run_llm_guide(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -2640,6 +2674,50 @@ async fn run_llm_guide(args: &[String]) -> Result<(), Box<dyn std::error::Error>
         print!("{guide}");
     }
     Ok(())
+}
+
+fn validate_base_path(path: String) -> Result<String, String> {
+    if path.is_empty()
+        || (!matches!(path.as_str(), "/health" | "/api/version")
+            && path.starts_with('/')
+            && path[1..].split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            }))
+    {
+        Ok(path)
+    } else {
+        Err(
+            "--base-path must be a path like /tools/mon with plain segments and no trailing slash. /health and /api/version are reserved"
+                .into(),
+        )
+    }
+}
+#[test]
+fn base_path_segments() {
+    for path in ["", "/tools/mon", "/a.b/-_1"] {
+        assert!(validate_base_path(path.into()).is_ok());
+    }
+    for path in [
+        "mon",
+        "/health",
+        "/api/version",
+        "/",
+        "/a/",
+        "//a",
+        "/a/..",
+        "/.",
+        "/%2f",
+        "/a?b",
+        "/a#b",
+        "/a b",
+        r"/a\b",
+        "/x\n",
+    ] {
+        assert!(validate_base_path(path.into()).is_err(), "{path}");
+    }
 }
 
 #[cfg(test)]

@@ -29,6 +29,7 @@ INSTALL_DIR="${TINYTOP_INSTALL_DIR:-${HOME:-}/.local/bin}"
 VERSION="${TINYTOP_VERSION:-}"
 INSTALL_SERVICE="${TINYTOP_INSTALL_SERVICE:-0}"
 START_SERVICE="1"
+BASE_PATH="${TINYTOP_BASE_PATH:-}"
 BIND_HOST="${HOST:-127.0.0.1}"
 BIND_PORT="${PORT:-4274}"
 PORT_EXPLICIT="0"
@@ -75,6 +76,7 @@ Options:
   --dir <path>      Install directory (default: ~/.local/bin)
   --service         Install and start user background service (systemd on Linux, launchd on macOS)
   --no-start        With --service, write service config without starting it
+  --base-path PATH  Serve under a path like /tools/mon
   --host <host>     Bind host for --service (default: 127.0.0.1)
   --port <port>     Bind port for --service (default: 4274)
   -h, --help        Show this help message
@@ -108,6 +110,16 @@ parse_args() {
         ;;
       --no-start)
         START_SERVICE="0"
+        shift
+        ;;
+      --base-path)
+        [ "$#" -ge 2 ] && [ -n "$2" ] || die "--base-path requires a path"
+        BASE_PATH="$2"
+        shift 2
+        ;;
+      --base-path=*)
+        BASE_PATH="${1#*=}"
+        [ -n "$BASE_PATH" ] || die "--base-path requires a path"
         shift
         ;;
       --host)
@@ -308,7 +320,7 @@ Type=simple
 Environment=HOST=${BIND_HOST}
 Environment=PORT=${BIND_PORT}
 Environment=TINYTOP_HISTORY_DB=${db_path}
-ExecStart=${dest_bin} serve --host ${BIND_HOST} --port ${BIND_PORT} --sqlite ${db_path}
+ExecStart=${dest_bin} serve --host ${BIND_HOST} --port ${BIND_PORT}${BASE_PATH:+ --base-path $BASE_PATH} --sqlite ${db_path}
 Restart=on-failure
 RestartSec=2
 
@@ -322,12 +334,12 @@ EOF
     if command -v systemctl >/dev/null 2>&1; then
       if systemctl --user daemon-reload && systemctl --user enable tinytop.service && systemctl --user restart tinytop.service; then
         SERVICE_RESTARTED="1"
-        say "Started TinyTop via systemd --user (http://${BIND_HOST}:${BIND_PORT})"
+        say "Started TinyTop via systemd --user (http://${BIND_HOST}:${BIND_PORT}${BASE_PATH:+$BASE_PATH/})"
       else
         warn "Could not start systemd --user automatically. Run: systemctl --user daemon-reload && systemctl --user enable tinytop.service && systemctl --user restart tinytop.service"
       fi
     else
-      warn "systemctl not found. Start manually with: ${dest_bin} serve --host ${BIND_HOST} --port ${BIND_PORT}"
+      warn "systemctl not found. Start manually with: ${dest_bin} serve --host ${BIND_HOST} --port ${BIND_PORT}${BASE_PATH:+ --base-path $BASE_PATH}"
     fi
   fi
 }
@@ -361,7 +373,7 @@ install_macos_launchd() {
     <string>--host</string>
     <string>${esc_host}</string>
     <string>--port</string>
-    <string>${esc_port}</string>
+    <string>${esc_port}</string>${BASE_PATH:+<string>--base-path</string><string>$BASE_PATH</string>}
     <string>--sqlite</string>
     <string>${esc_db}</string>
   </array>
@@ -394,12 +406,12 @@ EOF
       launchctl bootout "$domain" "$plist_path" >/dev/null 2>&1 || true
       if launchctl bootstrap "$domain" "$plist_path"; then
         SERVICE_RESTARTED="1"
-        say "Started TinyTop LaunchAgent (http://${BIND_HOST}:${BIND_PORT})"
+        say "Started TinyTop LaunchAgent (http://${BIND_HOST}:${BIND_PORT}${BASE_PATH:+$BASE_PATH/})"
       else
         warn "Could not load LaunchAgent automatically. Run: launchctl bootstrap $domain \"$plist_path\""
       fi
     else
-      warn "launchctl not found. Start manually with: ${dest_bin} serve --host ${BIND_HOST} --port ${BIND_PORT}"
+      warn "launchctl not found. Start manually with: ${dest_bin} serve --host ${BIND_HOST} --port ${BIND_PORT}${BASE_PATH:+ --base-path $BASE_PATH}"
     fi
   fi
 }
@@ -439,6 +451,12 @@ restart_installed_service_if_running() {
 
 main() {
   parse_args "$@"
+  case "$BASE_PATH" in
+    "") ;;
+    /api/version|/health|*[!a-zA-Z0-9_./-]*|*/|*//*|*/./*|*/../*|*/.|*/..) die "Invalid --base-path" ;;
+    /*) ;;
+    *) die "Invalid --base-path" ;;
+  esac
 
   [ -n "${HOME:-}" ] || die "HOME is not set; pass --dir <path> explicitly."
   detect_platform
@@ -530,15 +548,15 @@ main() {
     say "Start TinyTop now:"
     if [ "$in_path" = "1" ]; then
       if [ "$BIND_PORT" = "4274" ]; then
-        say "  tinytop serve"
+        say "  tinytop serve${BASE_PATH:+ --base-path $BASE_PATH}"
       else
-        say "  tinytop serve --port ${BIND_PORT}"
+        say "  tinytop serve --port ${BIND_PORT}${BASE_PATH:+ --base-path $BASE_PATH}"
       fi
     else
       if [ "$BIND_PORT" = "4274" ]; then
-        say "  ${dest_bin} serve"
+        say "  ${dest_bin} serve${BASE_PATH:+ --base-path $BASE_PATH}"
       else
-        say "  ${dest_bin} serve --port ${BIND_PORT}"
+        say "  ${dest_bin} serve --port ${BIND_PORT}${BASE_PATH:+ --base-path $BASE_PATH}"
       fi
     fi
     say ""
@@ -546,7 +564,7 @@ main() {
     say "  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh -s -- --service"
     say ""
   fi
-  say "Dashboard URL: http://${BIND_HOST}:${BIND_PORT}"
+  say "Dashboard URL: http://${BIND_HOST}:${BIND_PORT}${BASE_PATH:+$BASE_PATH/}"
 
   if [ "$in_path" != "1" ]; then
     say ""

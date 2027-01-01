@@ -1334,3 +1334,44 @@ async fn populated_v5_migration_time_at_a_live_row_count() {
         "v5 -> v6 with {rows_per_table} rows per process table: marker {details}; connect+migrate+close {connect_ms} ms; main file {bytes_before} -> {bytes_after} bytes"
     );
 }
+
+#[tokio::test]
+async fn rollback_journal_reader_blocking_v6_commit_gets_the_lock_remedy() {
+    // Break caught: BEGIN IMMEDIATE succeeds with a reader in DELETE
+    // journal mode, but COMMIT needs an exclusive lock and can still fail.
+    let fixture = seeded_v5("busy-commit").await;
+    let writer = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(fixture.dir.join("history.sqlite"))
+                .busy_timeout(Duration::from_millis(50)),
+        )
+        .await
+        .unwrap();
+    sqlx::query("PRAGMA journal_mode=DELETE")
+        .execute(&writer)
+        .await
+        .unwrap();
+    let reader = fixture.raw_pool(false).await;
+    let mut tx = reader.begin().await.unwrap();
+    sqlx::query("SELECT * FROM process_samples LIMIT 1")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let error = migrate_v5_to_v6(&writer, 42).await.unwrap_err();
+    let StoreError::Migration { reason, remedy } = error else {
+        panic!("expected an actionable lock refusal, got {error}");
+    };
+    assert!(reason.contains("locked by another process"), "{reason}");
+    assert!(remedy.contains("wait for it to finish"), "{remedy}");
+    tx.rollback().await.unwrap();
+    assert_eq!(user_version(&writer).await, 5);
+    assert_eq!(v6_marker_count(&writer).await, 0);
+    assert_eq!(
+        migrate_v5_to_v6(&writer, 43).await.unwrap(),
+        SchemaV6Outcome::Migrated
+    );
+    writer.close().await;
+    reader.close().await;
+}

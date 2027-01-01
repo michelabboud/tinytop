@@ -1384,3 +1384,176 @@ async fn prune_detail_history_batched_respects_batch_limit_and_time_budget_and_r
     assert_eq!(remaining_proc, 0, "expired process_samples must be drained");
     pool.close().await;
 }
+
+// Per-thread scheduler CPU time, independent of wall-clock scheduling
+// delays. Only count SQLx workers in the current test process.
+#[cfg(target_os = "linux")]
+fn sqlite_worker_ns() -> Option<u64> {
+    let mut sum = 0_u64;
+    for entry in std::fs::read_dir("/proc/self/task").ok()? {
+        let task = entry.ok()?.path();
+        if std::fs::read_to_string(task.join("comm"))
+            .ok()?
+            .starts_with("sqlx-sqlite")
+        {
+            let stats = std::fs::read_to_string(task.join("schedstat")).ok()?;
+            sum += stats.split_whitespace().next()?.parse::<u64>().ok()?;
+        }
+    }
+    (sum > 0).then_some(sum)
+}
+
+/// Reproducible, opt-in steady-state writer profile. No live database or
+/// collector is involved. Allow 4 GiB of temporary space for the WAL and indexes.
+#[tokio::test]
+#[ignore = "writes about 1 GiB of synthetic history and measures wall time"]
+async fn profile_populated_history_writer() {
+    use std::time::Instant;
+
+    let fixture = TempDatabase::new("profile");
+    let store = fixture.store().await;
+    let pool = fixture.pool().await;
+    let now = 1_800_000_000_000_i64;
+    let settings = config();
+    for key in ["l3FoldedUntilMs", "l4FoldedUntilMs"] {
+        store.history_state_set(key, &now, now).await.unwrap();
+    }
+    for phase in ["empty", "populated"] {
+        if phase == "populated" {
+            // 500,000 minutes with 20 processes per capture. Seed in chunks
+            // to keep the WAL bounded and preserve both command indexes.
+            sqlx::raw_sql(
+                "WITH RECURSIVE ranks(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ranks WHERE i<20)
+                 INSERT INTO process_commands(command_id,command) SELECT i+100,'task-'||i FROM ranks;",
+            ).execute(&pool).await.unwrap();
+            for batch in 0..50 {
+                let start = now - (50 - batch) * 10_000 * MINUTE_MS;
+                sqlx::query(
+                    "WITH RECURSIVE minutes(t) AS (VALUES(?1) UNION ALL
+                     SELECT t+60000 FROM minutes WHERE t<?1+9999*60000)
+                     INSERT INTO metric_rollups_1m
+                     SELECT t,t,t+59000,40,10,50,60,90,0,0,1,3,20,5,40,0,0,10,30 FROM minutes",
+                )
+                .bind(start)
+                .execute(&pool)
+                .await
+                .unwrap();
+                sqlx::query(
+                    "INSERT INTO process_samples
+                     (captured_at_ms,rank,pid,cpu_percent,memory_percent,rss_bytes,
+                      parent_pid,started_at_ms,command_id,swap_bytes,cpu_rank)
+                     SELECT bucket_start_ms,command_id-101,command_id+1234,1.5,2.5,123456789,
+                     1234,?1,command_id,123456,command_id-101
+                     FROM metric_rollups_1m CROSS JOIN process_commands
+                     WHERE bucket_start_ms>=?1 AND bucket_start_ms<?1+600000000 AND command_id BETWEEN 101 AND 120",
+                ).bind(start).execute(&pool).await.unwrap();
+            }
+            let count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM process_samples WHERE captured_at_ms < ?")
+                    .bind(now)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(count, 10_000_000);
+            // Same populated fixture, no expired rows. Compare only
+            // predicate cost so insert/maintenance timing stays independent.
+            for statement in [
+                "DELETE FROM metric_rollups_1m WHERE bucket_start_ms + 60000 <= 0",
+                "DELETE FROM metric_rollups_1m WHERE bucket_start_ms <= -60000",
+            ] {
+                let mut elapsed = Vec::new();
+                for _ in 0..20 {
+                    let start = Instant::now();
+                    let result = sqlx::query(statement).execute(&pool).await.unwrap();
+                    elapsed.push(start.elapsed().as_micros());
+                    assert_eq!(result.rows_affected(), 0);
+                }
+                elapsed.sort_unstable();
+                eprintln!("{statement} us p50={} p95={}", elapsed[9], elapsed[18]);
+            }
+            for plan in [
+                "EXPLAIN QUERY PLAN DELETE FROM metric_rollups_1m WHERE bucket_start_ms + 60000 <= 0",
+                "EXPLAIN QUERY PLAN DELETE FROM metric_rollups_1m WHERE bucket_start_ms <= -60000",
+                "EXPLAIN QUERY PLAN DELETE FROM process_samples WHERE rowid IN (SELECT rowid FROM process_samples WHERE captured_at_ms < 0 ORDER BY captured_at_ms,rank LIMIT 1000)",
+            ] {
+                let rows: Vec<(i64, i64, i64, String)> =
+                    sqlx::query_as(plan).fetch_all(&pool).await.unwrap();
+                eprintln!("{plan} {rows:?}");
+            }
+        }
+        let bytes: i64 = sqlx::query_scalar(
+            "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut writes = Vec::new();
+        let mut upkeep = Vec::new();
+        #[cfg(target_os = "linux")]
+        let mut cpu_start = None;
+        for tick in 0..44 {
+            #[cfg(target_os = "linux")]
+            if tick == 4 {
+                cpu_start = sqlite_worker_ns();
+            }
+            let at = now + (if phase == "populated" { 300_000 } else { 0 }) + tick * 1500;
+            let data = snapshot(at, 10.0);
+            let begin = Instant::now();
+            store.insert_snapshot(at, &data).await.unwrap();
+            let elapsed = begin.elapsed();
+            let begin = Instant::now();
+            maintain_with_config(&store, &settings, at).await.unwrap();
+            if tick >= 4 {
+                writes.push(elapsed.as_micros());
+                upkeep.push(begin.elapsed().as_micros());
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(ns) = cpu_start.and_then(|start| sqlite_worker_ns()?.checked_sub(start)) {
+            eprintln!("{phase} SQLx worker CPU us/tick={}", ns / 40_000);
+        }
+        for (step, mut samples) in [("write", writes), ("maintenance", upkeep)] {
+            samples.sort_unstable();
+            eprintln!(
+                "{phase} {bytes} bytes, {step} us p50={} p95={}",
+                samples[19], samples[37]
+            );
+        }
+    }
+    pool.close().await;
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn rollup_preview_and_prune_agree_at_bucket_end_and_missing_watermark() {
+    // Break caught: saturating subtraction can expire a retained bucket
+    // when the dependent tier has no watermark.
+    let fixture = TempDatabase::new("indexed-cutoffs");
+    let store = fixture.store().await;
+    for tier in [Tier::L2, Tier::L3, Tier::L4] {
+        let width = tier.resolution_ms();
+        for start in [i64::MIN, -width, 0] {
+            store
+                .upsert_tier_bucket(tier, &bucket(start, width, 1, 10.0))
+                .await
+                .unwrap();
+        }
+        for (end, expected) in [
+            (i64::MIN, 0),
+            (i64::MIN + width, 1),
+            (-1, 0),
+            (0, 1),
+            (width - 1, 0),
+            (width, 1),
+        ] {
+            assert_eq!(
+                store.count_rows_older_than(tier, end).await.unwrap(),
+                expected
+            );
+            assert_eq!(
+                store.prune_rollups(tier, end).await.unwrap(),
+                expected as u64
+            );
+        }
+    }
+}

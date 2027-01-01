@@ -4057,6 +4057,12 @@ td {
     padding-right: 0.45rem;
   }
 
+  /* Keep room for a recognisable command when GPU telemetry adds an eighth column. */
+  .process-panel table[data-has-gpu="true"] :is(th, td) {
+    padding-inline: 0.3rem;
+    font-size: 0.82rem;
+  }
+
   .process-controls,
   .root-filesystem-card,
   .process-detail-grid,

@@ -94,6 +94,7 @@ export function normalizeHistorySamples(samples, source) {
     byTimestamp.set(capturedAt, {
       capturedAt,
       snapshot: sample.snapshot,
+      ...(sample.processCpuUnreliable === true ? { processCpuUnreliable: true } : {}),
       source: typeof sample.source === "string" ? sample.source : source,
     });
   }
@@ -569,8 +570,17 @@ export function processViewFor(processes, requestedView) {
     view,
     rows: view === "memory" ? lists.memory : lists.cpu,
     memoryAvailable,
-    notice: memoryAvailable ? null : NO_MEMORY_LIST_NOTICE,
+    notice: !memoryAvailable && requestedView === "memory" ? NO_MEMORY_LIST_NOTICE : null,
   };
+}
+
+// Rank means RSS + swap only on a real memory list. Respect an explicit
+// column choice and leave the saved preference intact across captures.
+export function displayedProcessSort(view, sort, hasGpu) {
+  if ((view === "cpu" && sort.key === "rank") || (!hasGpu && sort.key === "gpu")) {
+    return naturalProcessSort(view);
+  }
+  return sort;
 }
 
 export function naturalProcessSort(view) {

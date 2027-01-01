@@ -111,7 +111,7 @@ async fn marker_count(pool: &SqlitePool) -> i64 {
 }
 
 #[tokio::test]
-async fn fresh_database_at_v4_keeps_the_v2_process_dictionary() {
+async fn fresh_database_at_current_version_keeps_the_v2_process_dictionary() {
     let fixture = TempDatabase::new("fresh");
     let store = SqliteHistoryStore::connect(&fixture.url)
         .await
@@ -149,7 +149,7 @@ async fn fresh_database_at_v4_keeps_the_v2_process_dictionary() {
 }
 
 #[tokio::test]
-async fn v1_fixture_with_three_commands_migrates_through_v2_to_v4() {
+async fn v1_fixture_with_three_commands_migrates_through_v2_to_current_version() {
     let fixture = TempDatabase::new("three-commands");
     seed_v1_processes(&fixture).await;
 

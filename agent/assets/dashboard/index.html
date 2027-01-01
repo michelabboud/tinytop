@@ -442,9 +442,11 @@
               </select>
             </label>
           </div>
+          <span id="process-memory-unavailable" hidden>This capture has no memory ranks.</span>
+          <p class="history-status-banner process-view-notice" id="process-cpu-warning" role="status" hidden></p>
           <p class="history-status-banner process-view-notice" id="process-view-notice" role="status" hidden></p>
           <div class="table-wrap">
-            <table data-process-view="cpu">
+            <table data-process-view="cpu" aria-label="Processes" aria-describedby="process-view-description process-cpu-warning">
               <thead>
                 <tr>
                   <th scope="col"><button type="button" data-process-sort="pid">PID</button></th>
@@ -695,8 +697,9 @@
                     <input id="daemon-db-budget-mib" type="number" min="1" max="10240" step="1" />
                   </label>
                   <label>
-                    <span>Processes</span>
-                    <input id="daemon-top-process-count" type="number" min="1" max="50" step="1" />
+                    <span>Top processes per list</span>
+                    <input id="daemon-top-process-count" type="number" min="1" max="50" step="1" aria-describedby="process-count-help" />
+                    <small id="process-count-help">Keep 1–50 processes in each CPU and memory list. A process can appear in both.</small>
                   </label>
                   <label class="toggle-row">
                     <input id="daemon-include-container-mounts" type="checkbox" role="switch" />

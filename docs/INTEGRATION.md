@@ -270,3 +270,37 @@ Response shape:
 ```
 
 TinyTop may include additional point fields for future chart series.
+
+## Serve a prefix without rewriting it
+
+Use `tinytop serve --base-path /tools/mon` or set
+`TINYTOP_BASE_PATH=/tools/mon`. Pass the same option to `status`,
+`service render`, `service install`, or `install.sh --service`.
+Use plain ASCII path segments with no trailing slash. The daemon reserves
+`/health` and `/api/version` for local discovery and serves other endpoints
+only under the configured path. A GET to the bare prefix redirects to the
+trailing slash with its query preserved. Embed at `/tools/mon/embed`.
+
+Choose one owner for the prefix. With the daemon option, nginx must retain
+the incoming URI. Place these locations inside your server block.
+
+```nginx
+location = /tools/mon {
+    proxy_set_header Host $http_host;
+    proxy_pass http://127.0.0.1:4274;
+}
+location ^~ /tools/mon/ {
+    proxy_set_header Host $http_host;
+    proxy_pass http://127.0.0.1:4274;
+}
+```
+
+For Caddy use a path matcher with the original URI.
+
+```caddyfile
+@monitor path /tools/mon /tools/mon/*
+reverse_proxy @monitor 127.0.0.1:4274
+```
+
+Keep the listener on loopback, allow the browser host explicitly and
+configure access controls at your proxy. A prefix provides no authentication.

@@ -68,3 +68,6 @@ This directory tracks architectural decisions that are expensive to reverse or l
 | [0062](0062-linux-drives-and-fans.md) | Accepted (2027-01-01) | Linux drive slot identity, independent opt-ins and read-only fan sensors. |
 | [0063](0063-update-detection.md) | Accepted (2027-01-01) | Local consent for release checks stays outside imported settings. |
 | [0064](0064-bounded-hardware-metrics.md) | Accepted (2027-01-01) | Bounded temperature and GPU gauges with stable device IDs. |
+| [0065](0065-lock-history-migrations.md) | Proposed | Reserve the SQLite writer before legacy migration. |
+| [0066](0066-process-history.md) | Proposed | Mark unreliable process CPU history and guard process identity. |
+| [0067](0067-update-provenance.md) | Proposed | Restrict verified updates to independently confirmed builds. |

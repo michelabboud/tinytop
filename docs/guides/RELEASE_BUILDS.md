@@ -87,3 +87,22 @@ gh release upload "$release_tag" <asset> <asset>.sha256 --clobber
 Run `cargo publish --manifest-path agent/Cargo.toml --workspace --registry crates-io --locked --dry-run` on a clean candidate. The workspace invocation lets Cargo resolve unpublished siblings together. A run with `--no-verify` checks packaging only. The Linux pull request job runs the build-verifying form without publication credentials. The Windows job exercises native paths and permissions.
 
 The source version advances at checkpoints. `packaging/RELEASE_VERSION` identifies the last release with verified binaries. Change it together with Homebrew, Scoop and winget when running the checksum sync. Do not point package managers at a source checkpoint. The separate link library keeps its own version.
+
+## Verify provenance before qualifying an update
+
+The tagged publication job downloads each build from this run, checks its
+packaged checksum and requests GitHub provenance before upload. Build-only
+jobs have no signing permission. See [ADR 0067](../adr/0067-update-provenance.md).
+Record the immutable source commit independently during release review.
+With the reviewed tag, commit and local binary set, run
+
+```sh
+gh attestation verify "$binary" --repo michelabboud/tinytop \
+  --signer-workflow michelabboud/tinytop/.github/workflows/build-binaries.yml \
+  --source-ref "refs/tags/$tag" --source-digest "$commit" \
+  --deny-self-hosted-runners
+```
+
+Require the approved native asset name, size and digest too. Verify that
+altering one byte of a disposable copy fails verification. Keep installation
+disabled until the proof and rollback drills in ADR 0067 have real receipts.

@@ -40,6 +40,7 @@ pub struct SysinfoCollector {
     gpu_initialized: bool,
     gpu_adapters: Vec<GpuAdapter>,
     initialized: bool,
+    last_process_refresh: Option<Instant>,
     last_io_at: Option<Instant>,
     config: CollectorConfig,
     slow_cache: Option<SysinfoSlowCache>,
@@ -56,6 +57,7 @@ impl Default for SysinfoCollector {
             gpu_initialized: false,
             gpu_adapters: Vec::new(),
             initialized: false,
+            last_process_refresh: None,
             last_io_at: None,
             config: CollectorConfig::default(),
             slow_cache: None,
@@ -211,6 +213,10 @@ impl SysinfoCollector {
             self.last_io_at = Some(Instant::now());
             thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
             self.initialized = true;
+        } else if let Some(last) = self.last_process_refresh
+            && let Some(remaining) = MINIMUM_CPU_UPDATE_INTERVAL.checked_sub(last.elapsed())
+        {
+            thread::sleep(remaining);
         }
 
         self.system.refresh_cpu_usage();
@@ -219,6 +225,7 @@ impl SysinfoCollector {
             .refresh_processes_specifics(ProcessesToUpdate::All, true, process_kind);
 
         let now = Instant::now();
+        self.last_process_refresh = Some(now);
         let elapsed_secs = self
             .last_io_at
             .map(|previous| now.saturating_duration_since(previous).as_secs_f64())
