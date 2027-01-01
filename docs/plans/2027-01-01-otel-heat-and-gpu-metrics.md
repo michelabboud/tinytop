@@ -1,7 +1,7 @@
 # Heat and GPU metrics in the OpenTelemetry export
 
-**Status:** draft, 2027-01-01. Needs Michel's go. Nothing is built.
-**Dev mode:** production. Once approved, tasks run back to back.
+**Status:** Plan approved 2027-01-01. Ready for implementation.
+**Dev mode:** production.
 
 ## Why
 
@@ -44,7 +44,6 @@ The conventions mark all of them as "Development", so a name can still change. A
 
 Order: 1, 2, then 3 and 4.
 
-## Decisions for Michel
+## Implementation decision
 
-1. Should new metrics start on after an upgrade, as ADR 0027 says? Suggested: yes, with the number of new series in the release notes.
-2. `hw.gpu.memory.usage` is an UpDownCounter in the conventions, and TinyTop records gauges. Suggested: keep a gauge, as `system.memory.usage` does today, and say so in the guide.
+Follow ADR 0027 for existing exporters. Cap each host at 32 temperature series from sensors and 8 adapters with up to four series each. Keep ordering deterministic and use a stable chip identity for the hottest reading. Even all-sensor mode obeys the cap. Use a gauge for GPU memory usage and document the difference. Test missing values, disabled metrics, zero readings and the maximum of 64 extra series.
