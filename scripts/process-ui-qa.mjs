@@ -31,7 +31,7 @@ try {
   assert.deepEqual(errors, []);
   if (headed) {
     await page.bringToFront();
-    await page.locator('[data-process-view="cpu"]').focus();
+    await page.locator('button[data-process-view="cpu"]').focus();
     await page.waitForTimeout(1200);
   }
   await page.evaluate(() => {

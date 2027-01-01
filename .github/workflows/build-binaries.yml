@@ -34,7 +34,7 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   plan:
@@ -274,6 +274,8 @@ jobs:
         run: gh release upload "$RELEASE_TAG" "dist/${{ matrix.asset_name }}" "dist/${{ matrix.asset_name }}.sha256" --clobber
 
   sync-manifests:
+    permissions:
+      contents: write
     name: Sync Homebrew and Scoop SHA-256 checksums
     env:
       RELEASE_TAG: ${{ inputs.release_tag }}

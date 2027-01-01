@@ -2840,8 +2840,11 @@ C:\\My Disk 9p 1000 600 400 60% /mnt/My Drive\n";
         let stat = b"42 (name ) \xff) S 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 1234 0";
         assert_eq!(process_start_second(stat, 1000, 100), Some(1012));
         assert_eq!(process_start_second(b"42 (short) S", 1000, 100), None);
-        let (values, stats) =
-            scan_process_swap_checked(Path::new(PROC_ROOT), [std::process::id()], |_| false);
+        let (values, stats) = scan_process_swap_checked(
+            Path::new(PROC_ROOT),
+            [sysinfo::get_current_pid().expect("current PID").as_u32()],
+            |_| false,
+        );
         assert!(values.is_empty());
         assert_eq!(stats.pids_unknown, 1);
     }

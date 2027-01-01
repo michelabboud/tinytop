@@ -22,3 +22,29 @@ fit the estimates of 22 MB and 260 MB. Before adopting a schema, measure
 mixed devices and late data under sustained writes. These numbers exclude
 raw history, the write-ahead log, free pages after pruning and all unrelated
 tables. No live data was accessed or migrated.
+
+## Mixed-device and retention check
+
+The same script also builds two disposable databases with every sensor
+retained. It adds load, memory and temperature for each GPU, total disk
+reads and writes, and network traffic in each direction. The series have
+distinct values so a fold across devices changes the expected mean.
+
+| Sensors | GPUs | Series | Expected late samples in 24 hours | Expected expired rows |
+| ---: | ---: | ---: | ---: | ---: |
+| 5 | 1 | 12 | 288 | 21,024 |
+| 60 | 2 | 70 | 1,680 | 122,640 |
+
+Each scenario starts with all three tiers at capacity. It then advances
+one day in 1,440 transactions, one per simulated minute. Every hour, after
+both coarse tiers have been written, one delayed reading per series
+changes the first minute. The script refolds its five-minute and hourly
+parents and compares the result to the 60 individual minutes. The late
+reading raises the maximum to 91.25 and the sample count from 720 to 721.
+An unweighted average of five-minute means would fail this check.
+
+The script requires an indexed time range for reads and per-series
+pruning. It checks final row counts at every tier and prints occupied
+bytes before and after the day, free pages in bytes, expired rows and
+late sample counts. The table above gives expected counts pending the
+measurement run. No production migration is part of this experiment.

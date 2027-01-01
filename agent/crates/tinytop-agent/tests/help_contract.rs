@@ -220,3 +220,22 @@ fn skill_and_integration_cli_install_status_uninstall_and_print_work() {
 
     let _ = std::fs::remove_dir_all(&temp_home);
 }
+
+#[test]
+fn rendered_service_keeps_the_cli_path_over_the_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tinytop"))
+        .env("TINYTOP_BASE_PATH", "/other")
+        .args(["service", "render", "--base-path", "/tools/mon", "--sqlite"])
+        .arg(dir.path().join("history.sqlite"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("--base-path") && text.contains("/tools/mon"));
+    assert!(!text.contains("/other"));
+}

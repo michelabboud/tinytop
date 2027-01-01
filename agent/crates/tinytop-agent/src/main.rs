@@ -2267,8 +2267,7 @@ async fn run_mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let default_port = default_dashboard_port();
     let mut daemon_url = std::env::var("TINYTOP_URL")
         .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| Some(format!("http://{DEFAULT_HOST}:{default_port}")));
+        .filter(|v| !v.trim().is_empty());
     let mut sqlite_url: Option<String> = None;
     let mut standalone = false;
 
@@ -2297,6 +2296,13 @@ async fn run_mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         sqlite_url = default_sqlite_url().ok();
     }
 
+    if !standalone && daemon_url.is_none() {
+        daemon_url = Some(default_service_url(
+            DEFAULT_HOST,
+            default_port,
+            std::env::var("TINYTOP_BASE_PATH").unwrap_or_default(),
+        )?);
+    }
     mcp::run_stdio(mcp::StdioOptions {
         daemon_url,
         sqlite_url,
@@ -2645,7 +2651,14 @@ async fn run_llm_guide(args: &[String]) -> Result<(), Box<dyn std::error::Error>
         }
     }
 
-    let daemon_url = daemon_url.unwrap_or_else(|| format!("http://{host}:{port}"));
+    let daemon_url = match daemon_url {
+        Some(url) => url,
+        None => default_service_url(
+            &host,
+            port,
+            std::env::var("TINYTOP_BASE_PATH").unwrap_or_default(),
+        )?,
+    };
     let sqlite_url = match sqlite_url {
         Some(url) => url,
         None => default_sqlite_url().unwrap_or_else(|_| "unavailable".to_string()),
@@ -2676,6 +2689,10 @@ async fn run_llm_guide(args: &[String]) -> Result<(), Box<dyn std::error::Error>
     Ok(())
 }
 
+fn default_service_url(host: &str, port: u16, path: String) -> Result<String, String> {
+    Ok(format!("http://{host}:{port}{}", validate_base_path(path)?))
+}
+
 fn validate_base_path(path: String) -> Result<String, String> {
     if path.is_empty()
         || (!matches!(path.as_str(), "/health" | "/api/version")
@@ -2697,6 +2714,11 @@ fn validate_base_path(path: String) -> Result<String, String> {
 }
 #[test]
 fn base_path_segments() {
+    assert_eq!(
+        default_service_url("localhost", 4274, "/tools/mon".into()).unwrap(),
+        "http://localhost:4274/tools/mon"
+    );
+    assert!(default_service_url("localhost", 4274, "/bad//path".into()).is_err());
     for path in ["", "/tools/mon", "/a.b/-_1"] {
         assert!(validate_base_path(path.into()).is_ok());
     }

@@ -304,3 +304,9 @@ reverse_proxy @monitor 127.0.0.1:4274
 
 Keep the listener on loopback, allow the browser host explicitly and
 configure access controls at your proxy. A prefix provides no authentication.
+
+For an isolated browser drill, put Playwright on Node's module path and
+run `python3 scripts/prefix-qa.py agent/target/debug/tinytop` with nginx
+and Caddy available. Use absolute paths for optional `--nginx` and
+`--caddy` overrides. The drill uses a private database on loopback, checks
+the redirect and embedded dashboard and saves a setting with its own token.

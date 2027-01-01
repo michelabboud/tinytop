@@ -14,6 +14,7 @@ use tinytop_store::{SqliteHistoryStore, database_path_from_url};
 
 use crate::{help, writer};
 
+#[cfg(any(target_os = "linux", windows, test))]
 fn path_arg(cfg: &ServiceConfig) -> String {
     if cfg.base_path.is_empty() {
         String::new()

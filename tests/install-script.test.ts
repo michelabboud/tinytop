@@ -50,7 +50,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
 
     try {
       const home = makeTempDir("tinytop-install-linux-");
-      const res = await runSh(["-c", "umask 000 && exec sh ./install.sh --service --no-start --port 4281"], {
+      const res = await runSh(["-c", "umask 000 && exec sh ./install.sh --service --no-start --port 4281 --base-path /tools/mon"], {
         TINYTOP_HISTORY_DB: join(home, "data", "history.sqlite"),
         HOME: home,
         TINYTOP_OS: "Linux",
@@ -70,7 +70,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
       const unitPath = join(home, ".config/systemd/user/tinytop.service");
       expect(existsSync(unitPath)).toBe(true);
       const unit = readFileSync(unitPath, "utf8");
-      expect(unit).toContain(`ExecStart=${binPath} serve --host 127.0.0.1 --port 4281`);
+      expect(unit).toContain(`ExecStart=${binPath} serve --host 127.0.0.1 --port 4281 --base-path /tools/mon`);
       expect(unit).toContain("TINYTOP_HISTORY_DB=");
       expect(statSync(join(home, "data")).mode & 0o777).toBe(0o700);
     } finally {
@@ -109,6 +109,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
       const homeArm = makeTempDir("tinytop-install-mac-arm-");
       const resArm = await runSh(["./install.sh", "--service", "--no-start"], {
         HOME: homeArm,
+        TINYTOP_BASE_PATH: "/tools/mon",
         TINYTOP_OS: "Darwin",
         TINYTOP_ARCH: "arm64",
         TINYTOP_HISTORY_DB: join(homeArm, "data & <db>", "history.sqlite"),
@@ -122,6 +123,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
       const plist = readFileSync(plistPath, "utf8");
       expect(plist).toContain("<string>io.tinytop.agent</string>");
       expect(plist).toContain("data &amp; &lt;db&gt;/history.sqlite");
+      expect(plist).toContain("<string>--base-path</string><string>/tools/mon</string>");
 
       const homeX86 = makeTempDir("tinytop-install-mac-x86-");
       const resX86 = await runSh(["./install.sh"], {
