@@ -69,3 +69,22 @@ service, grace cancellation, restart verification, durable limits, failure
 and reconciliation. Re-run fleet-independent checks and native CI. Do not
 arm live services. The earlier deferral of disruptive workstation and Mac
 lifecycle drills remains in force. Keep release and rollout gated on P1C.
+
+## 2027-01-01 · Open work execution
+
+Track the 27 items in the January status report. Use isolated data and
+the fleet lock for builds. Preserve live services, credentials and history.
+
+1. Profile the writer and maintenance workload on populated disposable databases.
+   Check mixed sensor history, late inserts and pruning before changing storage.
+   Serialize old migrations, update assertions and remove redundant process writes.
+2. Fix process controls, fallback sorting, historical reliability notices,
+   accessibility, PID reuse and near-interval sampling. Test compact GPU tables.
+3. Qualify Linux sensor sources and add opt-in power readings with unit checks.
+   Implement the requested base path across daemon, dashboard, CLI and service.
+4. Exercise update provenance and transaction recovery in isolation. Refuse
+   unverified installation. Preserve fail-closed capture and replay safeguards.
+5. Reconcile the qualification matrix with native receipts. Defer disruptive
+   workstation tests. Keep discovery and release behind P1C, and preserve
+   manual pairing. Track external package review separately.
+6. Record reviews, failures and remaining dependencies before integration.
