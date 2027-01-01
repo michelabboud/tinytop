@@ -400,6 +400,13 @@ Example:
 curl -fsS http://127.0.0.1:4274/api/otel/metrics
 ```
 
+Hardware gauges identify devices with `hw.id`. Temperatures use the hottest
+reading per chip or drive slot. Set `otel.allSensors` to true for individual
+channels. Both modes cap sensor readings at 32 and adapters at eight in
+stable ID order. The four hardware metrics add at most 64 points per export.
+GPU memory usage is an instantaneous byte gauge, unlike the convention's
+UpDownCounter. Missing values and undefined ratios produce no point.
+
 Default response:
 
 ```json
@@ -507,6 +514,70 @@ Default response:
       "family": "pressure",
       "description": "Ten-second Linux PSI full-stall percentage by resource.",
       "semanticConvention": false,
+      "disabled": false
+    },
+    {
+      "name": "tinytop.disk.io.read_bytes_per_sec",
+      "unit": "By/s",
+      "family": "disk_io",
+      "description": "Aggregate whole-disk read throughput in bytes per second.",
+      "semanticConvention": false,
+      "disabled": false
+    },
+    {
+      "name": "tinytop.disk.io.write_bytes_per_sec",
+      "unit": "By/s",
+      "family": "disk_io",
+      "description": "Aggregate whole-disk write throughput in bytes per second.",
+      "semanticConvention": false,
+      "disabled": false
+    },
+    {
+      "name": "tinytop.network.io.rx_bytes_per_sec",
+      "unit": "By/s",
+      "family": "network_io",
+      "description": "Aggregate non-loopback network receive throughput in bytes per second.",
+      "semanticConvention": false,
+      "disabled": false
+    },
+    {
+      "name": "tinytop.network.io.tx_bytes_per_sec",
+      "unit": "By/s",
+      "family": "network_io",
+      "description": "Aggregate non-loopback network transmit throughput in bytes per second.",
+      "semanticConvention": false,
+      "disabled": false
+    },
+    {
+      "name": "hw.temperature",
+      "unit": "Cel",
+      "family": "hardware",
+      "description": "Temperature by chip, channel or graphics adapter.",
+      "semanticConvention": true,
+      "disabled": false
+    },
+    {
+      "name": "hw.gpu.utilization",
+      "unit": "1",
+      "family": "hardware",
+      "description": "Fraction of graphics processing capacity in use.",
+      "semanticConvention": true,
+      "disabled": false
+    },
+    {
+      "name": "hw.gpu.memory.utilization",
+      "unit": "1",
+      "family": "hardware",
+      "description": "Fraction of graphics memory in use.",
+      "semanticConvention": true,
+      "disabled": false
+    },
+    {
+      "name": "hw.gpu.memory.usage",
+      "unit": "By",
+      "family": "hardware",
+      "description": "Graphics memory in use in bytes.",
+      "semanticConvention": true,
       "disabled": false
     }
   ],

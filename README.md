@@ -298,6 +298,20 @@ Disabled by default (`alerts.enabled = false`). Configure under **Settings → G
 ### Optional OpenTelemetry (OTLP/HTTP) Export
 Disabled by default (`otel.enabled = false`). Pushes `METRIC_REGISTRY` gauges (including CPU, memory, swap, load, filesystems, pressure, Disk I/O, and Network I/O) over OTLP HTTP/protobuf. Supply auth headers via a service environment variable such as `TINYTOP_OTEL_HEADERS="authorization=Bearer <token>"` (never stored in SQLite or config exports).
 
+Enabled exporters also send the following hardware gauges when readings exist.
+Disable individual names in Metrics. By default TinyTop reports the hottest
+temperature per chip or drive slot. Select individual channels in settings
+to report each one. Either mode exports up to 32 sensor readings plus up
+to eight GPUs in stable device order, at most 64 additional points per export.
+
+| Gauge | Unit | Reading |
+| --- | --- | --- |
+| `hw.temperature` | Cel | Chip, channel, drive or GPU temperature |
+| `hw.gpu.utilization` | 1 | Busy fraction |
+| `hw.gpu.memory.utilization` | 1 | Used fraction of known capacity |
+| `hw.gpu.memory.usage` | By | Current bytes in use |
+
+
 ### Headless Mode & Scheduled File / Remote Auto-Export
 Run `tinytop mode headless` (or `tinytop serve --headless`) to collect into SQLite with **zero TCP port bound**. Configure scheduled or one-shot exports directly in SQLite via `tinytop config set`:
 

@@ -275,6 +275,7 @@ const DEFAULT_DAEMON_SETTINGS = {
     headersEnvVar: "TINYTOP_OTEL_HEADERS",
     serviceName: "tinytop",
     resourceAttributes: {},
+    allSensors: false,
     disabledMetrics: [],
   },
   thermal: {
@@ -697,6 +698,7 @@ const elements = {
   daemonOtelEndpoint: document.querySelector("#daemon-otel-endpoint"),
   daemonOtelIntervalSec: document.querySelector("#daemon-otel-interval-sec"),
   daemonOtelHeadersEnvVar: document.querySelector("#daemon-otel-headers-env-var"),
+  daemonOtelAllSensors: document.querySelector("#daemon-otel-all-sensors"),
   daemonOtelServiceName: document.querySelector("#daemon-otel-service-name"),
   daemonOtelResourceAttributes: document.querySelector("#daemon-otel-resource-attributes"),
   thermalSettingsGroup: document.querySelector("#thermal-settings-group"),
@@ -1059,6 +1061,7 @@ function settingsFormControls() {
     elements.daemonOtelEndpoint,
     elements.daemonOtelIntervalSec,
     elements.daemonOtelHeadersEnvVar,
+    elements.daemonOtelAllSensors,
     elements.daemonOtelServiceName,
     elements.daemonOtelResourceAttributes,
     elements.daemonThermalEnabled,
@@ -4290,6 +4293,7 @@ function populateDaemonSettings(settings, { resetBaseline = true } = {}) {
     setControlValue(elements.daemonOtelEndpoint, nextSettings.otel.endpoint);
     setControlValue(elements.daemonOtelIntervalSec, nextSettings.otel.intervalSec);
     setControlValue(elements.daemonOtelHeadersEnvVar, nextSettings.otel.headersEnvVar);
+    setCheckboxValue(elements.daemonOtelAllSensors, nextSettings.otel.allSensors);
     setControlValue(elements.daemonOtelServiceName, nextSettings.otel.serviceName);
     setControlValue(elements.daemonOtelResourceAttributes, formatResourceAttributes(nextSettings.otel.resourceAttributes));
     state.otelResourceAttributeErrors = [];
@@ -4770,6 +4774,7 @@ function collectDaemonSettingsFromForm() {
       endpoint: elements.daemonOtelEndpoint?.value ?? "",
       intervalSec: numberControlValue(elements.daemonOtelIntervalSec, 60),
       headersEnvVar: elements.daemonOtelHeadersEnvVar?.value ?? "",
+      allSensors: Boolean(elements.daemonOtelAllSensors?.checked),
       serviceName: elements.daemonOtelServiceName?.value ?? "",
       resourceAttributes: parsedAttributes.attributes,
       disabledMetrics: state.metricsAvailable

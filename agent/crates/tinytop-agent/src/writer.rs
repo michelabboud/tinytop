@@ -4608,7 +4608,7 @@ pub(crate) mod tests {
         let metrics = body["metrics"]
             .as_array()
             .expect("metrics should be an array");
-        assert_eq!(metrics.len(), 17);
+        assert_eq!(metrics.len(), 21);
         assert_eq!(
             metrics
                 .iter()
@@ -4632,6 +4632,10 @@ pub(crate) mod tests {
                 "tinytop.disk.io.write_bytes_per_sec",
                 "tinytop.network.io.rx_bytes_per_sec",
                 "tinytop.network.io.tx_bytes_per_sec",
+                "hw.temperature",
+                "hw.gpu.utilization",
+                "hw.gpu.memory.utilization",
+                "hw.gpu.memory.usage",
             ]
         );
         for metric in metrics {
@@ -4670,7 +4674,7 @@ pub(crate) mod tests {
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        assert_eq!(flags.len(), 17);
+        assert_eq!(flags.len(), 21);
         for (name, is_disabled) in flags {
             assert_eq!(is_disabled, disabled.contains(&name), "{name}");
         }
@@ -4695,7 +4699,7 @@ pub(crate) mod tests {
         let metrics = body["metrics"]
             .as_array()
             .expect("metrics should be an array");
-        assert_eq!(metrics.len(), 17);
+        assert_eq!(metrics.len(), 21);
         assert!(
             metrics.iter().all(|metric| metric["disabled"] == false),
             "{body}"

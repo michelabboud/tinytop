@@ -309,6 +309,7 @@ impl DashboardSettings {
             None => (false, false, false),
         };
         let has_retention_ladder = document.get("retentionLadder").is_some();
+        let has_all_sensors = document.pointer("/otel/allSensors").is_some();
         let has_otel = document.get("otel").is_some();
         let has_thermal = document.get("thermal").is_some();
         let has_alerts = match document.get("alerts") {
@@ -364,6 +365,9 @@ impl DashboardSettings {
                     settings.rollup_retention_days,
                 ),
             };
+        }
+        if !has_all_sensors && let Some(previous) = persisted {
+            settings.otel.all_sensors = previous.otel.all_sensors;
         }
         if !has_otel {
             settings.otel = persisted
