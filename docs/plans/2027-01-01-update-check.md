@@ -1,7 +1,7 @@
 # Check for updates
 
-**Status:** draft, 2027-01-01. Needs Michel's go. Nothing is built.
-**Dev mode:** production. Once approved, tasks run back to back.
+**Status:** Plan approved 2027-01-01. Ready for implementation.
+**Dev mode:** production.
 
 ## Why
 
@@ -44,7 +44,6 @@ Nothing tells an installed TinyTop that a newer release exists. The [self-update
 
 Order: 1, 2, 3, then 4 and 5.
 
-## Decisions for Michel
+## Implementation decision
 
-1. May a fresh installation check daily without asking? Suggested: no. TinyTop is local by default, and this should stay a choice.
-2. Should the button need the settings token? Suggested: yes, because it makes the daemon send something, like the two test buttons.
+A manual check requires an explicit CLI command or an authorized settings action. Daily checks start off and only a local operator may enable them. Preserve the local choice across imports. Never install a release from the check path.
