@@ -610,6 +610,13 @@ const SECTIONS: &[Section] = &[
             },
         ],
     },
+    Section {
+        title: "UPDATES",
+        rows: &[Row {
+            usage: "tinytop update check [--json]",
+            description: "Ask GitHub once for a stable TinyTop release for this platform. No download or installation.",
+        }],
+    },
 ];
 
 const NOTES: &[Note] = &[
@@ -779,6 +786,7 @@ pub(crate) fn subcommand_section(command: &str) -> Option<&'static Section> {
         "status" | "doctor" | "collect" | "export" | "port" => Some(&SECTIONS[2]),
         "hub" => Some(&SECTIONS[3]),
         "packwatch" => Some(&SECTIONS[8]),
+        "update" => Some(&SECTIONS[9]),
         "mcp" | "skill" | "integration" => Some(&SECTIONS[4]),
         "service" | "systemd" | "launchd" | "task" => Some(&SECTIONS[5]),
         "db" | "config" => Some(&SECTIONS[6]),

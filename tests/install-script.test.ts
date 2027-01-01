@@ -63,6 +63,7 @@ describe("standalone POSIX install.sh (Linux & macOS)", () => {
 
       const binPath = join(home, ".local/bin/tinytop");
       expect(existsSync(binPath)).toBe(true);
+      expect(existsSync(join(home, ".local/bin", `.tinytop-install-sh-${digest}`))).toBe(true);
       expect(readFileSync(binPath, "utf8")).toBe(payload);
       expect(statSync(binPath).mode & 0o111).toBeGreaterThan(0);
 
