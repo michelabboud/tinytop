@@ -168,6 +168,10 @@ pub struct DashboardSettings {
     pub otel: OtelSettings,
     #[serde(default = "ThermalSettings::default_for_serde")]
     pub thermal: ThermalSettings,
+    #[serde(default)]
+    pub drive_temps: thermal_settings::DriveTemps,
+    #[serde(default)]
+    pub fans: thermal_settings::Fans,
     #[serde(default = "FilesystemSettings::default_for_serde")]
     pub filesystems: FilesystemSettings,
     #[serde(default = "AlertSettings::default_for_serde")]
@@ -236,6 +240,8 @@ impl Default for DashboardSettings {
             retention_ladder: RetentionLadder::default(),
             otel: OtelSettings::default(),
             thermal: ThermalSettings::default(),
+            drive_temps: Default::default(),
+            fans: Default::default(),
             filesystems: FilesystemSettings::default(),
             alerts: AlertSettings::default(),
             interfaces: InterfaceSettings::default(),
@@ -310,6 +316,8 @@ impl DashboardSettings {
         };
         let has_retention_ladder = document.get("retentionLadder").is_some();
         let has_otel = document.get("otel").is_some();
+        let has_drive_temps = document.get("driveTemps").is_some();
+        let has_fans = document.get("fans").is_some();
         let has_thermal = document.get("thermal").is_some();
         let has_alerts = match document.get("alerts") {
             None => false,
@@ -369,6 +377,14 @@ impl DashboardSettings {
             settings.otel = persisted
                 .map(|value| value.otel.clone())
                 .unwrap_or_default();
+        }
+        if let Some(previous) = persisted {
+            if !has_drive_temps {
+                settings.drive_temps = previous.drive_temps.clone();
+            }
+            if !has_fans {
+                settings.fans = previous.fans.clone();
+            }
         }
         if !has_thermal {
             settings.thermal = persisted
@@ -475,6 +491,12 @@ impl DashboardSettings {
         }
         if previous.thermal != next.thermal {
             changed.push("thermal");
+        }
+        if previous.drive_temps != next.drive_temps {
+            changed.push("driveTemps");
+        }
+        if previous.fans != next.fans {
+            changed.push("fans");
         }
         if previous.filesystems != next.filesystems {
             changed.push("filesystems");
@@ -611,6 +633,7 @@ impl DashboardSettings {
         self.retention_ladder.validate(None, None)?;
         self.otel.validate()?;
         self.thermal.validate()?;
+        self.fans.validate()?;
         self.filesystems.validate()?;
         self.alerts.validate()?;
         self.export.validate()?;
@@ -4148,9 +4171,11 @@ impl SqliteHistoryStore {
     ) -> Result<HistoryCoverage, StoreError> {
         settings.validate()?;
         let stats = self.stats().await?;
-        let thermal = if settings.thermal.enabled
-            || stats.sensor_count > 0
-            || stats.sensor_sample_count > 0
+        let sensors_enabled = settings.thermal.enabled
+            || settings.drive_temps.nvme
+            || settings.drive_temps.sata
+            || settings.fans.enabled;
+        let thermal = if sensors_enabled || stats.sensor_count > 0 || stats.sensor_sample_count > 0
         {
             let row = sqlx::query(
                 r#"
@@ -4163,7 +4188,7 @@ impl SqliteHistoryStore {
             .fetch_one(&self.read_pool)
             .await?;
             Some(HistoryThermalCoverage {
-                enabled: settings.thermal.enabled,
+                enabled: sensors_enabled,
                 sensor_count: stats.sensor_count,
                 unknown_kind_sensors: if stats.sensor_count > 0 {
                     self.unknown_kind_sensor_count().await?

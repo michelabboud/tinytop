@@ -363,6 +363,40 @@ struct SnapshotEnvelope<'a> {
     #[serde(flatten)]
     snapshot: &'a SystemSnapshot,
     sampler: SamplerHealth,
+    #[serde(rename = "driveSample", skip_serializing_if = "Option::is_none")]
+    drive_sample: Option<DriveSample>,
+}
+
+/// A timestamped observation for consumers polling between detail ticks.
+/// History and alerts receive fresh channels only, at the sampling tick.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DriveSample {
+    pub(crate) captured_at_ms: i64,
+    pub(crate) sensors: Vec<tinytop_types::SensorReading>,
+    #[serde(skip)]
+    taken_at: Instant,
+}
+
+#[derive(Default)]
+struct DriveCache {
+    interval: Duration,
+    sample: Option<DriveSample>,
+}
+
+impl DriveSample {
+    fn fresh(sensors: &[tinytop_types::SensorReading], captured_at_ms: i64) -> Option<Self> {
+        let sensors: Vec<_> = sensors
+            .iter()
+            .filter(|s| s.stable_id.starts_with("drive-"))
+            .cloned()
+            .collect();
+        (!sensors.is_empty()).then(|| Self {
+            captured_at_ms,
+            sensors,
+            taken_at: Instant::now(),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -370,6 +404,7 @@ pub(crate) struct AppState {
     pub(crate) collector: Arc<Mutex<NativeCollector>>,
     pub(crate) completed_captures: Arc<std::sync::Mutex<CaptureCompletion>>,
     collector_config: Arc<Mutex<Option<CollectorConfig>>>,
+    drive_sample: Arc<std::sync::Mutex<DriveCache>>,
     pub(crate) store: SqliteHistoryStore,
     dashboard_assets: DashboardAssets,
     pub(crate) daemon: DaemonMetadata,
@@ -392,6 +427,15 @@ pub(crate) struct CaptureCompletion {
 }
 
 impl AppState {
+    pub(crate) fn recent_drive_sample(&self) -> Option<DriveSample> {
+        let cache = self.drive_sample.lock().unwrap_or_else(|p| p.into_inner());
+        cache
+            .sample
+            .as_ref()
+            .filter(|s| s.taken_at.elapsed() < cache.interval)
+            .cloned()
+    }
+
     pub(crate) fn is_mcp_enabled(&self) -> bool {
         self.interfaces.is_mcp_enabled()
     }
@@ -715,6 +759,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         collector: Arc::new(Mutex::new(NativeCollector::default())),
         completed_captures: Arc::new(std::sync::Mutex::new(CaptureCompletion::default())),
         collector_config: Arc::new(Mutex::new(None)),
+        drive_sample: Arc::default(),
         store,
         dashboard_assets: options.dashboard_assets.clone(),
         daemon: daemon_metadata(&options),
@@ -1208,7 +1253,9 @@ async fn latest_snapshot(State(state): State<AppState>) -> Result<Response, Serv
     if state.interfaces.redacts_commands() {
         redact_snapshot(Arc::make_mut(&mut snapshot));
     }
+    let drive_sample = state.recent_drive_sample();
     let envelope = SnapshotEnvelope {
+        drive_sample,
         snapshot: snapshot.as_ref(),
         sampler: state.sampler_health_snapshot(),
     };
@@ -1678,6 +1725,13 @@ pub(crate) async fn collect_and_store(state: &AppState) -> Result<HistorySample,
     let (sample, snapshot, captured_at_ms) = tokio::spawn(async move {
         let snapshot = collector.collect()?;
         let captured_at_ms = now_ms()?;
+        if let Some(sample) = DriveSample::fresh(&snapshot.sensors, captured_at_ms) {
+            capture_state
+                .drive_sample
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .sample = Some(sample);
+        }
         capture_state
             .latest_snapshot
             .send_replace(Some(Arc::new(snapshot.clone())));
@@ -1731,6 +1785,13 @@ pub(crate) fn collector_config_from(settings: &DashboardSettings) -> CollectorCo
         filesystems_interval,
         thermal_enabled: settings.thermal.enabled,
         thermal_extra_chips: settings.thermal.extra_chips.clone(),
+        drive_nvme: settings.drive_temps.nvme,
+        drive_sata: settings.drive_temps.sata,
+        fan_chips: if settings.fans.enabled {
+            settings.fans.chips.clone()
+        } else {
+            Vec::new()
+        },
         include_container_mounts: settings.filesystems.include_container_mounts,
     }
 }
@@ -1755,6 +1816,16 @@ async fn configure_collector_if_changed(state: &AppState) {
         return;
     }
     let mut collector = state.collector.lock().await;
+    if applied.as_ref().is_none_or(|current| {
+        current.drive_sata != desired.drive_sata
+            || current.drive_nvme != desired.drive_nvme
+            || current.filesystems_interval != desired.filesystems_interval
+    }) {
+        *state.drive_sample.lock().unwrap_or_else(|p| p.into_inner()) = DriveCache {
+            interval: desired.filesystems_interval,
+            sample: None,
+        };
+    }
     collector.configure(desired.clone());
     *applied = Some(desired);
 }
@@ -3137,6 +3208,7 @@ pub(crate) mod tests {
             collector: Arc::new(Mutex::new(collector)),
             completed_captures: Arc::new(std::sync::Mutex::new(CaptureCompletion::default())),
             collector_config: Arc::new(Mutex::new(None)),
+            drive_sample: Arc::default(),
             store,
             dashboard_assets: DashboardAssets::Disabled,
             daemon: DaemonMetadata {
@@ -4797,6 +4869,40 @@ pub(crate) mod tests {
             0
         );
         assert_eq!(state.store.stats().await.expect("stats").sample_count, 0);
+    }
+
+    #[tokio::test]
+    async fn drive_sample_is_display_only_and_expires() {
+        let (_fixture, state) = test_state("drive-snapshot").await;
+        let sample = insert_fixture_snapshot(&state.store, 1_000).await;
+        state
+            .latest_snapshot
+            .send_replace(Some(Arc::new(sample.snapshot)));
+        let mut sensors = synthetic_history_sensors(2);
+        sensors[0].stable_id = "drive-nvme-a-temp1".into();
+        let config = CollectorConfig {
+            drive_nvme: true,
+            ..Default::default()
+        };
+        *state.collector_config.lock().await = Some(config.clone());
+        *state.drive_sample.lock().unwrap() = DriveCache {
+            interval: config.filesystems_interval,
+            sample: DriveSample::fresh(&sensors, 900),
+        };
+        let (_, live) = request_json(router(state.clone()), "/api/snapshot").await;
+        assert_eq!(live["driveSample"]["capturedAtMs"], 900);
+        assert_eq!(live["driveSample"]["sensors"].as_array().unwrap().len(), 1);
+        assert!(!live["sensors"].to_string().contains("drive-nvme"));
+        state
+            .drive_sample
+            .lock()
+            .unwrap()
+            .sample
+            .as_mut()
+            .unwrap()
+            .taken_at = Instant::now() - config.filesystems_interval;
+        let (_, expired) = request_json(router(state), "/api/snapshot").await;
+        assert!(expired.get("driveSample").is_none());
     }
 
     #[tokio::test]

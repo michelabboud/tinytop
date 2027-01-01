@@ -264,6 +264,11 @@ fn is_plausible(value: f64) -> bool {
 }
 
 fn critical_c(sensor: &SensorReading, part: &str) -> f64 {
+    let part = if part.starts_with("drive-") {
+        "Storage / NAND"
+    } else {
+        part
+    };
     let usable = |limit: Option<f64>| {
         limit.filter(|limit| limit.is_finite() && *limit > 0.0 && *limit <= HIGHEST_USABLE_LIMIT_C)
     };
@@ -279,6 +284,11 @@ fn critical_c(sensor: &SensorReading, part: &str) -> f64 {
 }
 
 fn part_of(sensor: &SensorReading) -> String {
+    if sensor.stable_id.starts_with("drive-")
+        && let Some((slot, _)) = sensor.stable_id.rsplit_once("-temp")
+    {
+        return slot.to_owned();
+    }
     let chip = sensor.chip.trim();
     if !GENERIC_CHIPS.contains(&chip.to_lowercase().as_str()) {
         return chip.to_string();
@@ -431,6 +441,21 @@ mod tests {
         let watched = volumes(&filesystems);
         assert_eq!(watched.len(), 1);
         assert_eq!(watched[0].mount, "/");
+    }
+
+    #[test]
+    fn drive_alerts_are_per_slot_not_per_chip_or_channel() {
+        let drive = |slot, channel, value| SensorReading {
+            stable_id: format!("drive-nvme-{slot}-temp{channel}"),
+            ..sensor("nvme", "Composite", value)
+        };
+        let readings =
+            sensor_readings(&[drive("a", 1, 95.), drive("a", 2, 96.), drive("b", 1, 98.)]);
+        assert_eq!(readings.len(), 2);
+        assert_eq!(readings[0].resource.as_deref(), Some("drive-nvme-a"));
+        assert_eq!(readings[0].value, Some(96.));
+        assert_eq!(readings[0].critical, 80.);
+        assert_eq!(readings[1].resource.as_deref(), Some("drive-nvme-b"));
     }
 
     #[test]
