@@ -23,7 +23,7 @@ A machine that reports to a hub gains too. After a long outage it can only refil
 3. Chart them in the History view for every window, with gaps where nothing was recorded.
 4. Let the hub link and the MCP history tools read the minute tier when the raw rows are gone.
 
-**Not in scope:** pressure detail (not stored raw today, see decision 2), per-process history, per-disk or per-interface I/O.
+**Not in scope:** pressure detail (not stored raw today), per-process history, per-disk or per-interface I/O.
 
 ## Design
 
@@ -51,12 +51,13 @@ CREATE TABLE device_rollups_1m (
 - New route `GET /api/history/devices` with `metric`, `device`, `source=auto|1m|5m|1h` and the usual time range. The existing routes keep their answers.
 - An import that shortens a tier also counts these rows in `wouldDelete`, so that nothing is deleted unannounced.
 
-**Size, estimated and not measured:** about 50 bytes a row. Five temperatures give 7,200 minute rows a day, and about 22 MB in all three tiers after two years. A host with 60 sensors would need about 260 MB. Task 2 measures it with `dbstat` before anything else builds on it.
+**Size, estimated and not measured:** about 50 bytes a row. Five temperatures give 7,200 minute rows a day, and about 22 MB in all three tiers after two years. A host with 60 sensors would need about 260 MB. Task 0 measures it with `dbstat` before anything else builds on it.
 
 ## Tasks
 
 | # | Task | Files | Evidence |
 | --- | --- | --- | --- |
+| 0 | Compare two retention policies on disposable SQLite databases | dbstat | Record bytes and index costs for 5 and 60 sensors before migration |
 | 1 | ADR: schema v9 and the shared table | `docs/adr/` | Review before any code |
 | 2 | Migration, insert, measured size | `tinytop-store/src/migration.rs`, `lib.rs` | A copy of a real v8 file upgrades, a killed upgrade restarts cleanly, rows in old tables are unchanged |
 | 3 | Fold, promote, refold, prune | `maintenance.rs`, `ladder.rs` | Property test: folding in steps equals folding at once. Time per tick before and after |
