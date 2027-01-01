@@ -172,3 +172,15 @@ fn a_collection_straight_after_another_does_not_understate_cpu() {
         "straight after",
     );
 }
+
+#[test]
+fn an_immediate_collection_drops_an_exited_process() {
+    let child = BusyChild::spawn();
+    let pid = child.pid();
+    let mut collector = widest_collector();
+    let before = collector.collect().expect("first collection");
+    assert_busy_reading(cpu_list_reading(&before, pid), "before exit");
+    drop(child);
+    let after = collector.collect().expect("immediate collection");
+    assert!(after.processes.iter().all(|process| process.pid != pid));
+}

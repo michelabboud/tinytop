@@ -338,7 +338,7 @@ const SECTIONS: &[Section] = &[
         title: "DAEMON & DASHBOARD",
         rows: &[
             Row {
-                usage: "tinytop serve [--host HOST] [--port PORT] [--auto-port] [--headless] [--sqlite PATH] [--poll-ms MS] [--public-dir DIR] [--no-dashboard] [--no-mcp] [--no-api] [--allowed-host NAME] [--allow-remote]",
+                usage: "tinytop serve [--host HOST] [--base-path PATH] [--port PORT] [--auto-port] [--headless] [--sqlite PATH] [--poll-ms MS] [--public-dir DIR] [--no-dashboard] [--no-mcp] [--no-api] [--allowed-host NAME] [--allow-remote]",
                 description: "Run the telemetry daemon, embedded web dashboard, REST API, and Streamable HTTP /mcp endpoint (alias: start; --headless binds zero TCP ports).",
             },
             Row {
@@ -350,7 +350,7 @@ const SECTIONS: &[Section] = &[
                 description: "Print the token that the dashboard and API need to change settings (created when the daemon first starts); --header prints the header line for `curl -H @-`.",
             },
             Row {
-                usage: "tinytop serve-writer [--host HOST] [--port PORT] [--sqlite PATH] [--poll-ms MS]",
+                usage: "tinytop serve-writer [--host HOST] [--base-path PATH] [--port PORT] [--sqlite PATH] [--poll-ms MS]",
                 description: "Run the history-writer API without serving dashboard HTML (default port 4276).",
             },
         ],
@@ -359,7 +359,7 @@ const SECTIONS: &[Section] = &[
         title: "TELEMETRY & DIAGNOSTICS",
         rows: &[
             Row {
-                usage: "tinytop status [--host HOST] [--port PORT] [--sqlite PATH] [--json]",
+                usage: "tinytop status [--host HOST] [--base-path PATH] [--port PORT] [--sqlite PATH] [--json]",
                 description: "Inspect running daemon health, executable path, SQLite DB size, and service status (alias: doctor).",
             },
             Row {
@@ -430,7 +430,7 @@ const SECTIONS: &[Section] = &[
         title: "BACKGROUND SERVICE",
         rows: &[
             Row {
-                usage: "tinytop service install [--now] [--no-start] [--headless] [--host HOST] [--port PORT] [--sqlite PATH]",
+                usage: "tinytop service install [--now] [--no-start] [--headless] [--host HOST] [--base-path PATH] [--port PORT] [--sqlite PATH]",
                 description: "Install a user-level background service (Linux systemd --user, macOS launchd, Windows per-user Scheduled Task).",
             },
             Row {

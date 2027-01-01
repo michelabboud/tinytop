@@ -816,6 +816,7 @@ mod tests {
         }))
         .unwrap();
         HistorySample {
+            process_cpu_unreliable: false,
             captured_at_ms: 1_796_558_400_000,
             snapshot,
         }

@@ -501,16 +501,11 @@ impl LinuxCollector {
             ));
         }
 
-        // A collection that follows another too closely keeps the process
-        // table it already has; see `PROCESS_REFRESH_MIN_INTERVAL`.
-        let refresh_processes = self
-            .last_process_refresh
-            .is_none_or(|last| last.elapsed() >= PROCESS_REFRESH_MIN_INTERVAL);
         let fast = collect_fast_sources_with(
             &mut self.system,
             self.previous_proc_stat_text.as_deref(),
             self.config.top_process_count,
-            refresh_processes,
+            &mut self.last_process_refresh,
             Some((&mut self.swap_cache, now)),
         )?;
         let io_now = Instant::now();
@@ -534,11 +529,6 @@ impl LinuxCollector {
             None => (None, None),
         };
         self.previous_io_counters = Some((io_now, current_disk_io, current_network_io));
-        if refresh_processes {
-            // Stamped after the refresh returned, so this reading is never
-            // older than the one `sysinfo` took inside it.
-            self.last_process_refresh = Some(Instant::now());
-        }
         let gpu_tick = self.gpu.as_mut().map(|gpu| {
             let samples = gpu.sample();
             let busy = gpu.process_busy();
@@ -752,19 +742,16 @@ pub fn collect_fast_sources(
         system,
         previous_proc_stat_text,
         top_process_count,
-        true,
+        &mut None,
         None,
     )
 }
 
-/// [`collect_fast_sources`], with the process-table refresh made optional for
-/// [`LinuxCollector::collect`]. A first collection (`previous_proc_stat_text`
-/// is `None`) always refreshes, whatever `refresh_processes` says.
 fn collect_fast_sources_with(
     system: &mut System,
     previous_proc_stat_text: Option<&str>,
     top_process_count: usize,
-    refresh_processes: bool,
+    last_process_refresh: &mut Option<Instant>,
     swap_cache: Option<(&mut ProcessSwapCache, Instant)>,
 ) -> CollectorResult<LinuxFastSources> {
     let first_proc_stat = match previous_proc_stat_text {
@@ -774,25 +761,35 @@ fn collect_fast_sources_with(
 
     let meminfo = Meminfo::current()?;
     let first_collection = previous_proc_stat_text.is_none();
-    if first_collection || refresh_processes {
-        refresh_system(system);
-    }
-
     if first_collection {
-        // A first collection has no previous sample, so it takes two a short
-        // interval apart and reports CPU over that interval: the host figure
-        // from the two `/proc/stat` reads around this sleep, the per-process
-        // figures from the two process refreshes.
-        thread::sleep(FIRST_COLLECTION_CPU_WINDOW);
         refresh_system(system);
+        thread::sleep(FIRST_COLLECTION_CPU_WINDOW);
+    } else if let Some(last) = last_process_refresh {
+        // A manual collect may race the next tick. Wait only the remaining
+        // CPU window rather than returning stale processes or a bad delta.
+        if let Some(remaining) = PROCESS_REFRESH_MIN_INTERVAL.checked_sub(last.elapsed()) {
+            thread::sleep(remaining);
+        }
     }
+    // sysinfo exposes whole seconds. A PID born in the current second
+    // could be replaced with an indistinguishable start before status is read.
+    let boot = System::boot_time();
+    let refresh_second = boot.saturating_add(System::uptime());
+    refresh_system(system);
+    *last_process_refresh = Some(Instant::now());
     let current_proc_stat = proc_stat_text()?;
 
     // Store validation guarantees at least one process; retain the invariant at
     // the collector boundary if a future caller bypasses validated settings.
     let top_process_count = top_process_count.max(1);
-    let (ps_text, swap_scan) =
-        sysinfo_process_text(system, meminfo.mem_total, top_process_count, swap_cache);
+    let (ps_text, swap_scan) = sysinfo_process_text(
+        system,
+        meminfo.mem_total,
+        top_process_count,
+        swap_cache,
+        boot,
+        refresh_second,
+    );
     Ok(LinuxFastSources {
         timestamp: OffsetDateTime::now_utc()
             .format(&Rfc3339)
@@ -1432,8 +1429,7 @@ const FIRST_COLLECTION_CPU_WINDOW: Duration = MINIMUM_CPU_UPDATE_INTERVAL;
 /// interval of machine time and report almost nothing. Collections do arrive
 /// that close together: an on-demand `/snapshot/collect` just after a timer
 /// tick, or the timer firing several times in a row to catch up after a slow
-/// tick. Such a collection keeps the process table of the previous one, which
-/// is at most this old; everything else in the sample is read fresh.
+/// tick. Wait out that interval before sampling the table again.
 const PROCESS_REFRESH_MIN_INTERVAL: Duration = MINIMUM_CPU_UPDATE_INTERVAL;
 
 /// Refresh the process table, and with it each process's CPU figure.
@@ -1696,14 +1692,30 @@ fn sysinfo_process_text(
     total_memory: u64,
     top_process_count: usize,
     swap_cache: Option<(&mut ProcessSwapCache, Instant)>,
+    boot: u64,
+    refresh_second: u64,
 ) -> (String, SwapScanStats) {
     let (pids_to_scan, is_full_scan) = select_swap_scan_pids(
         system,
         top_process_count,
         swap_cache.as_ref().map(|(cache, now)| (&**cache, *now)),
     );
+    let proc_root = Path::new(PROC_ROOT);
+    let ticks_per_second = procfs::ticks_per_second();
     let (fresh_swap, swap_scan) =
-        scan_process_swap(Path::new(PROC_ROOT), pids_to_scan.iter().copied());
+        scan_process_swap_checked(proc_root, pids_to_scan.iter().copied(), |pid| {
+            let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) else {
+                return false;
+            };
+            let expected = process.start_time();
+            // Check *after* status. A process that exited during either
+            // read is unknown. An old PID cannot return after replacement.
+            expected < refresh_second
+                && std::fs::read(proc_root.join(format!("{pid}/stat")))
+                    .ok()
+                    .and_then(|stat| process_start_second(&stat, boot, ticks_per_second))
+                    == Some(expected)
+        });
 
     let mut swap_by_pid = fresh_swap;
     if let Some((cache, now)) = swap_cache {
@@ -1717,6 +1729,11 @@ fn sysinfo_process_text(
         for &pid in &pids_to_scan {
             if let Some(process) = system.process(sysinfo::Pid::from_u32(pid)) {
                 let start_time = process.start_time();
+                if start_time >= refresh_second {
+                    // Retry next tick once this start second is unambiguous.
+                    cache.entries.remove(&pid);
+                    continue;
+                }
                 let swap_val = swap_by_pid.get(&pid).copied();
                 cache.entries.insert(pid, (start_time, swap_val));
             }
@@ -1805,6 +1822,27 @@ pub fn scan_process_swap(
     proc_root: &Path,
     pids: impl IntoIterator<Item = u32>,
 ) -> (HashMap<u32, u64>, SwapScanStats) {
+    scan_process_swap_checked(proc_root, pids, |_| true)
+}
+
+// The comm field may contain whitespace, closing parentheses and non-UTF8.
+// After the final ')' the state is field 3, and starttime is field 22.
+fn process_start_second(stat: &[u8], boot: u64, hz: u64) -> Option<u64> {
+    let tail = &stat[stat.iter().rposition(|&byte| byte == b')')? + 1..];
+    let ticks = std::str::from_utf8(tail)
+        .ok()?
+        .split_ascii_whitespace()
+        .nth(19)?
+        .parse::<u64>()
+        .ok()?;
+    boot.checked_add(ticks.checked_div(hz)?)
+}
+
+fn scan_process_swap_checked(
+    proc_root: &Path,
+    pids: impl IntoIterator<Item = u32>,
+    same_process: impl Fn(u32) -> bool,
+) -> (HashMap<u32, u64>, SwapScanStats) {
     let started = Instant::now();
     let mut swap_by_pid = HashMap::new();
     let mut stats = SwapScanStats::default();
@@ -1813,7 +1851,7 @@ pub fn scan_process_swap(
     let mut status = vec![0_u8; STATUS_READ_CHUNK_BYTES];
     for pid in pids {
         stats.pids_scanned += 1;
-        match read_process_swap(proc_root, pid, &mut status) {
+        match read_process_swap(proc_root, pid, &mut status).filter(|_| same_process(pid)) {
             Some(swap_bytes) => {
                 swap_by_pid.insert(pid, swap_bytes);
             }
@@ -2795,6 +2833,20 @@ C:\\My Disk 9p 1000 600 400 60% /mnt/My Drive\n";
         };
         assert_eq!(recovered.filesystems.len(), 1);
         assert_eq!(recovered.filesystems[0].mount, "/mnt/slow");
+    }
+
+    #[test]
+    fn swap_rejects_recycled_pid_and_reads_stat_start_after_hostile_comm() {
+        let stat = b"42 (name ) \xff) S 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 1234 0";
+        assert_eq!(process_start_second(stat, 1000, 100), Some(1012));
+        assert_eq!(process_start_second(b"42 (short) S", 1000, 100), None);
+        let (values, stats) = scan_process_swap_checked(
+            Path::new(PROC_ROOT),
+            [sysinfo::get_current_pid().expect("current PID").as_u32()],
+            |_| false,
+        );
+        assert!(values.is_empty());
+        assert_eq!(stats.pids_unknown, 1);
     }
 
     #[test]

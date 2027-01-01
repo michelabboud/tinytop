@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.34.11 (development)
+
+- Serve the dashboard under a configured path and preserve it in service definitions.
+- Read legacy Apple fan RPM on Linux when explicitly selected.
+- Guard old history migrations and process identity. Improve process settings,
+  history reliability, compact tables and announcements.
+- Report and retry declined Hub history without silently discarding samples.
+- Request artifact provenance during tagged binary publication. Installation stays disabled.
+
 ## 0.34.10 - Hardware monitoring and release checks
 
 - Choose NVMe and SATA temperatures independently on Linux. Both default to off. SATA temperature reads can interrupt drive standby.

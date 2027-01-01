@@ -639,6 +639,46 @@ async fn sqlite_store_auto_none_limit_reads_every_matching_rollup_point() {
 }
 
 #[tokio::test]
+async fn process_cpu_warning_tracks_the_first_fixed_start_across_history_routes() {
+    let store = SqliteHistoryStore::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    for at in [60_000, 120_000, 180_000] {
+        store
+            .insert_snapshot(at, &snapshot("2026-06-24T12:00:01Z", 10.0))
+            .await
+            .unwrap();
+    }
+    let before = store.read_history(HistoryQuery::default()).await.unwrap();
+    assert!(before.iter().all(|s| !s.process_cpu_unreliable));
+    for at in [180_000, 120_000] {
+        store
+            .record_event(
+                at,
+                HistoryMarkerType::DaemonStart,
+                "Daemon started",
+                serde_json::json!({"version": "0.15.1"}),
+            )
+            .await
+            .unwrap();
+    }
+    let samples = store.read_history(HistoryQuery::default()).await.unwrap();
+    let process_history = store
+        .read_history_processes(HistoryQuery::default())
+        .await
+        .unwrap();
+    for rows in [
+        serde_json::to_value(&samples).unwrap(),
+        serde_json::to_value(&process_history.captures).unwrap(),
+    ] {
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        assert_eq!(rows[0]["processCpuUnreliable"], true);
+        assert!(rows[1].get("processCpuUnreliable").is_none());
+        assert!(rows[2].get("processCpuUnreliable").is_none());
+    }
+}
+
+#[tokio::test]
 async fn sqlite_store_reads_event_and_gap_history_markers() {
     let store = SqliteHistoryStore::connect("sqlite::memory:")
         .await

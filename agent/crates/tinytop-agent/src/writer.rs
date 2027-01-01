@@ -106,6 +106,7 @@ fn next_tick_delay(tick: Duration, elapsed: Duration) -> Duration {
 
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
+    pub base_path: String,
     pub host: String,
     pub port: u16,
     pub sqlite_url: String,
@@ -855,11 +856,12 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
     let serve_result = if let Some((listener, local_address)) = bound_listener {
         let mcp_on = state.is_mcp_enabled();
         let api_on = state.is_external_api_enabled();
-        let app = router(state);
+        let base_path = &options.base_path;
+        let app = mounted_router(state, base_path);
 
-        println!("TinyTop Rust daemon listening on http://{local_address}");
+        println!("TinyTop Rust daemon listening on http://{local_address}{base_path}");
         if mcp_on {
-            println!("MCP Streamable HTTP endpoint: http://{local_address}/mcp");
+            println!("MCP Streamable HTTP endpoint: http://{local_address}{base_path}/mcp");
         } else {
             println!("MCP Streamable HTTP endpoint: disabled");
         }
@@ -911,6 +913,59 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
     close_result?;
     println!("TinyTop Rust daemon stopped cleanly.");
     Ok(())
+}
+
+// Normalize before route selection so every guard sees the same path as its handler.
+fn mounted_router(state: AppState, prefix: &str) -> Router {
+    if prefix.is_empty() {
+        return router(state);
+    }
+    let guard = state.host_guard.clone();
+    let prefix = prefix.to_owned();
+    Router::new()
+        .fallback_service(router(state))
+        .layer(middleware::from_fn(
+            move |mut request: Request, next: Next| {
+                let prefix = prefix.clone();
+                let guard = guard.clone();
+                async move {
+                    let path = request.uri().path();
+                    if matches!(path, "/health" | "/api/version") {
+                        return next.run(request).await;
+                    }
+                    if path == prefix && request.method() == axum::http::Method::GET {
+                        if guard.check(request.method(), request.headers()).is_err() {
+                            return StatusCode::FORBIDDEN.into_response();
+                        }
+                        let suffix = request
+                            .uri()
+                            .query()
+                            .map(|q| format!("?{q}"))
+                            .unwrap_or_default();
+                        return axum::response::Redirect::permanent(&format!("{prefix}/{suffix}"))
+                            .into_response();
+                    }
+                    let Some(inner) = path.strip_prefix(&prefix).filter(|s| s.starts_with('/'))
+                    else {
+                        return StatusCode::NOT_FOUND.into_response();
+                    };
+                    if inner.contains(['%', '\\'])
+                        || inner.contains("//")
+                        || inner.split('/').any(|s| matches!(s, "." | ".."))
+                    {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
+                    let Some(raw) = request.uri().path_and_query() else {
+                        return StatusCode::BAD_REQUEST.into_response();
+                    };
+                    let Ok(uri) = raw.as_str()[prefix.len()..].parse::<axum::http::Uri>() else {
+                        return StatusCode::BAD_REQUEST.into_response();
+                    };
+                    *request.uri_mut() = uri;
+                    next.run(request).await
+                }
+            },
+        ))
 }
 
 fn router(state: AppState) -> Router {
@@ -1503,6 +1558,7 @@ async fn post_export_test(State(state): State<AppState>) -> Result<Response, Ser
         && let Some(latest) = state.latest_snapshot.borrow().clone()
     {
         samples.push(HistorySample {
+            process_cpu_unreliable: false,
             captured_at_ms: now,
             snapshot: (*latest).clone(),
         });
@@ -1653,7 +1709,7 @@ async fn history_processes(
 
 async fn static_file(
     State(state): State<AppState>,
-    axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
+    uri: axum::http::Uri,
 ) -> Result<Response, ServeError> {
     let Some(relative_path) = static_relative_path(uri.path()) else {
         return Err(ServeError::not_found("asset not found"));
@@ -6096,6 +6152,76 @@ pub(crate) mod tests {
         collect_until(true, format!("{flag} [redacted]")).await;
     }
 
+    #[tokio::test]
+    async fn base_path_routes_only_after_normalization() {
+        let (_db, state) = test_state("prefix").await;
+        let app = mounted_router(state.clone(), "/tools/mon");
+        let send = |path: &str| {
+            app.clone().oneshot(
+                axum::http::Request::builder()
+                    .uri(path)
+                    .header(header::HOST, "127.0.0.1:4274")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let redirect = send("/tools/mon?a=1%202").await.unwrap();
+        assert_eq!(redirect.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(redirect.headers()[header::LOCATION], "/tools/mon/?a=1%202");
+        for path in [
+            "/api/version",
+            "/health",
+            "/tools/mon/api/version",
+            "/tools/mon/health",
+        ] {
+            assert_eq!(send(path).await.unwrap().status(), StatusCode::OK, "{path}");
+        }
+        for path in [
+            "/",
+            "/version",
+            "/api/settings",
+            "/tools/mon2/health",
+            "/tools/mon//health",
+            "/tools/mon/../health",
+            "/tools/mon/%2fhealth",
+            "/tools/mon/%2e%2e/api/settings",
+            "/tools/mon/tools/mon/health",
+        ] {
+            assert_eq!(
+                send(path).await.unwrap().status(),
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            send("/tools/mon/snapshot/collect").await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        for path in [
+            "/",
+            "/embed",
+            "/api/settings",
+            "/api/snapshot",
+            "/app.js",
+            "/mcp",
+        ] {
+            let bare = router(state.clone())
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(path)
+                        .header(header::HOST, "127.0.0.1:4274")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                send(&format!("/tools/mon{path}")).await.unwrap().status(),
+                bare.status(),
+                "{path}"
+            );
+        }
+    }
     #[tokio::test]
     async fn legacy_collect_requires_a_token_and_a_permitted_origin_before_collecting() {
         let (_fixture, state) = test_state("collect-write-guard").await;

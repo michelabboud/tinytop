@@ -62,6 +62,7 @@ import {
   pressureMaximum,
   processCounterText,
   processViewFor,
+  displayedProcessSort,
   sensorBarPercent,
   sensorCardBarPercent,
   sensorEffectiveLimits,
@@ -105,7 +106,7 @@ import {
 const DEFAULT_POLL_MS = 1500;
 // How many processes a sample keeps, live and in history. These three mirror
 // the daemon (tinytop-store DEFAULT_/MIN_/MAX_TOP_PROCESS_COUNT) and the
-// `min`/`max` on #daemon-top-process-count; tests/top-process-count.test.ts
+// `min`/`max` on #daemon-top-process-count; tests/dashboard-process-views.test.ts
 // fails when any copy drifts.
 const DEFAULT_TOP_PROCESS_COUNT = 12;
 const MIN_TOP_PROCESS_COUNT = 1;
@@ -450,6 +451,7 @@ const state = {
   visibleSeries: new Set(HISTORY_METRICS.map((metric) => metric.key)),
   processFilter: "",
   processSort: naturalProcessSort(DEFAULT_PROCESS_VIEW),
+  processCpuUnreliable: false,
   // Which of a sample's two lists the table shows. This is the user's choice;
   // a capture with no by-memory list is shown by CPU without changing it.
   processView: DEFAULT_PROCESS_VIEW,
@@ -612,6 +614,7 @@ const elements = {
   processViewButtons: Array.from(document.querySelectorAll("#process-view [data-process-view]")),
   processGroupButtons: Array.from(document.querySelectorAll("#process-group-mode [data-process-group]")),
   processViewDescription: document.querySelector("#process-view-description"),
+  processCpuWarning: document.querySelector("#process-cpu-warning"),
   processViewNotice: document.querySelector("#process-view-notice"),
   processPanel: document.querySelector("#processes"),
   processSearch: document.querySelector("#process-search"),
@@ -2460,7 +2463,7 @@ function renderSelectedSample() {
     updateHistoryControls();
     return;
   }
-  renderSnapshotDetails(sample.snapshot);
+  renderSnapshotDetails(sample.snapshot, sample.processCpuUnreliable === true);
   updateHistoryControls();
 }
 
@@ -2716,8 +2719,8 @@ function renderPressure(snapshot) {
   );
 }
 
-function sortProcesses(processes) {
-  return sortProcessRows(processes, state.processSort);
+function sortProcesses(processes, sort) {
+  return sortProcessRows(processes, sort);
 }
 
 function filteredProcesses(processes) {
@@ -2728,11 +2731,14 @@ function filteredProcesses(processes) {
   });
 }
 
-function syncProcessSortButtons() {
+function syncProcessSortButtons(sort) {
   for (const button of elements.processSortButtons) {
-    const active = button.dataset.processSort === state.processSort.key;
+    const active = button.dataset.processSort === sort.key;
+    const header = button.closest("th");
+    if (active) header?.setAttribute("aria-sort", sort.direction === "asc" ? "ascending" : "descending");
+    else header?.removeAttribute("aria-sort");
     button.setAttribute("aria-pressed", String(active));
-    button.title = active ? `Sorted ${state.processSort.direction}` : "Sort";
+    button.title = active ? `Sorted ${sort.direction}` : "Sort";
   }
 }
 
@@ -2752,7 +2758,7 @@ function processTrendForPid(pid) {
       return process
         ? {
             capturedAt: sample.capturedAt,
-            cpu: Number(process.cpuPercent ?? 0),
+            cpu: sample.processCpuUnreliable ? null : Number(process.cpuPercent ?? 0),
             memory: Number(process.memoryPercent ?? 0),
           }
         : null;
@@ -2789,9 +2795,10 @@ function drawProcessTrend(points) {
     context.lineWidth = 2;
     context.beginPath();
     points.forEach((point, index) => {
+      if (point[key] == null) return;
       const x = (index / Math.max(1, points.length - 1)) * width;
       const y = height - (clampPercent(point[key]) / 100) * (height - 12) - 6;
-      if (index === 0) context.moveTo(x, y);
+      if (index === 0 || points[index - 1][key] == null) context.moveTo(x, y);
       else context.lineTo(x, y);
     });
     context.stroke();
@@ -2817,7 +2824,7 @@ function renderProcessDetail(process) {
   setText(elements.processDetailPid, String(process.pid ?? "-"));
   setText(elements.processDetailParentPid, process.parentPid ? String(process.parentPid) : "-");
   setText(elements.processDetailStartedAt, process.startedAt ? formatSampleDateTime(Date.parse(process.startedAt)) : "-");
-  setText(elements.processDetailCpu, `${Number(process.cpuPercent ?? 0).toFixed(1)}%`);
+  setText(elements.processDetailCpu, state.processCpuUnreliable ? "Unreliable (before 0.15.1)" : `${Number(process.cpuPercent ?? 0).toFixed(1)}%`);
   setText(elements.processDetailMemory, `${Number(process.memoryPercent ?? 0).toFixed(1)}%`);
   setText(elements.processDetailRss, formatBytes(Number(process.rssBytes ?? 0)));
   setText(elements.processDetailSwap, formatSwapBytes(process.swapBytes));
@@ -3584,7 +3591,11 @@ function syncProcessView(shown) {
   for (const button of elements.processViewButtons) {
     const view = button.dataset.processView;
     button.setAttribute("aria-pressed", String(view === shown.view));
-    if (view === "memory") button.setAttribute("aria-disabled", String(!shown.memoryAvailable));
+    if (view === "memory") {
+      button.setAttribute("aria-disabled", String(!shown.memoryAvailable));
+      button.setAttribute("aria-describedby", !shown.memoryAvailable && !shown.notice
+        ? "process-memory-unavailable" : "process-view-notice");
+    }
   }
   for (const button of elements.processGroupButtons) {
     button.setAttribute("aria-pressed", String(button.dataset.processGroup === state.processGroupMode));
@@ -3594,8 +3605,15 @@ function syncProcessView(shown) {
     elements.processTable.dataset.processGroup = state.processGroupMode;
   }
   setText(elements.processViewDescription, PROCESS_VIEW_DESCRIPTIONS[shown.view]);
-  setText(elements.processViewNotice, shown.notice ?? "");
-  setHidden(elements.processViewNotice, shown.notice === null);
+  // Keep unchanged live regions untouched on every poll.
+  const warning = state.processCpuUnreliable
+    ? "Process CPU values and ranking are unreliable in this capture from before the 0.15.1 fix."
+    : null;
+  for (const [node, message] of [[elements.processViewNotice, shown.notice], [elements.processCpuWarning, warning]]) {
+    if (!node || (node.textContent === (message ?? "") && node.hidden === !message)) continue;
+    node.hidden = !message;
+    node.textContent = message ?? "";
+  }
 }
 
 function renderProcesses(processes) {
@@ -3603,10 +3621,11 @@ function renderProcesses(processes) {
   const hasGpu = gpuColumnVisible(processes);
   if (elements.processTable) elements.processTable.dataset.hasGpu = String(hasGpu);
   const shown = processViewFor(processes, state.processView);
-  const visible = filteredProcesses(sortProcesses(shown.rows));
+  const sort = displayedProcessSort(shown.view, state.processSort, hasGpu);
+  const visible = filteredProcesses(sortProcesses(shown.rows, sort));
   setText(elements.processCount, processCounterText(visible.length, shown.rows.length));
   syncProcessView(shown);
-  syncProcessSortButtons();
+  syncProcessSortButtons(sort);
   if (!elements.processRows) return;
 
   if (visible.length === 0) {
@@ -3645,6 +3664,7 @@ function renderProcesses(processes) {
     detailButton.className = "mini-button secondary";
     detailButton.type = "button";
     detailButton.textContent = "Open";
+    detailButton.setAttribute("aria-label", `Open details for PID ${process.pid}`);
     detailButton.addEventListener("click", () => renderProcessDetail(process));
     details.append(detailButton);
 
@@ -3653,7 +3673,7 @@ function renderProcesses(processes) {
   };
 
   if (state.processGroupMode === "grouped") {
-    const groups = groupProcessesByApp(visible, state.processSort);
+    const groups = groupProcessesByApp(visible, sort);
     setText(elements.processCount, `${groups.length} apps · ${visible.length} / ${shown.rows.length} rows`);
     const renderedRows = [];
     for (const group of groups) {
@@ -3705,9 +3725,12 @@ function renderProcesses(processes) {
       actionButton.type = "button";
       if (group.count === 1) {
         actionButton.textContent = "Open";
+        actionButton.setAttribute("aria-label", `Open details for PID ${group.processes[0].pid}`);
         actionButton.addEventListener("click", () => renderProcessDetail(group.processes[0]));
       } else {
         actionButton.textContent = expanded ? "Hide" : "PIDs";
+        actionButton.setAttribute("aria-expanded", String(expanded));
+        actionButton.setAttribute("aria-label", `${expanded ? "Hide" : "Show"} PIDs for ${group.key}`);
         actionButton.addEventListener("click", () => {
           if (state.expandedProcessGroups.has(group.key)) {
             state.expandedProcessGroups.delete(group.key);
@@ -3915,7 +3938,7 @@ function closeOperatorDetailDrawer() {
   state.operatorDetailReturnFocus = null;
 }
 
-function renderSnapshotDetails(snapshot) {
+function renderSnapshotDetails(snapshot, processCpuUnreliable = false) {
   const rootFs = rootFilesystem(snapshot.filesystems);
   const loadPressure = loadPercent(snapshot);
   const reason = snapshot.identity.runtime.reason || "Runtime detected";
@@ -3971,6 +3994,7 @@ function renderSnapshotDetails(snapshot) {
   // Stored samples carry sensors too; only the newest live one feeds the
   // session peak and the rolling sparkline.
   renderThermals(displaySensors(snapshot), { record: snapshot.timestamp === state.lastSnapshot?.timestamp });
+  state.processCpuUnreliable = processCpuUnreliable;
   renderProcesses(snapshot.processes);
 }
 
@@ -4159,7 +4183,7 @@ function validateDaemonSettings(settings = collectDaemonSettingsFromForm()) {
   if (intervalError) elements.daemonPollInterval.setAttribute("aria-invalid", "true");
   else elements.daemonPollInterval.removeAttribute("aria-invalid");
   validateRange(errors, "DB budget MiB", Math.round(settings.targetDatabaseBytes / 1024 / 1024), 1, 10_240);
-  validateRange(errors, "Processes", settings.topProcessCount, MIN_TOP_PROCESS_COUNT, MAX_TOP_PROCESS_COUNT);
+  validateRange(errors, "Top processes per list", settings.topProcessCount, MIN_TOP_PROCESS_COUNT, MAX_TOP_PROCESS_COUNT);
   if (state.retentionLadderAvailable) {
     errors.push(
       ...validateRetentionLadder(
@@ -4482,7 +4506,7 @@ function daemonSettingsControlManifest() {
   const entries = [
     ["Refresh ms", elements.daemonPollInterval],
     ["DB budget MiB", elements.daemonDbBudgetMib],
-    ["Processes", elements.daemonTopProcessCount],
+    ["Top processes per list", elements.daemonTopProcessCount],
     ["Include container mounts", elements.daemonIncludeContainerMounts],
     ["Default theme", elements.daemonDefaultTheme],
     ["Default layout", elements.daemonDefaultLayout],
@@ -4999,7 +5023,6 @@ function syncProcessControls() {
   setControlValue(elements.processSearch, state.processFilter);
   setControlValue(elements.processDensity, state.processDensity);
   if (elements.processPanel) elements.processPanel.dataset.density = state.processDensity;
-  syncProcessSortButtons();
 }
 
 function applyInitialBrowserSettings(settings) {
@@ -6636,7 +6659,7 @@ for (const button of elements.processSortButtons) {
     if (!PROCESS_SORT_KEYS.has(key)) return;
     state.processSort = {
       key,
-      direction: state.processSort.key === key && state.processSort.direction === "desc" ? "asc" : "desc",
+      direction: button.closest("th")?.getAttribute("aria-sort") === "descending" ? "asc" : "desc",
     };
     storeJson(STORAGE_KEYS.processSort, state.processSort);
     renderSelectedSample();

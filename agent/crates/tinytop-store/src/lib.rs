@@ -121,6 +121,9 @@ pub(crate) async fn yield_once() {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistorySample {
+    /// Present only when the process capture predates the CPU divisor fix.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub process_cpu_unreliable: bool,
     pub captured_at_ms: i64,
     pub snapshot: SystemSnapshot,
 }
@@ -849,6 +852,9 @@ pub struct HistoryProcessSample {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryProcessCapture {
+    /// Present only when the process capture predates the CPU divisor fix.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub process_cpu_unreliable: bool,
     pub captured_at_ms: i64,
     pub processes: Vec<HistoryProcessSample>,
 }
@@ -2859,6 +2865,9 @@ impl SqliteHistoryStore {
                 limit: Some(1),
             },
             tolerate_process_read_errors,
+            // A fresh insert comes from this collector. Avoid scanning
+            // historical start events on the per-tick write path.
+            None,
         )
         .await?
         .into_iter()
@@ -3027,14 +3036,6 @@ impl SqliteHistoryStore {
                   rss_bytes, parent_pid, started_at_ms, gpu_percent,
                   swap_bytes, cpu_rank, memory_rank
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(captured_at_ms, rank) DO UPDATE SET
-                  pid = excluded.pid, command_id = excluded.command_id,
-                  cpu_percent = excluded.cpu_percent, memory_percent = excluded.memory_percent,
-                  rss_bytes = excluded.rss_bytes, parent_pid = excluded.parent_pid,
-                  started_at_ms = excluded.started_at_ms,
-                  gpu_percent = excluded.gpu_percent,
-                  swap_bytes = excluded.swap_bytes, cpu_rank = excluded.cpu_rank,
-                  memory_rank = excluded.memory_rank
                 "#,
             )
             .bind(captured_at_ms)
@@ -3182,17 +3183,32 @@ impl SqliteHistoryStore {
         Ok(())
     }
 
+    // Use the earliest recorded fixed start, including events outside the
+    // requested window. A missing boundary is unknown, never a calendar guess.
+    async fn process_cpu_fix_ms(&self) -> Result<Option<i64>, StoreError> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT MIN(occurred_at_ms) FROM app_events
+               WHERE marker_type = 'daemonStart'
+                 AND CASE WHEN json_valid(details_json)
+                          THEN json_extract(details_json, '$.version') END = '0.15.1'"#,
+        )
+        .fetch_one(&self.read_pool)
+        .await?)
+    }
+
     pub async fn read_history(
         &self,
         query: HistoryQuery,
     ) -> Result<Vec<HistorySample>, StoreError> {
-        self.read_history_internal(query, false).await
+        self.read_history_internal(query, false, self.process_cpu_fix_ms().await?)
+            .await
     }
 
     async fn read_history_internal(
         &self,
         query: HistoryQuery,
         tolerate_process_read_errors: bool,
+        cpu_fix_ms: Option<i64>,
     ) -> Result<Vec<HistorySample>, StoreError> {
         let limit = query.limit.unwrap_or(120).clamp(1, 10_000);
         let rows = sqlx::query(
@@ -3218,7 +3234,7 @@ impl SqliteHistoryStore {
         .fetch_all(&self.read_pool)
         .await?;
 
-        self.assemble_history_snapshots(rows, tolerate_process_read_errors)
+        self.assemble_history_snapshots(rows, tolerate_process_read_errors, cpu_fix_ms)
             .await
     }
 
@@ -3226,6 +3242,7 @@ impl SqliteHistoryStore {
         &self,
         mut rows: Vec<sqlx::sqlite::SqliteRow>,
         tolerate_process_read_errors: bool,
+        cpu_fix_ms: Option<i64>,
     ) -> Result<Vec<HistorySample>, StoreError> {
         rows.reverse();
         if rows.is_empty() {
@@ -3594,15 +3611,15 @@ impl SqliteHistoryStore {
                 let uptime_seconds = required_u64(&row, "uptime_seconds", sample_id)?;
                 let fs_stamp: Option<i64> = row.try_get("filesystems_captured_at_ms")?;
                 let fs_key = fs_stamp.unwrap_or(captured_at_ms);
-                let processes = fast_processes
+                let (process_at, processes) = fast_processes
                     .get(&captured_at_ms)
-                    .cloned()
+                    .map(|processes| (captured_at_ms, processes.clone()))
                     .or_else(|| {
                         minute_processes
                             .range(..=captured_at_ms)
                             .next_back()
                             .filter(|(at, _)| captured_at_ms.saturating_sub(**at) <= fallback_ms)
-                            .map(|(_, processes)| processes.clone())
+                            .map(|(at, processes)| (*at, processes.clone()))
                     })
                     .unwrap_or_default();
                 let runtime_kind: RuntimeKind =
@@ -3610,6 +3627,8 @@ impl SqliteHistoryStore {
                 let runtime_confidence: RuntimeConfidence =
                     serde_json::from_value(JsonValue::String(identity.runtime_confidence.clone()))?;
                 Ok(HistorySample {
+                    process_cpu_unreliable: !processes.is_empty()
+                        && cpu_fix_ms.is_some_and(|fix| process_at < fix),
                     captured_at_ms,
                     snapshot: SystemSnapshot {
                         timestamp: row.try_get("snapshot_timestamp")?,
@@ -3991,6 +4010,7 @@ impl SqliteHistoryStore {
             .fetch_all(&self.read_pool)
             .await?;
 
+        let cpu_fix_ms = self.process_cpu_fix_ms().await?;
         let mut captures = Vec::<HistoryProcessCapture>::new();
         for row in rows {
             let captured_at_ms: i64 = row.try_get("captured_at_ms")?;
@@ -3999,6 +4019,7 @@ impl SqliteHistoryStore {
                 .is_none_or(|capture| capture.captured_at_ms != captured_at_ms)
             {
                 captures.push(HistoryProcessCapture {
+                    process_cpu_unreliable: cpu_fix_ms.is_some_and(|fix| captured_at_ms < fix),
                     captured_at_ms,
                     processes: Vec::new(),
                 });
@@ -4396,13 +4417,17 @@ impl SqliteHistoryStore {
             .await?);
         }
 
+        // Keep the primary key bare for an indexed range lookup. A
+        // missing watermark (i64::MIN) cannot expire even the first bucket.
+        let Some(last_start) = cutoff_ms.checked_sub(tier.resolution_ms()) else {
+            return Ok(0);
+        };
         let sql = format!(
-            "SELECT COUNT(*) FROM {} WHERE bucket_start_ms + ? <= ?",
+            "SELECT COUNT(*) FROM {} WHERE bucket_start_ms <= ?",
             tier.table()
         );
         Ok(sqlx::query_scalar(AssertSqlSafe(sql))
-            .bind(tier.resolution_ms())
-            .bind(cutoff_ms)
+            .bind(last_start)
             .fetch_one(&self.read_pool)
             .await?)
     }
@@ -4522,13 +4547,14 @@ impl SqliteHistoryStore {
                 "Tier::L1 is pruned through prune_raw_history, not prune_rollups".to_string(),
             ));
         }
-        let sql = format!(
-            "DELETE FROM {} WHERE bucket_start_ms + ? <= ?",
-            tier.table()
-        );
+        // Keep the primary key bare for an indexed range lookup. A
+        // missing watermark (i64::MIN) cannot expire even the first bucket.
+        let Some(last_start) = cutoff_end_ms.checked_sub(tier.resolution_ms()) else {
+            return Ok(0);
+        };
+        let sql = format!("DELETE FROM {} WHERE bucket_start_ms <= ?", tier.table());
         let result = sqlx::query(AssertSqlSafe(sql))
-            .bind(tier.resolution_ms())
-            .bind(cutoff_end_ms)
+            .bind(last_start)
             .execute(&self.pool)
             .await?;
         Ok(result.rows_affected())

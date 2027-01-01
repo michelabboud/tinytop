@@ -70,7 +70,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let raw_args = std::env::args().skip(1).collect::<Vec<_>>();
     let (presentation, args) = help::Presentation::initialize_and_filter(&raw_args)?;
 
-    let default_url = format!("http://{DEFAULT_HOST}:{}", default_dashboard_port());
+    let default_url = || {
+        default_service_url(
+            DEFAULT_HOST,
+            default_dashboard_port(),
+            std::env::var("TINYTOP_BASE_PATH").unwrap_or_default(),
+        )
+    };
     let default_db_path = default_sqlite_url()
         .ok()
         .and_then(|u| database_path_from_url(&u).ok());
@@ -80,7 +86,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             "{}",
             help::render_short(
                 presentation.stdout_colored(),
-                &default_url,
+                &default_url()?,
                 default_db_path.as_deref()
             )
         );
@@ -160,7 +166,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "{}",
                 help::render_unknown_command_stderr(
                     presentation.stderr_colored(),
-                    &default_url,
+                    &default_url()?,
                     default_db_path.as_deref()
                 )
             );
@@ -1370,6 +1376,7 @@ async fn run_export_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error
         let mut collector = NativeCollector::default();
         let snapshot = collector.collect()?;
         samples.push(HistorySample {
+            process_cpu_unreliable: false,
             captured_at_ms: now,
             snapshot,
         });
@@ -1975,6 +1982,7 @@ where
     let mut host = lookup(defaults.host_env)
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_HOST.to_string());
+    let mut base_path = lookup("TINYTOP_BASE_PATH").unwrap_or_default();
     let mut port = match lookup(defaults.port_env) {
         Some(raw) => parse_nonzero_port(defaults.port_env, &raw)?,
         None => defaults.default_port,
@@ -2004,6 +2012,13 @@ where
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--base-path" => {
+                base_path = require_value(args, index, "--base-path")?;
+                if base_path.is_empty() {
+                    return Err("--base-path requires a path".into());
+                }
+                index += 2;
+            }
             "--host" => {
                 host = require_value(args, index, "--host")?;
                 index += 2;
@@ -2074,6 +2089,7 @@ where
     }
 
     Ok(writer::ServeOptions {
+        base_path: validate_base_path(base_path)?,
         host,
         port,
         sqlite_url,
@@ -2257,8 +2273,7 @@ async fn run_mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let default_port = default_dashboard_port();
     let mut daemon_url = std::env::var("TINYTOP_URL")
         .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| Some(format!("http://{DEFAULT_HOST}:{default_port}")));
+        .filter(|v| !v.trim().is_empty());
     let mut sqlite_url: Option<String> = None;
     let mut standalone = false;
 
@@ -2287,6 +2302,13 @@ async fn run_mcp(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         sqlite_url = default_sqlite_url().ok();
     }
 
+    if !standalone && daemon_url.is_none() {
+        daemon_url = Some(default_service_url(
+            DEFAULT_HOST,
+            default_port,
+            std::env::var("TINYTOP_BASE_PATH").unwrap_or_default(),
+        )?);
+    }
     mcp::run_stdio(mcp::StdioOptions {
         daemon_url,
         sqlite_url,
@@ -2449,6 +2471,7 @@ async fn run_service_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Erro
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_HOST.to_string());
+    let mut base_path = std::env::var("TINYTOP_BASE_PATH").ok().unwrap_or_default();
     let mut port = std::env::var("PORT")
         .ok()
         .and_then(|raw| parse_nonzero_port("PORT", &raw).ok())
@@ -2475,6 +2498,13 @@ async fn run_service_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Erro
             }
             "--rust" => {
                 index += 1;
+            }
+            "--base-path" => {
+                base_path = require_value(args, index, "--base-path")?;
+                if base_path.is_empty() {
+                    return Err("--base-path requires a path".into());
+                }
+                index += 2;
             }
             "--host" => {
                 host = require_value(args, index, "--host")?;
@@ -2505,6 +2535,7 @@ async fn run_service_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Erro
     service::run_service(
         action,
         &service::ServiceConfig {
+            base_path: validate_base_path(base_path)?,
             executable,
             host,
             port,
@@ -2521,6 +2552,7 @@ async fn run_status_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_HOST.to_string());
+    let mut base_path = std::env::var("TINYTOP_BASE_PATH").ok().unwrap_or_default();
     let mut port = std::env::var("PORT")
         .ok()
         .and_then(|raw| parse_nonzero_port("PORT", &raw).ok())
@@ -2531,6 +2563,13 @@ async fn run_status_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--base-path" => {
+                base_path = require_value(args, index, "--base-path")?;
+                if base_path.is_empty() {
+                    return Err("--base-path requires a path".into());
+                }
+                index += 2;
+            }
             "--host" => {
                 host = require_value(args, index, "--host")?;
                 index += 2;
@@ -2558,7 +2597,14 @@ async fn run_status_cmd(args: &[String]) -> Result<(), Box<dyn std::error::Error
         Some(url) => url,
         None => default_sqlite_url().unwrap_or_else(|_| "unavailable".to_string()),
     };
-    service::run_status(&host, port, &sqlite_url, json_output).await
+    service::run_status(
+        &host,
+        port,
+        &validate_base_path(base_path)?,
+        &sqlite_url,
+        json_output,
+    )
+    .await
 }
 
 async fn run_llm_guide(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
@@ -2611,7 +2657,14 @@ async fn run_llm_guide(args: &[String]) -> Result<(), Box<dyn std::error::Error>
         }
     }
 
-    let daemon_url = daemon_url.unwrap_or_else(|| format!("http://{host}:{port}"));
+    let daemon_url = match daemon_url {
+        Some(url) => url,
+        None => default_service_url(
+            &host,
+            port,
+            std::env::var("TINYTOP_BASE_PATH").unwrap_or_default(),
+        )?,
+    };
     let sqlite_url = match sqlite_url {
         Some(url) => url,
         None => default_sqlite_url().unwrap_or_else(|_| "unavailable".to_string()),
@@ -2640,6 +2693,59 @@ async fn run_llm_guide(args: &[String]) -> Result<(), Box<dyn std::error::Error>
         print!("{guide}");
     }
     Ok(())
+}
+
+fn default_service_url(host: &str, port: u16, path: String) -> Result<String, String> {
+    Ok(format!("http://{host}:{port}{}", validate_base_path(path)?))
+}
+
+fn validate_base_path(path: String) -> Result<String, String> {
+    if path.is_empty()
+        || (!matches!(path.as_str(), "/health" | "/api/version")
+            && path.starts_with('/')
+            && path[1..].split('/').all(|part| {
+                !matches!(part, "" | "." | "..")
+                    && part
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            }))
+    {
+        Ok(path)
+    } else {
+        Err(
+            "--base-path must be a path like /tools/mon with plain segments and no trailing slash. /health and /api/version are reserved"
+                .into(),
+        )
+    }
+}
+#[test]
+fn base_path_segments() {
+    assert_eq!(
+        default_service_url("localhost", 4274, "/tools/mon".into()).unwrap(),
+        "http://localhost:4274/tools/mon"
+    );
+    assert!(default_service_url("localhost", 4274, "/bad//path".into()).is_err());
+    for path in ["", "/tools/mon", "/a.b/-_1"] {
+        assert!(validate_base_path(path.into()).is_ok());
+    }
+    for path in [
+        "mon",
+        "/health",
+        "/api/version",
+        "/",
+        "/a/",
+        "//a",
+        "/a/..",
+        "/.",
+        "/%2f",
+        "/a?b",
+        "/a#b",
+        "/a b",
+        r"/a\b",
+        "/x\n",
+    ] {
+        assert!(validate_base_path(path.into()).is_err(), "{path}");
+    }
 }
 
 #[cfg(test)]

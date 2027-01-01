@@ -164,10 +164,10 @@ struct SeededV0 {
 }
 
 #[tokio::test]
-async fn fresh_database_is_created_at_schema_version_4() {
+async fn fresh_database_is_created_at_current_schema_version() {
     // Break caught: connecting to a new file leaves user_version at 0 or omits
-    // any table, index, or additive column from the complete v4 schema.
-    let fixture = TempDatabase::new("fresh-v4");
+    // any table, index, or additive column from the complete current schema.
+    let fixture = TempDatabase::new("fresh-current");
 
     let store = SqliteHistoryStore::connect(&fixture.url)
         .await
@@ -934,4 +934,29 @@ async fn index_exists(pool: &SqlitePool, index: &str) -> bool {
             .await
             .expect("sqlite_master index query");
     count == 1
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn racing_populated_v0_openers_publish_one_backup_and_one_marker_per_step() {
+    // Break caught: a second opener publishes another backup, replays a
+    // rebuild on a newer table, or overwrites the completed VACUUM audit.
+    let fixture = TempDatabase::new("racing-v0");
+    let seeded = seed_v0_database(&fixture, RUST_V0_METRIC_SAMPLES_DDL).await;
+    let (first, second) = tokio::join!(
+        SqliteHistoryStore::connect(&fixture.url),
+        SqliteHistoryStore::connect(&fixture.url)
+    );
+    for store in [first, second] {
+        store.expect("concurrent migration").close().await.unwrap();
+    }
+    verify_successful_migration(&fixture, &seeded).await;
+    let pool = verification_pool(&fixture.path).await;
+    let labels: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT label) FROM app_events WHERE marker_type='schemaMigrated'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(labels, 8);
+    pool.close().await;
 }

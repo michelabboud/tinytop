@@ -14,8 +14,17 @@ use tinytop_store::{SqliteHistoryStore, database_path_from_url};
 
 use crate::{help, writer};
 
+#[cfg(any(target_os = "linux", windows, test))]
+fn path_arg(cfg: &ServiceConfig) -> String {
+    if cfg.base_path.is_empty() {
+        String::new()
+    } else {
+        format!(" --base-path {}", cfg.base_path)
+    }
+}
 #[derive(Debug, Clone)]
 pub struct ServiceConfig {
+    pub base_path: String,
     pub executable: String,
     pub host: String,
     pub port: u16,
@@ -91,18 +100,27 @@ Type=simple\n\
 Environment=\"HOST={host}\"\n\
 Environment=\"PORT={port}\"\n\
 Environment=\"TINYTOP_HISTORY_DB={db}\"\n\
-ExecStart={exe} serve --host {host} --port {port} --sqlite \"{db}\"\n\
+ExecStart={exe} serve --host {host} --port {port} --sqlite \"{db}\"{path}\n\
 Restart=on-failure\n\
 RestartSec=3\n\
 \n\
 [Install]\n\
 WantedBy=default.target\n",
         port = cfg.port,
+        path = path_arg(cfg),
     ))
 }
 
 #[cfg(any(target_os = "macos", test))]
 pub fn render_launchd_plist(cfg: &ServiceConfig, log_dir: &Path) -> Result<String, String> {
+    let path = if cfg.base_path.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "    <string>--base-path</string><string>{}</string>\n",
+            xml_escape(&cfg.base_path)?
+        )
+    };
     let exe = xml_escape(&cfg.executable)?;
     let host = xml_escape(&cfg.host)?;
     let port = xml_escape(&cfg.port.to_string())?;
@@ -136,7 +154,7 @@ pub fn render_launchd_plist(cfg: &ServiceConfig, log_dir: &Path) -> Result<Strin
     <string>--port</string>\n\
     <string>{port}</string>\n\
     <string>--sqlite</string>\n\
-    <string>{db}</string>\n"
+    <string>{db}</string>\n{path}"
             ),
             format!(
                 "    <key>HOST</key>\n\
@@ -287,8 +305,8 @@ fn run_linux_systemd(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn st
                     run_checked("systemctl", &["--user", "enable", "tinytop.service"])?;
                     run_checked("systemctl", &["--user", "restart", "tinytop.service"])?;
                     println!(
-                        "Enabled and started tinytop.service (http://{}:{})",
-                        cfg.host, cfg.port
+                        "Enabled and started tinytop.service (http://{}:{}{})",
+                        cfg.host, cfg.port, cfg.base_path
                     );
                 } else {
                     run_checked("systemctl", &["--user", "enable", "tinytop.service"])?;
@@ -366,8 +384,8 @@ fn run_macos_launchd(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn st
                 let plist_str = plist_path.to_string_lossy().to_string();
                 run_checked("launchctl", &["bootstrap", &domain, &plist_str])?;
                 println!(
-                    "Loaded and started io.tinytop.agent (http://{}:{})",
-                    cfg.host, cfg.port
+                    "Loaded and started io.tinytop.agent (http://{}:{}{})",
+                    cfg.host, cfg.port, cfg.base_path
                 );
             }
             Ok(())
@@ -478,8 +496,11 @@ fn run_windows_task(action: &str, cfg: &ServiceConfig) -> Result<(), Box<dyn std
         format!("serve --headless --sqlite \"{}\"", cfg.sqlite_path)
     } else {
         format!(
-            "serve --host {} --port {} --sqlite \"{}\"",
-            cfg.host, cfg.port, cfg.sqlite_path
+            "serve --host {} --port {} --sqlite \"{}\"{}",
+            cfg.host,
+            cfg.port,
+            cfg.sqlite_path,
+            path_arg(cfg)
         )
     };
     match action {
@@ -515,7 +536,7 @@ Register-ScheduledTask -TaskName 'TinyTop' -Action $action -Trigger $trigger -Pr
             run_powershell(&script)?;
             println!("Installed per-user Windows startup task 'TinyTop' (no Administrator elevation required).");
             if cfg.start_now {
-                println!("Started TinyTop (http://{}:{})", cfg.host, cfg.port);
+                println!("Started TinyTop (http://{}:{}{})", cfg.host, cfg.port, cfg.base_path);
             } else {
                 println!("Start with: tinytop service start");
             }
@@ -624,6 +645,7 @@ fn sata_hint(sys: &Path) -> Option<&'static str> {
 pub async fn run_status(
     host: &str,
     port: u16,
+    base_path: &str,
     sqlite_url: &str,
     json_output: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -631,7 +653,7 @@ pub async fn run_status(
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
-    let base_url = format!("http://{host}:{port}");
+    let base_url = format!("http://{host}:{port}{base_path}");
     let mcp_url = format!("{base_url}/mcp");
 
     let client = reqwest::Client::builder()
@@ -905,6 +927,7 @@ mod tests {
     #[test]
     fn renders_valid_systemd_unit_and_rejects_newlines() {
         let cfg = ServiceConfig {
+            base_path: "/tools/mon".into(),
             executable: "/home/user/.local/bin/tinytop".to_string(),
             host: "127.0.0.1".to_string(),
             port: 4274,
@@ -914,6 +937,7 @@ mod tests {
             headless: false,
         };
         let unit = render_systemd_unit(&cfg).expect("systemd unit");
+        assert!(unit.contains("--base-path /tools/mon"));
         assert!(unit.contains(
             "ExecStart=/home/user/.local/bin/tinytop serve --host 127.0.0.1 --port 4274"
         ));
@@ -937,6 +961,7 @@ mod tests {
     #[test]
     fn renders_xml_escaped_launchd_plist_and_rejects_newlines() {
         let cfg = ServiceConfig {
+            base_path: "/tools/mon".into(),
             executable: "/Users/me/.local/bin/tinytop".to_string(),
             host: "127.0.0.1".to_string(),
             port: 4279,
@@ -949,6 +974,12 @@ mod tests {
             .expect("launchd plist");
         assert!(plist.contains("<string>io.tinytop.agent</string>"));
         assert!(plist.contains("/Users/me/data &amp; &lt;db&gt;/history.sqlite"));
+        assert_eq!(
+            plist
+                .matches("<string>--base-path</string><string>/tools/mon</string>")
+                .count(),
+            1
+        );
         assert!(plist.contains("<string>4279</string>"));
 
         let headless_plist = render_launchd_plist(

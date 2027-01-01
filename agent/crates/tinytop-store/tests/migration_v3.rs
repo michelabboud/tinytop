@@ -109,7 +109,7 @@ async fn index_names(pool: &SqlitePool, table: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn v2_fixture_with_json_rows_migrates_to_v4() {
+async fn v2_fixture_with_json_rows_migrates_to_current_version() {
     // Break caught: the v2 rebuild loses sample ids, borrows scalar values from
     // neighbouring JSON rows, fails to intern exact identities, or invents an
     // identity for a row whose JSON had already been stripped.
@@ -334,7 +334,7 @@ async fn v2_fixture_with_json_rows_migrates_to_v4() {
 }
 
 #[tokio::test]
-async fn fresh_database_is_created_at_v4() {
+async fn fresh_database_is_created_at_current_version() {
     // Break caught: fresh files run an older DDL and acquire a migration marker
     // despite never having contained an older schema.
     let fixture = TempDatabase::new("fresh");
@@ -380,8 +380,8 @@ async fn fresh_database_is_created_at_v4() {
 }
 
 #[tokio::test]
-async fn migrated_v3_and_fresh_v4_schemas_are_identical() {
-    // Break caught: fresh-v4 DDL and the v2→v3→v4 rebuild chain drift in any column
+async fn migrated_v2_and_fresh_current_schemas_are_identical() {
+    // Break caught: fresh-current DDL and the v2→current rebuild chain drift in any column
     // attribute or required index while both still report user_version 4.
     let migrated_fixture = TempDatabase::new("migrated-schema");
     let migrated_seed = seed_v2_schema(&migrated_fixture).await;
@@ -639,7 +639,7 @@ async fn v2_fixture_with_undecodable_json_refuses_and_leaves_the_file_untouched(
 
 #[tokio::test]
 #[ignore = "needs TINYTOP_V1_FIXTURE=<path to a v1 history.sqlite>"]
-async fn real_v1_file_copy_migrates_to_v4() {
+async fn real_v1_file_copy_migrates_to_current_version() {
     let source = std::env::var("TINYTOP_V1_FIXTURE").unwrap_or_else(|error| {
         panic!("TINYTOP_V1_FIXTURE must name a readable v1 database: {error}")
     });
@@ -694,7 +694,7 @@ async fn real_v1_file_copy_migrates_to_v4() {
             row.get::<Option<i64>, _>("started_at_unparsed")
         );
     }
-    println!("migration v1 -> v4 total took {total_elapsed_ms} ms");
+    println!("migration v1 -> current total took {total_elapsed_ms} ms");
     pool.close().await;
 }
 

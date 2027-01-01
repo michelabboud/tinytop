@@ -29,6 +29,10 @@ const COMPACT_GUIDE: &str = r#"# tinytop for agents
 
 ## Quick path: check live daemon → query MCP or HTTP → fall back to CLI
 
+Examples use a root installation. For a prefixed daemon, append each path to
+the Default URL under LIVE STATE, including any configured base path.
+Use the listed MCP Streamable HTTP endpoint in place of the sample address.
+
 1. Prefer **MCP (`2026-07-28`, stateless)** when configured or over HTTP:
    `POST http://127.0.0.1:4274/mcp` (Windows: `4275`) — no `initialize` handshake or session ID required.
    Send headers `MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, and `Mcp-Name`, plus
@@ -173,7 +177,7 @@ pub async fn render(options: &LlmGuideOptions) -> String {
     out.push_str(&format!("Default URL: {}\n", options.daemon_url));
     out.push_str(&format!(
         "MCP Streamable HTTP: {}/mcp\n",
-        options.daemon_url
+        options.daemon_url.trim_end_matches('/')
     ));
 
     // Probe live daemon (read-only GET /api/version, 600ms timeout)

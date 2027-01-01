@@ -1064,3 +1064,31 @@ async fn pruning_gone_shared_alias_preserves_volume_while_gone_dedicated_mount_p
     raw.close().await;
     store.close().await.expect("close");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn racing_v6_migrators_share_one_verified_backup() {
+    // Break caught: a populated v6 file seen during a longer migration
+    // chain lets two writers race to publish the same pre-image.
+    let fixture = TempDatabase::new("race-backup");
+    let pool = fixture.raw_pool(true).await;
+    seed_populated_v6(&pool).await;
+    pool.close().await;
+    let (first, second) = tokio::join!(
+        SqliteHistoryStore::connect(&fixture.url),
+        SqliteHistoryStore::connect(&fixture.url)
+    );
+    for store in [first, second] {
+        store.expect("concurrent migration").close().await.unwrap();
+    }
+    let pool = fixture.raw_pool(false).await;
+    assert_eq!(user_version(&pool).await, SCHEMA_VERSION);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM app_events WHERE label='SQLite schema migrated from v6 to v7'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 1);
+    assert!(pre_v6_image_path(&fixture.path.canonicalize().unwrap()).exists());
+    pool.close().await;
+}

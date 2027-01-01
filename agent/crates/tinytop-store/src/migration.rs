@@ -1443,29 +1443,36 @@ pub(crate) async fn ensure_schema(
             Ok(report)
         }
         0 => {
-            let metric_samples_exists = table_exists(pool, "metric_samples").await?;
-            if !metric_samples_exists {
-                apply_schema_v8(pool).await?;
-                return Ok(None);
-            }
-
-            let sample_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM metric_samples")
-                .fetch_one(pool)
+            // One writer owns the source from the existence check through
+            // publication of its verified pre-image and the rebuild.
+            if let Some(mut transaction) = migration_step(pool, 0).await? {
+                let exists: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='metric_samples')",
+                )
+                .fetch_one(&mut *transaction)
                 .await?;
-            if sample_count == 0 {
-                rebuild_v0_schema(pool, now_ms, V0_JSON_KEEP_MS, None).await?;
-                migrate_v1_to_v2(pool, db_path, now_ms).await?;
-                migrate_v2_to_v3(pool, now_ms).await?;
-                migrate_v3_to_v4(pool, now_ms).await?;
-                migrate_v4_to_v5(pool, now_ms).await?;
-                migrate_v5_to_v6(pool, now_ms).await?;
-                migrate_v6_to_v7(pool, db_path, now_ms).await?;
-                migrate_v7_to_v8(pool, now_ms).await?;
-                return Ok(None);
+                if !exists {
+                    return install_schema(transaction, &CREATE_SCHEMA_V8_SQL)
+                        .await
+                        .map(|()| None);
+                }
+                let sample_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM metric_samples")
+                    .fetch_one(&mut *transaction)
+                    .await?;
+                if sample_count == 0 {
+                    rebuild_v0_schema(transaction, now_ms, V0_JSON_KEEP_MS, None).await?;
+                } else {
+                    migrate_populated_v0_schema_phase_inner(
+                        transaction,
+                        db_path,
+                        now_ms,
+                        V0_JSON_KEEP_MS,
+                        sample_count,
+                    )
+                    .await?;
+                }
             }
-
-            let report =
-                migrate_populated_v0(pool, db_path, now_ms, V0_JSON_KEEP_MS, sample_count).await?;
+            let report = complete_pending_migration(pool, db_path).await?;
             migrate_v1_to_v2(pool, db_path, now_ms).await?;
             migrate_v2_to_v3(pool, now_ms).await?;
             migrate_v3_to_v4(pool, now_ms).await?;
@@ -1473,7 +1480,7 @@ pub(crate) async fn ensure_schema(
             migrate_v5_to_v6(pool, now_ms).await?;
             migrate_v6_to_v7(pool, db_path, now_ms).await?;
             migrate_v7_to_v8(pool, now_ms).await?;
-            Ok(Some(report))
+            Ok(report)
         }
         other => Err(StoreError::Migration {
             reason: format!(
@@ -1488,7 +1495,7 @@ pub(crate) async fn ensure_schema(
 }
 
 async fn apply_schema_v8(pool: &SqlitePool) -> Result<(), StoreError> {
-    apply_schema_groups(pool, &CREATE_SCHEMA_V8_SQL).await
+    apply_schema_groups(pool, SCHEMA_VERSION, &CREATE_SCHEMA_V8_SQL).await
 }
 
 /// What one run of the v7 → v8 migration did once it held the write lock.
@@ -1589,40 +1596,15 @@ fn is_in_memory_db_path(db_path: &Path) -> bool {
 }
 
 async fn create_and_verify_v6_backup(
-    pool: &SqlitePool,
+    connection: &mut SqliteConnection,
     db_path: &Path,
+    legacy_fs_rows: i64,
 ) -> Result<Option<PathBuf>, StoreError> {
-    if is_in_memory_db_path(db_path) {
+    if is_in_memory_db_path(db_path) || legacy_fs_rows == 0 {
         return Ok(None);
     }
-    let user_version: i64 = sqlx::query_scalar("PRAGMA user_version")
-        .fetch_one(pool)
-        .await?;
-    if user_version != 6 {
-        return Ok(None);
-    }
-    if !table_exists(pool, "fs_samples").await? {
-        return Ok(None);
-    }
-    let legacy_fs_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM fs_samples")
-        .fetch_one(pool)
-        .await?;
-    if legacy_fs_rows == 0 {
-        return Ok(None);
-    }
-
     let canonical_db_path = canonical_database_path(db_path)?;
     let backup_path = pre_v6_image_path(&canonical_db_path);
-    if std::fs::symlink_metadata(&backup_path).is_ok() {
-        // Another process may have created the backup and finished migrating to v7
-        // between our first read and this check.
-        let latest_version: i64 = sqlx::query_scalar("PRAGMA user_version")
-            .fetch_one(pool)
-            .await?;
-        if (7..=SCHEMA_VERSION).contains(&latest_version) {
-            return Ok(None);
-        }
-    }
     refuse_existing_pre_image(&backup_path)?;
 
     let database_bytes = database_bytes_with_wal(&canonical_db_path)?;
@@ -1662,7 +1644,13 @@ async fn create_and_verify_v6_backup(
         });
     }
 
-    create_pre_image(pool, &backup_path, PreImageRows::V6(legacy_fs_rows)).await?;
+    backup_locked_source(
+        connection,
+        &canonical_db_path,
+        &backup_path,
+        PreImageRows::V6(legacy_fs_rows),
+    )
+    .await?;
     Ok(Some(backup_path))
 }
 
@@ -1676,8 +1664,6 @@ pub async fn migrate_v6_to_v7(
     db_path: &Path,
     now_ms: i64,
 ) -> Result<SchemaV7Outcome, StoreError> {
-    let backup_path = create_and_verify_v6_backup(pool, db_path).await?;
-
     let mut connection = pool.acquire().await?;
     sqlx::query("BEGIN IMMEDIATE")
         .execute(&mut *connection)
@@ -1691,17 +1677,13 @@ pub async fn migrate_v6_to_v7(
         })?;
     let started = Instant::now();
 
-    let migrated = match migrate_v6_to_v7_holding_the_write_lock(
-        &mut connection,
-        now_ms,
-        started,
-        backup_path.as_deref(),
-    )
-    .await
-    {
-        Ok(migrated) => migrated,
-        Err(error) => return rollback_v7_transaction(&mut connection, error).await,
-    };
+    let migrated =
+        match migrate_v6_to_v7_holding_the_write_lock(&mut connection, now_ms, started, db_path)
+            .await
+        {
+            Ok(migrated) => migrated,
+            Err(error) => return rollback_v7_transaction(&mut connection, error).await,
+        };
     let Some(counts) = migrated else {
         sqlx::query("ROLLBACK").execute(&mut *connection).await?;
         drop(connection);
@@ -1739,7 +1721,7 @@ async fn migrate_v6_to_v7_holding_the_write_lock(
     connection: &mut SqliteConnection,
     now_ms: i64,
     started: Instant,
-    backup_path: Option<&Path>,
+    db_path: &Path,
 ) -> Result<Option<SchemaV7Counts>, StoreError> {
     let user_version: i64 = sqlx::query_scalar("PRAGMA user_version")
         .fetch_one(&mut *connection)
@@ -1784,6 +1766,7 @@ async fn migrate_v6_to_v7_holding_the_write_lock(
         .fetch_one(&mut *connection)
         .await?;
 
+    let backup_path = create_and_verify_v6_backup(connection, db_path, legacy_fs_rows).await?;
     sqlx::raw_sql(CREATE_FS_TABLES_V7_MIGRATION_SQL)
         .execute(&mut *connection)
         .await
@@ -2320,6 +2303,12 @@ async fn rollback_v6_transaction<T>(
     connection: &mut SqliteConnection,
     error: StoreError,
 ) -> Result<T, StoreError> {
+    let error = match error {
+        StoreError::Sqlx(ref source) if is_database_busy(source) => {
+            database_busy_refusal("v5 to v6 transaction", source)
+        }
+        other => other,
+    };
     if let Err(source) = sqlx::query("ROLLBACK").execute(&mut *connection).await {
         eprintln!("schema v6 migration rollback failed after {error}: {source}");
     }
@@ -2330,7 +2319,9 @@ async fn migrate_v4_to_v5(pool: &SqlitePool, now_ms: i64) -> Result<(), StoreErr
     let started = Instant::now();
     // ADR 0026 decision 1 is purely additive. No table is rebuilt, so the
     // row-count, pre-image, and in-flight guards required for rebuilds do not apply.
-    let mut transaction = pool.begin().await?;
+    let Some(mut transaction) = migration_step(pool, 4).await? else {
+        return Ok(());
+    };
     for statement_group in [CREATE_SENSOR_TABLES_V5_SQL, CREATE_SCHEMA_V5_TAIL_SQL] {
         sqlx::raw_sql(statement_group)
             .execute(&mut *transaction)
@@ -2360,24 +2351,66 @@ async fn migrate_v4_to_v5(pool: &SqlitePool, now_ms: i64) -> Result<(), StoreErr
     Ok(())
 }
 
+/// A version observed by the dispatcher is only a hint. Validate the
+/// actual file while holding the SQLite write reservation (ADR 0065).
+async fn locked_schema(
+    pool: &SqlitePool,
+) -> Result<(Transaction<'static, Sqlite>, i64), StoreError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(|error| {
+        if is_database_busy(&error) {
+            database_busy_refusal_for("upgrade", "`BEGIN IMMEDIATE`", &error)
+        } else {
+            StoreError::from(error)
+        }
+    })?;
+    let version = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *tx)
+        .await?;
+    Ok((tx, version))
+}
+
+fn changed_schema(version: i64, expected: i64) -> StoreError {
+    StoreError::Migration {
+        reason: format!("schema version {version} under the write lock, expected v{expected}"),
+        remedy: "check for another writer and run `tinytop-agent db check` before retrying".into(),
+    }
+}
+
+async fn migration_step(
+    pool: &SqlitePool,
+    expected: i64,
+) -> Result<Option<Transaction<'static, Sqlite>>, StoreError> {
+    let (tx, version) = locked_schema(pool).await?;
+    if version == expected {
+        Ok(Some(tx))
+    } else if (expected + 1..=SCHEMA_VERSION).contains(&version) {
+        tx.rollback().await?;
+        Ok(None)
+    } else {
+        Err(changed_schema(version, expected))
+    }
+}
+
 async fn apply_schema_groups(
     pool: &SqlitePool,
+    expected: i64,
     statement_groups: &[&'static str],
 ) -> Result<(), StoreError> {
-    let mut connection = pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut *connection)
-        .await?;
-    for statement_group in statement_groups {
-        if let Err(error) = sqlx::raw_sql(*statement_group)
-            .execute(&mut *connection)
-            .await
-        {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *connection).await;
-            return Err(StoreError::from(error));
-        }
+    let (tx, version) = locked_schema(pool).await?;
+    if version != expected {
+        return Err(changed_schema(version, expected));
     }
-    sqlx::query("COMMIT").execute(&mut *connection).await?;
+    install_schema(tx, statement_groups).await
+}
+
+async fn install_schema(
+    mut tx: Transaction<'_, Sqlite>,
+    statement_groups: &[&'static str],
+) -> Result<(), StoreError> {
+    for group in statement_groups {
+        sqlx::raw_sql(*group).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -2392,7 +2425,9 @@ async fn migrate_v1_to_v2(
     require_sqlite_at_least(&linked_version, (3, 35, 0))?;
 
     let started = Instant::now();
-    let mut transaction = pool.begin().await?;
+    let Some(mut transaction) = migration_step(pool, 1).await? else {
+        return Ok(());
+    };
     sqlx::raw_sql(CREATE_PROCESS_COMMANDS_V2_SQL)
         .execute(&mut *transaction)
         .await?;
@@ -2482,7 +2517,9 @@ async fn migrate_v1_to_v2(
 
 async fn migrate_v2_to_v3(pool: &SqlitePool, now_ms: i64) -> Result<(), StoreError> {
     let started = Instant::now();
-    let mut transaction = pool.begin().await?;
+    let Some(mut transaction) = migration_step(pool, 2).await? else {
+        return Ok(());
+    };
 
     sqlx::query(CREATE_HOST_IDENTITY_V3_SQL)
         .execute(&mut *transaction)
@@ -2723,7 +2760,9 @@ async fn migrate_v2_to_v3(pool: &SqlitePool, now_ms: i64) -> Result<(), StoreErr
 
 async fn migrate_v3_to_v4(pool: &SqlitePool, now_ms: i64) -> Result<(), StoreError> {
     let started = Instant::now();
-    let mut transaction = pool.begin().await?;
+    let Some(mut transaction) = migration_step(pool, 3).await? else {
+        return Ok(());
+    };
 
     sqlx::query(CREATE_PROCESS_SAMPLES_FAST_V4_TEMP_SQL)
         .execute(&mut *transaction)
@@ -2942,28 +2981,6 @@ fn sqlite_version_refusal(version: &str) -> StoreError {
     }
 }
 
-async fn migrate_populated_v0(
-    pool: &SqlitePool,
-    db_path: &Path,
-    now_ms: i64,
-    v0_json_keep_ms: i64,
-    sample_count: i64,
-) -> Result<MigrationReport, StoreError> {
-    let (canonical_db_path, audit) = migrate_populated_v0_schema_phase_inner(
-        pool,
-        db_path,
-        now_ms,
-        v0_json_keep_ms,
-        sample_count,
-    )
-    .await?;
-    Ok(
-        vacuum_and_complete_migration(pool, &canonical_db_path, audit)
-            .await?
-            .report,
-    )
-}
-
 /// Test seam for an authentic crash after the v1 schema transaction commits
 /// and before the post-commit VACUUM/audit-marker phase begins.
 #[doc(hidden)]
@@ -2973,27 +2990,30 @@ pub async fn migrate_populated_v0_schema_phase(
     now_ms: i64,
     v0_json_keep_ms: i64,
 ) -> Result<MigrationReport, StoreError> {
+    let mut transaction = migration_step(pool, 0)
+        .await?
+        .ok_or_else(|| StoreError::Validation("the fixture is no longer at schema v0".into()))?;
     let sample_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM metric_samples")
-        .fetch_one(pool)
+        .fetch_one(&mut *transaction)
         .await?;
-    let (_, audit) = migrate_populated_v0_schema_phase_inner(
-        pool,
+    let audit = migrate_populated_v0_schema_phase_inner(
+        transaction,
         db_path,
         now_ms,
         v0_json_keep_ms,
         sample_count,
     )
     .await?;
-    Ok(audit.report.clone())
+    Ok(audit.report)
 }
 
 async fn migrate_populated_v0_schema_phase_inner(
-    pool: &SqlitePool,
+    mut transaction: Transaction<'_, Sqlite>,
     db_path: &Path,
     now_ms: i64,
     v0_json_keep_ms: i64,
     sample_count: i64,
-) -> Result<(PathBuf, MigrationAudit), StoreError> {
+) -> Result<MigrationAudit, StoreError> {
     let canonical_db_path = canonical_database_path(db_path)?;
     let pre_image_path = pre_image_path(&canonical_db_path);
     refuse_existing_pre_image(&pre_image_path)?;
@@ -3040,10 +3060,16 @@ async fn migrate_populated_v0_schema_phase_inner(
         "SELECT COUNT(*) FROM metric_samples WHERE captured_at_ms >= ? AND snapshot_json IS NOT NULL",
     )
     .bind(cutoff_ms)
-    .fetch_one(pool)
+    .fetch_one(&mut *transaction)
     .await?;
     let bytes_before = bytes_to_i64(database_bytes, "pre-migration database")?;
-    create_pre_image(pool, &pre_image_path, PreImageRows::V0(sample_count)).await?;
+    backup_locked_source(
+        &mut transaction,
+        &canonical_db_path,
+        &pre_image_path,
+        PreImageRows::V0(sample_count),
+    )
+    .await?;
     let audit = MigrationAudit {
         report: MigrationReport {
             from: 0,
@@ -3058,8 +3084,8 @@ async fn migrate_populated_v0_schema_phase_inner(
         },
         started_at_ms: now_ms,
     };
-    rebuild_v0_schema(pool, now_ms, v0_json_keep_ms, Some(&audit)).await?;
-    Ok((canonical_db_path, audit))
+    rebuild_v0_schema(transaction, now_ms, v0_json_keep_ms, Some(&audit)).await?;
+    Ok(audit)
 }
 
 fn undeterminable_free_space_reason(
@@ -3075,13 +3101,12 @@ fn undeterminable_free_space_reason(
 }
 
 async fn rebuild_v0_schema(
-    pool: &SqlitePool,
+    mut transaction: Transaction<'_, Sqlite>,
     now_ms: i64,
     v0_json_keep_ms: i64,
     migration_audit: Option<&MigrationAudit>,
 ) -> Result<(), StoreError> {
     let cutoff_ms = now_ms.saturating_sub(v0_json_keep_ms);
-    let mut transaction = pool.begin().await?;
     sqlx::query(CREATE_METRIC_SAMPLES_V1_TEMP_SQL)
         .execute(&mut *transaction)
         .await?;
@@ -3123,13 +3148,35 @@ async fn add_rollup_1m_columns(
     Ok(())
 }
 
-async fn table_exists(pool: &SqlitePool, table: &str) -> Result<bool, StoreError> {
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?")
-            .bind(table)
-            .fetch_one(pool)
+async fn backup_locked_source(
+    connection: &mut SqliteConnection,
+    canonical_db_path: &Path,
+    destination: &Path,
+    rows: PreImageRows,
+) -> Result<(), StoreError> {
+    let source: String =
+        sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name='main'")
+            .fetch_one(connection)
             .await?;
-    Ok(count == 1)
+    if canonical_database_path(Path::new(&source))? != canonical_db_path {
+        return Err(StoreError::Validation(
+            "migration path differs from the locked SQLite database".into(),
+        ));
+    }
+    // VACUUM INTO cannot run inside a transaction. A dedicated source
+    // reader sees the same committed rows while the writer reserves the
+    // database. The normal writer pool has only one connection.
+    let reader = sqlx::sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(canonical_db_path)
+                .read_only(true),
+        )
+        .await?;
+    let backup = create_pre_image(&reader, destination, rows).await;
+    reader.close().await;
+    backup
 }
 
 pub fn canonical_database_path(db_path: &Path) -> Result<PathBuf, StoreError> {
@@ -3312,8 +3359,7 @@ async fn vacuum_and_complete_migration(
     audit.report.vacuumed_at_ms = Some(vacuumed_at_ms);
     audit.report.bytes_after = Some(bytes_to_i64(bytes_after, "post-migration database")?);
     audit.report.duration_ms = Some(vacuumed_at_ms.saturating_sub(audit.started_at_ms).max(0));
-    finish_migration_audit(pool, &audit, vacuumed_at_ms).await?;
-    Ok(audit)
+    finish_migration_audit(pool, &audit, vacuumed_at_ms).await
 }
 
 async fn write_migration_state(
@@ -3342,16 +3388,36 @@ async fn finish_migration_audit(
     pool: &SqlitePool,
     audit: &MigrationAudit,
     vacuumed_at_ms: i64,
-) -> Result<(), StoreError> {
+) -> Result<MigrationAudit, StoreError> {
     let value_json = serde_json::to_string(audit)?;
-    let mut transaction = pool.begin().await?;
+    let (mut transaction, version) = locked_schema(pool).await?;
+    if !(1..=SCHEMA_VERSION).contains(&version) {
+        return Err(changed_schema(version, 1));
+    }
+    let current: String = sqlx::query_scalar(
+        "SELECT value_json FROM history_state WHERE state_key = 'schemaMigration'",
+    )
+    .fetch_one(&mut *transaction)
+    .await?;
+    let existing: MigrationAudit = serde_json::from_str(&current)?;
+    if existing.report.vacuumed_at_ms.is_some() {
+        transaction.rollback().await?;
+        return Ok(existing);
+    }
+    if existing.started_at_ms != audit.started_at_ms
+        || existing.report.pre_image_path != audit.report.pre_image_path
+    {
+        return Err(StoreError::Validation(
+            "migration audit changed during VACUUM".into(),
+        ));
+    }
     write_migration_state(&mut transaction, audit, vacuumed_at_ms).await?;
     sqlx::query(
         r#"
         INSERT INTO app_events (occurred_at_ms, marker_type, label, details_json)
         SELECT ?, 'schemaMigrated', 'SQLite schema migrated from v0 to v1', ?
         WHERE NOT EXISTS (
-          SELECT 1 FROM app_events WHERE marker_type = 'schemaMigrated'
+          SELECT 1 FROM app_events WHERE marker_type = 'schemaMigrated' AND label = 'SQLite schema migrated from v0 to v1'
         )
         "#,
     )
@@ -3360,7 +3426,7 @@ async fn finish_migration_audit(
     .execute(&mut *transaction)
     .await?;
     transaction.commit().await?;
-    Ok(())
+    Ok(audit.clone())
 }
 
 fn current_time_ms() -> i64 {
@@ -3548,6 +3614,7 @@ mod tests {
 
         let error = apply_schema_groups(
             &pool,
+            0,
             &[
                 "CREATE TABLE partial_v2 (value INTEGER)",
                 "this is not valid SQLite",
@@ -3652,7 +3719,7 @@ mod tests {
     async fn fresh_v5_and_migrated_v4_sensor_table_shapes_are_identical() {
         // Break caught: fresh-v5 and v4→v5 DDL drift in order, nullability, or keys.
         let fresh = memory_pool().await;
-        apply_schema_groups(&fresh, &CREATE_SCHEMA_V5_SQL)
+        apply_schema_groups(&fresh, 0, &CREATE_SCHEMA_V5_SQL)
             .await
             .expect("fresh v5 schema");
         assert_eq!(
@@ -3664,7 +3731,7 @@ mod tests {
         );
 
         let migrated = memory_pool().await;
-        apply_schema_groups(&migrated, &CREATE_SCHEMA_V4_SQL)
+        apply_schema_groups(&migrated, 0, &CREATE_SCHEMA_V4_SQL)
             .await
             .expect("v4 schema");
         migrate_v4_to_v5(&migrated, 1_000)
@@ -3684,7 +3751,7 @@ mod tests {
     async fn v4_to_v5_keeps_all_existing_row_counts() {
         // Break caught: the additive migration rebuilds or deletes an existing history table.
         let pool = memory_pool().await;
-        apply_schema_groups(&pool, &CREATE_SCHEMA_V4_SQL)
+        apply_schema_groups(&pool, 0, &CREATE_SCHEMA_V4_SQL)
             .await
             .expect("v4 schema");
         sqlx::query(

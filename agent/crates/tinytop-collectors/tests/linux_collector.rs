@@ -978,8 +978,7 @@ fn live_swap_read_cost_on_this_host() {
     let mut scans = Vec::with_capacity(TICKS);
     let mut ticks = Vec::with_capacity(TICKS);
     for _ in 0..TICKS {
-        // A collection inside sysinfo's minimum CPU interval keeps the process
-        // table of the previous one, and would be timed without its refresh.
+        // Keep the minimum refresh delay outside the measured collection.
         std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         let started = Instant::now();
         collector.collect().expect("live collection");
