@@ -1,7 +1,7 @@
 # Find PackWatch peers on the local network
 
-**Status:** draft, 2027-01-01. Needs Michel's go. Nothing is built.
-**Dev mode:** production. Once approved, tasks run back to back.
+**Status:** Plan approved 2027-01-01. Blocked on P1C.
+**Dev mode:** production.
 **Depends on:** the native checks that still hold back 0.35.0 (P1C in the [mesh plan](2026-12-28-packwatch-mesh.md)).
 
 ## Why
@@ -27,7 +27,7 @@ Pairing two machines means finding each address and port, writing both into comm
 ## Design
 
 - Reuse `mdns-sd`, which `tinytop-link` already has as an optional, vetted dependency for finding a hub that moved. Put it behind a feature of its own, because the two searches have different purposes.
-- Service type `_tinytop-packwatch._tcp`. The host name in an mDNS record normally shows the machine's name. Use a random name for each run instead.
+- Service type `_tinytop-pack._tcp`. The host name in an mDNS record normally shows the machine's name. Use a random name for each run instead.
 - Check every address with `validate_endpoint` in `packwatch/mesh.rs`, which allows private and loopback addresses only. Show at most 32 candidates, and clean all text before it reaches a terminal.
 - Announce only on the interface that the listener uses, and stop when the listener stops.
 
@@ -47,7 +47,6 @@ Tasks run in this order.
 
 - **Being recognised.** The fingerprint stays the same, so someone on the network can recognise a machine over time. That is the price of marking known peers, and a reason to keep announcing off by default.
 
-## Decisions for Michel
+## Implementation decision
 
-1. Is it worth building for a handful of machines that are paired once? Suggested: last of the open plans.
-2. Windows with WSL: multicast may not cross between them. That isn't tested yet. If it doesn't, is the LAN alone enough? Suggested: yes.
+Use the 12-byte service label tinytop-pack with the default 15-byte mdns-sd limit. Test real registration and discovery with the default settings. A fingerprint prefix only suggests a match. Keep mutual manual verification mandatory and never update a saved address from an announcement. Qualify Windows and WSL separately.
