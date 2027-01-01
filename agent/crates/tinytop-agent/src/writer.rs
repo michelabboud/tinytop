@@ -1023,8 +1023,8 @@ async fn set_daily_checks(
         );
     }
     if state
-        .store
-        .set_daily_updates_enabled(choice.daily)
+        .updates
+        .set_daily(&state.store, choice.daily)
         .await
         .is_err()
     {
