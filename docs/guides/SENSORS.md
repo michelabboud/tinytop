@@ -16,7 +16,7 @@ requests the legacy reader. Remove that entry too to stop those reads.
 Drive temperatures follow the detail interval. The dashboard shows the
 capture time between readings. Select **Grouped** in Thermals to see
 **Drives**. Each channel has a separate history. The rolling status list
-uses the hottest channel for each drive. A hardware path identifies the
+uses the channel closest to or furthest beyond its critical limit for each drive. A hardware path identifies the
 slot, so a replacement in the same slot can share its predecessor's history.
 
 ## Fan speed and PWM

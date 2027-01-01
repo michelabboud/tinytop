@@ -420,6 +420,7 @@ pub(crate) struct AppState {
     pub(crate) alerts: Arc<AlertRuntime>,
     updates: Arc<crate::update::Checks>,
     pub(crate) latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
+    collection_poll_ms: u64,
     sampler_health: Arc<std::sync::Mutex<SamplerHealthState>>,
 }
 
@@ -787,6 +788,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         alerts: Arc::new(AlertRuntime::new()),
         updates: Arc::default(),
         latest_snapshot: Arc::new(latest_snapshot),
+        collection_poll_ms: options.poll_ms.max(250),
         sampler_health: Arc::new(std::sync::Mutex::new(SamplerHealthState::new(
             options.poll_ms,
         ))),
@@ -1339,6 +1341,17 @@ async fn latest_snapshot(State(state): State<AppState>) -> Result<Response, Serv
     if state.interfaces.redacts_commands() {
         redact_snapshot(Arc::make_mut(&mut snapshot));
     }
+    // Only the timestamped envelope may show slow readings. A previous raw
+    // snapshot may still be current when consent is withdrawn or the cache expires.
+    if snapshot
+        .sensors
+        .iter()
+        .any(|s| s.stable_id.starts_with("drive-"))
+    {
+        Arc::make_mut(&mut snapshot)
+            .sensors
+            .retain(|s| !s.stable_id.starts_with("drive-"));
+    }
     let drive_sample = state.recent_drive_sample();
     let envelope = SnapshotEnvelope {
         drive_sample,
@@ -1847,9 +1860,12 @@ pub(crate) async fn collect_and_store(state: &AppState) -> Result<HistorySample,
     })??;
     configure_collector_if_changed(state).await;
     match state.store.get_settings().await {
-        Ok(settings) => state
-            .alerts
-            .process_snapshot(&settings, &snapshot, captured_at_ms),
+        Ok(settings) => state.alerts.process_snapshot(
+            &settings,
+            &snapshot,
+            captured_at_ms,
+            state.collection_poll_ms,
+        ),
         Err(error) => eprintln!("tinytop: alerts skipped: cannot read settings: {error}"),
     }
     Ok(sample)
@@ -1908,7 +1924,9 @@ async fn configure_collector_if_changed(state: &AppState) {
             || current.filesystems_interval != desired.filesystems_interval
     }) {
         *state.drive_sample.lock().unwrap_or_else(|p| p.into_inner()) = DriveCache {
-            interval: desired.filesystems_interval,
+            interval: desired
+                .filesystems_interval
+                .max(Duration::from_millis(state.collection_poll_ms)),
             sample: None,
         };
     }
@@ -3340,6 +3358,7 @@ pub(crate) mod tests {
             alerts: Arc::new(AlertRuntime::new()),
             updates: Arc::default(),
             latest_snapshot: Arc::new(latest_snapshot),
+            collection_poll_ms: 1000,
             sampler_health: Arc::new(std::sync::Mutex::new(SamplerHealthState::new(
                 u64::try_from(settings.poll_interval_ms).unwrap_or(1_500),
             ))),
@@ -4978,12 +4997,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn slow_drive_sample_exports_once_and_expires() {
         let (_fixture, state) = test_state("drive-snapshot").await;
-        let sample = insert_fixture_snapshot(&state.store, 1_000).await;
+        let mut sample = insert_fixture_snapshot(&state.store, 1_000).await;
+        let mut sensors = synthetic_history_sensors(2);
+        sensors[0].stable_id = "drive-nvme-a-temp1".into();
+        sample.snapshot.sensors = sensors.clone();
         state
             .latest_snapshot
             .send_replace(Some(Arc::new(sample.snapshot)));
-        let mut sensors = synthetic_history_sensors(2);
-        sensors[0].stable_id = "drive-nvme-a-temp1".into();
         let config = CollectorConfig {
             drive_nvme: true,
             ..Default::default()
@@ -5012,6 +5032,8 @@ pub(crate) mod tests {
             .taken_at = Instant::now() - config.filesystems_interval;
         let (_, expired) = request_json(router(state), "/api/snapshot").await;
         assert!(expired.get("driveSample").is_none());
+        assert!(!expired["sensors"].to_string().contains("drive-nvme"));
+        assert_eq!(expired["sensors"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]

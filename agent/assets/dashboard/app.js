@@ -4647,8 +4647,9 @@ function syncRetentionLadderAvailability() {
   setHidden(elements.daemonRollupRetentionDaysDerived, !state.retentionLadderAvailable);
   setHidden(elements.otelSettingsGroup, !state.otelAvailable);
   setHidden(elements.thermalSettingsGroup, !state.thermalAvailable);
-  setHidden(elements.driveSettingsGroup, !state.thermalAvailable || !state.daemonSettings?.driveTemps);
-  setHidden(elements.fanSettingsGroup, !state.thermalAvailable || !state.daemonSettings?.fans);
+  const isLinux = state.lastSnapshot?.identity?.platform === "linux";
+  setHidden(elements.driveSettingsGroup, !isLinux || !state.thermalAvailable || !state.daemonSettings?.driveTemps);
+  setHidden(elements.fanSettingsGroup, !isLinux || !state.thermalAvailable || !state.daemonSettings?.fans);
   setHidden(elements.webhookSettingsGroup, !state.alertsAvailable);
   setHidden(elements.interfacesSettingsGroup, !state.interfacesAvailable);
   setHidden(elements.exportSettingsGroup, !state.exportAvailable);
@@ -5524,7 +5525,9 @@ async function fetchSnapshot() {
     const response = await fetch(apiPath("/api/snapshot"), { cache: "no-store" });
     if (!response.ok) throw new Error(`Snapshot failed with HTTP ${response.status}`);
     const snapshot = await response.json();
+    const platformChanged = state.lastSnapshot?.identity?.platform !== snapshot.identity?.platform;
     state.lastSnapshot = snapshot;
+    if (platformChanged) syncRetentionLadderAvailability();
     state.lastSnapshotAtMs = Date.now();
     if (snapshot?.sampler) {
       state.samplerHealth = snapshot.sampler;
