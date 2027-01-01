@@ -351,10 +351,15 @@
               </span>
               <button type="button" class="thermal-reset-peak-button" id="thermal-reset-peak-button">Reset peak</button>
             </div>
+            <p class="drive-capture" id="drive-capture" hidden></p>
             <div class="thermal-groups" id="thermal-groups"></div>
             <div class="thermal-expand-wrap" id="thermal-expand-wrap" hidden>
               <button type="button" class="mini-button secondary thermal-expand-button" id="thermal-expand-button"></button>
             </div>
+            <section class="fan-readings" id="fan-readings" aria-labelledby="fan-heading" hidden>
+              <h3 id="fan-heading">Fans and PWM</h3>
+              <div class="thermal-cards" id="fan-cards"></div>
+            </section>
           </div>
         </section>
 
@@ -1224,6 +1229,30 @@
                 <textarea id="daemon-thermal-extra-chips" placeholder="Comma- or newline-separated chip names"></textarea>
               </label>
               <p class="settings-help settings-runtime-note">coretemp and k10temp are built in. Add only trusted CPU chip names that match lowercase letters, numbers, or underscores.</p>
+            </fieldset>
+            <fieldset class="settings-group" id="drive-settings-group" hidden>
+              <legend>Drive temperatures · Linux</legend>
+              <label class="toggle-row">
+                <input id="daemon-drive-nvme" type="checkbox" role="switch" />
+                <span>NVMe temperatures</span>
+              </label>
+              <label class="toggle-row">
+                <input id="daemon-drive-sata" type="checkbox" role="switch" aria-describedby="drive-sata-note" />
+                <span>SATA temperatures</span>
+              </label>
+              <p class="settings-help settings-runtime-note" id="drive-sata-note">Drive readings use the detail interval. SATA needs the drivetemp module. Reading it may wake sleeping disks or delay spin-down. Remove drivetemp from Additional hwmon chips to stop legacy reads too.</p>
+            </fieldset>
+            <fieldset class="settings-group" id="fan-settings-group" hidden>
+              <legend>Fan speed and PWM · Linux</legend>
+              <label class="toggle-row">
+                <input id="daemon-fan-enabled" type="checkbox" role="switch" />
+                <span>Read fan speed and PWM duty</span>
+              </label>
+              <label class="settings-wide-field">
+                <span>Fan chips</span>
+                <textarea id="daemon-fan-chips" placeholder="For example, nct6798, amdgpu" aria-describedby="fan-chip-note"></textarea>
+              </label>
+              <p class="settings-help settings-runtime-note" id="fan-chip-note">Enter up to 16 hwmon chip names, separated by commas or new lines. Read-only monitoring never changes fan speed.</p>
             </fieldset>
             </div>
 

@@ -183,6 +183,10 @@ describe("tabbed settings shell", () => {
       daemonDiskCheckMinFreeGib: control("5"),
       daemonThermalEnabled: control("", true),
       daemonThermalExtraChips: control("cpu_thermal"),
+      daemonDriveNvme: control("", true),
+      daemonDriveSata: control("", false),
+      daemonFanEnabled: control("", true),
+      daemonFanChips: control("amdgpu, nct6798"),
     };
     const daemonSettings = {
       retentionHours: 72,
@@ -190,6 +194,8 @@ describe("tabbed settings shell", () => {
       retentionLadder: {},
       otel: { disabledMetrics: [] },
       thermal: { enabled: false, extraChips: [] },
+      driveTemps: { nvme: false, sata: true },
+      fans: { enabled: false, chips: [] },
       thresholds: {},
       enabledSections: {},
     };
@@ -226,6 +232,8 @@ describe("tabbed settings shell", () => {
       12,
     ) as () => Record<string, any>;
     const collected = collect();
+    expect(collected.driveTemps).toEqual({ nvme: true, sata: false });
+    expect(collected.fans).toEqual({ enabled: true, chips: ["amdgpu", "nct6798"] });
     expect(collected.retentionLadder.l1.keepDays).toBe(17);
     expect(collected.retentionLadder.l2.keepDays).toBe(45);
     expect(collected.thermal).toEqual({ enabled: true, extraChips: ["cpu_thermal"] });
