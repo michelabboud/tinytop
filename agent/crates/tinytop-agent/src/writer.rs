@@ -14,7 +14,9 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Query, RawQuery, Request, State, rejection::JsonRejection},
+    extract::{
+        ConnectInfo, DefaultBodyLimit, Query, RawQuery, Request, State, rejection::JsonRejection,
+    },
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -363,6 +365,40 @@ struct SnapshotEnvelope<'a> {
     #[serde(flatten)]
     snapshot: &'a SystemSnapshot,
     sampler: SamplerHealth,
+    #[serde(rename = "driveSample", skip_serializing_if = "Option::is_none")]
+    drive_sample: Option<DriveSample>,
+}
+
+/// A timestamped observation for consumers polling between detail ticks.
+/// History and alerts receive fresh channels only, at the sampling tick.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DriveSample {
+    pub(crate) captured_at_ms: i64,
+    pub(crate) sensors: Vec<tinytop_types::SensorReading>,
+    #[serde(skip)]
+    taken_at: Instant,
+}
+
+#[derive(Default)]
+struct DriveCache {
+    interval: Duration,
+    sample: Option<DriveSample>,
+}
+
+impl DriveSample {
+    fn fresh(sensors: &[tinytop_types::SensorReading], captured_at_ms: i64) -> Option<Self> {
+        let sensors: Vec<_> = sensors
+            .iter()
+            .filter(|s| s.stable_id.starts_with("drive-"))
+            .cloned()
+            .collect();
+        (!sensors.is_empty()).then(|| Self {
+            captured_at_ms,
+            sensors,
+            taken_at: Instant::now(),
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -370,6 +406,7 @@ pub(crate) struct AppState {
     pub(crate) collector: Arc<Mutex<NativeCollector>>,
     pub(crate) completed_captures: Arc<std::sync::Mutex<CaptureCompletion>>,
     collector_config: Arc<Mutex<Option<CollectorConfig>>>,
+    drive_sample: Arc<std::sync::Mutex<DriveCache>>,
     pub(crate) store: SqliteHistoryStore,
     dashboard_assets: DashboardAssets,
     pub(crate) daemon: DaemonMetadata,
@@ -381,7 +418,9 @@ pub(crate) struct AppState {
     settings_token: Arc<Result<SettingsToken, String>>,
     pub(crate) otel: Arc<Mutex<OtelStatus>>,
     pub(crate) alerts: Arc<AlertRuntime>,
+    updates: Arc<crate::update::Checks>,
     pub(crate) latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
+    collection_poll_ms: u64,
     sampler_health: Arc<std::sync::Mutex<SamplerHealthState>>,
 }
 
@@ -392,6 +431,20 @@ pub(crate) struct CaptureCompletion {
 }
 
 impl AppState {
+    fn pending_drive_sample(&self, exported: Option<i64>) -> Option<DriveSample> {
+        self.recent_drive_sample()
+            .filter(|sample| Some(sample.captured_at_ms) != exported)
+    }
+
+    pub(crate) fn recent_drive_sample(&self) -> Option<DriveSample> {
+        let cache = self.drive_sample.lock().unwrap_or_else(|p| p.into_inner());
+        cache
+            .sample
+            .as_ref()
+            .filter(|s| s.taken_at.elapsed() < cache.interval)
+            .cloned()
+    }
+
     pub(crate) fn is_mcp_enabled(&self) -> bool {
         self.interfaces.is_mcp_enabled()
     }
@@ -715,6 +768,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         collector: Arc::new(Mutex::new(NativeCollector::default())),
         completed_captures: Arc::new(std::sync::Mutex::new(CaptureCompletion::default())),
         collector_config: Arc::new(Mutex::new(None)),
+        drive_sample: Arc::default(),
         store,
         dashboard_assets: options.dashboard_assets.clone(),
         daemon: daemon_metadata(&options),
@@ -732,7 +786,9 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         settings_token: Arc::clone(&settings_token),
         otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
         alerts: Arc::new(AlertRuntime::new()),
+        updates: Arc::default(),
         latest_snapshot: Arc::new(latest_snapshot),
+        collection_poll_ms: options.poll_ms.max(250),
         sampler_health: Arc::new(std::sync::Mutex::new(SamplerHealthState::new(
             options.poll_ms,
         ))),
@@ -779,6 +835,12 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             shutdown_rx.clone(),
         ),
         spawn_auto_export_loop_with_shutdown(state.clone(), shutdown_rx.clone()),
+        tokio::spawn(
+            state
+                .updates
+                .clone()
+                .run(state.store.clone(), shutdown_rx.clone()),
+        ),
         crate::hub_link::spawn_with_collector(
             state.store.clone(),
             state.latest_snapshot.subscribe(),
@@ -815,9 +877,12 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             }
         }
 
-        axum::serve(listener, app)
-            .with_graceful_shutdown(stopped)
-            .await
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(stopped)
+        .await
     } else {
         println!("TinyTop Rust daemon running in headless mode (no dashboard listener bound)");
         println!("History database: {}", options.sqlite_url);
@@ -872,6 +937,16 @@ fn router(state: AppState) -> Router {
         )
         .route("/api/otel/metrics", get(get_otel_metrics))
         .route(
+            "/api/updates",
+            put(set_daily_checks)
+                .route_layer(needs_token.clone())
+                .get(update_status),
+        )
+        .route(
+            "/api/updates/check",
+            post(check_updates).route_layer(needs_token.clone()),
+        )
+        .route(
             "/api/alerts/test",
             post(post_alert_test).route_layer(needs_token.clone()),
         )
@@ -919,6 +994,64 @@ fn router(state: AppState) -> Router {
         ))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DailyChecks {
+    daily: bool,
+}
+
+fn update_error(status: StatusCode, message: &str) -> Response {
+    no_store((status, Json(json!({"error":message}))))
+}
+
+async fn update_status(State(state): State<AppState>) -> Response {
+    match state.updates.status(&state.store).await {
+        Ok(value) => no_store(Json(value)),
+        Err(error) => update_error(StatusCode::SERVICE_UNAVAILABLE, error),
+    }
+}
+
+async fn set_daily_checks(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(choice): Json<DailyChecks>,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return update_error(
+            StatusCode::FORBIDDEN,
+            "Change update checks from the local dashboard.",
+        );
+    }
+    if state
+        .updates
+        .set_daily(&state.store, choice.daily)
+        .await
+        .is_err()
+    {
+        return update_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Could not save update preferences.",
+        );
+    }
+    update_status(State(state)).await
+}
+
+async fn check_updates(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return update_error(
+            StatusCode::FORBIDDEN,
+            "Run update checks from the local dashboard.",
+        );
+    }
+    if let Err(error) = state.updates.check(&state.store, true).await {
+        return update_error(StatusCode::SERVICE_UNAVAILABLE, error);
+    }
+    update_status(State(state)).await
 }
 
 fn is_external_api_gated_path(path: &str) -> bool {
@@ -1208,7 +1341,20 @@ async fn latest_snapshot(State(state): State<AppState>) -> Result<Response, Serv
     if state.interfaces.redacts_commands() {
         redact_snapshot(Arc::make_mut(&mut snapshot));
     }
+    // Only the timestamped envelope may show slow readings. A previous raw
+    // snapshot may still be current when consent is withdrawn or the cache expires.
+    if snapshot
+        .sensors
+        .iter()
+        .any(|s| s.stable_id.starts_with("drive-"))
+    {
+        Arc::make_mut(&mut snapshot)
+            .sensors
+            .retain(|s| !s.stable_id.starts_with("drive-"));
+    }
+    let drive_sample = state.recent_drive_sample();
     let envelope = SnapshotEnvelope {
+        drive_sample,
         snapshot: snapshot.as_ref(),
         sampler: state.sampler_health_snapshot(),
     };
@@ -1678,6 +1824,13 @@ pub(crate) async fn collect_and_store(state: &AppState) -> Result<HistorySample,
     let (sample, snapshot, captured_at_ms) = tokio::spawn(async move {
         let snapshot = collector.collect()?;
         let captured_at_ms = now_ms()?;
+        if let Some(sample) = DriveSample::fresh(&snapshot.sensors, captured_at_ms) {
+            capture_state
+                .drive_sample
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .sample = Some(sample);
+        }
         capture_state
             .latest_snapshot
             .send_replace(Some(Arc::new(snapshot.clone())));
@@ -1707,9 +1860,12 @@ pub(crate) async fn collect_and_store(state: &AppState) -> Result<HistorySample,
     })??;
     configure_collector_if_changed(state).await;
     match state.store.get_settings().await {
-        Ok(settings) => state
-            .alerts
-            .process_snapshot(&settings, &snapshot, captured_at_ms),
+        Ok(settings) => state.alerts.process_snapshot(
+            &settings,
+            &snapshot,
+            captured_at_ms,
+            state.collection_poll_ms,
+        ),
         Err(error) => eprintln!("tinytop: alerts skipped: cannot read settings: {error}"),
     }
     Ok(sample)
@@ -1731,6 +1887,13 @@ pub(crate) fn collector_config_from(settings: &DashboardSettings) -> CollectorCo
         filesystems_interval,
         thermal_enabled: settings.thermal.enabled,
         thermal_extra_chips: settings.thermal.extra_chips.clone(),
+        drive_nvme: settings.drive_temps.nvme,
+        drive_sata: settings.drive_temps.sata,
+        fan_chips: if settings.fans.enabled {
+            settings.fans.chips.clone()
+        } else {
+            Vec::new()
+        },
         include_container_mounts: settings.filesystems.include_container_mounts,
     }
 }
@@ -1755,6 +1918,18 @@ async fn configure_collector_if_changed(state: &AppState) {
         return;
     }
     let mut collector = state.collector.lock().await;
+    if applied.as_ref().is_none_or(|current| {
+        current.drive_sata != desired.drive_sata
+            || current.drive_nvme != desired.drive_nvme
+            || current.filesystems_interval != desired.filesystems_interval
+    }) {
+        *state.drive_sample.lock().unwrap_or_else(|p| p.into_inner()) = DriveCache {
+            interval: desired
+                .filesystems_interval
+                .max(Duration::from_millis(state.collection_poll_ms)),
+            sample: None,
+        };
+    }
     collector.configure(desired.clone());
     *applied = Some(desired);
 }
@@ -1813,6 +1988,7 @@ async fn run_otel_export_loop(
     let latest_snapshot = state.latest_snapshot.subscribe();
     let mut pipeline: Option<OtelPipeline> = None;
     let mut schedule = OtelSchedule::default();
+    let mut exported_drive_ms = None;
     let mut last_warn_ms: Option<i64> = None;
 
     // Lock invariant: no `.await`, pipeline shutdown, or store call may run
@@ -1933,7 +2109,19 @@ async fn run_otel_export_loop(
         {
             let attempt_started_ms = now;
             schedule.mark_attempt(attempt_started_ms);
-            let result = current.collect_and_export(&snapshot, &settings).await;
+            // Sampling and OTLP clocks are independent. Never re-read a disk for an export.
+            let pending = state.pending_drive_sample(exported_drive_ms);
+            let drives = pending
+                .as_ref()
+                .map_or(&[][..], |sample| sample.sensors.as_slice());
+            let result = current
+                .collect_and_export(&snapshot, &settings, drives)
+                .await;
+            if result.is_ok()
+                && let Some(sample) = pending
+            {
+                exported_drive_ms = Some(sample.captured_at_ms);
+            }
             let completed_ms = now_ms().unwrap_or(attempt_started_ms);
             match result {
                 Ok(()) => {
@@ -3137,6 +3325,7 @@ pub(crate) mod tests {
             collector: Arc::new(Mutex::new(collector)),
             completed_captures: Arc::new(std::sync::Mutex::new(CaptureCompletion::default())),
             collector_config: Arc::new(Mutex::new(None)),
+            drive_sample: Arc::default(),
             store,
             dashboard_assets: DashboardAssets::Disabled,
             daemon: DaemonMetadata {
@@ -3167,7 +3356,9 @@ pub(crate) mod tests {
             interfaces: Arc::new(InterfaceRuntime::new(&settings, false, false)),
             otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
             alerts: Arc::new(AlertRuntime::new()),
+            updates: Arc::default(),
             latest_snapshot: Arc::new(latest_snapshot),
+            collection_poll_ms: 1000,
             sampler_health: Arc::new(std::sync::Mutex::new(SamplerHealthState::new(
                 u64::try_from(settings.poll_interval_ms).unwrap_or(1_500),
             ))),
@@ -4608,7 +4799,7 @@ pub(crate) mod tests {
         let metrics = body["metrics"]
             .as_array()
             .expect("metrics should be an array");
-        assert_eq!(metrics.len(), 17);
+        assert_eq!(metrics.len(), 21);
         assert_eq!(
             metrics
                 .iter()
@@ -4632,6 +4823,10 @@ pub(crate) mod tests {
                 "tinytop.disk.io.write_bytes_per_sec",
                 "tinytop.network.io.rx_bytes_per_sec",
                 "tinytop.network.io.tx_bytes_per_sec",
+                "hw.temperature",
+                "hw.gpu.utilization",
+                "hw.gpu.memory.utilization",
+                "hw.gpu.memory.usage",
             ]
         );
         for metric in metrics {
@@ -4670,7 +4865,7 @@ pub(crate) mod tests {
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        assert_eq!(flags.len(), 17);
+        assert_eq!(flags.len(), 21);
         for (name, is_disabled) in flags {
             assert_eq!(is_disabled, disabled.contains(&name), "{name}");
         }
@@ -4695,7 +4890,7 @@ pub(crate) mod tests {
         let metrics = body["metrics"]
             .as_array()
             .expect("metrics should be an array");
-        assert_eq!(metrics.len(), 17);
+        assert_eq!(metrics.len(), 21);
         assert!(
             metrics.iter().all(|metric| metric["disabled"] == false),
             "{body}"
@@ -4797,6 +4992,48 @@ pub(crate) mod tests {
             0
         );
         assert_eq!(state.store.stats().await.expect("stats").sample_count, 0);
+    }
+
+    #[tokio::test]
+    async fn slow_drive_sample_exports_once_and_expires() {
+        let (_fixture, state) = test_state("drive-snapshot").await;
+        let mut sample = insert_fixture_snapshot(&state.store, 1_000).await;
+        let mut sensors = synthetic_history_sensors(2);
+        sensors[0].stable_id = "drive-nvme-a-temp1".into();
+        sample.snapshot.sensors = sensors.clone();
+        state
+            .latest_snapshot
+            .send_replace(Some(Arc::new(sample.snapshot)));
+        let config = CollectorConfig {
+            drive_nvme: true,
+            ..Default::default()
+        };
+        *state.collector_config.lock().await = Some(config.clone());
+        *state.drive_sample.lock().unwrap() = DriveCache {
+            interval: config.filesystems_interval,
+            sample: DriveSample::fresh(&sensors, 900),
+        };
+        let (_, live) = request_json(router(state.clone()), "/api/snapshot").await;
+        assert_eq!(
+            state.pending_drive_sample(None).unwrap().captured_at_ms,
+            900
+        );
+        assert!(state.pending_drive_sample(Some(900)).is_none());
+        assert_eq!(live["driveSample"]["capturedAtMs"], 900);
+        assert_eq!(live["driveSample"]["sensors"].as_array().unwrap().len(), 1);
+        assert!(!live["sensors"].to_string().contains("drive-nvme"));
+        state
+            .drive_sample
+            .lock()
+            .unwrap()
+            .sample
+            .as_mut()
+            .unwrap()
+            .taken_at = Instant::now() - config.filesystems_interval;
+        let (_, expired) = request_json(router(state), "/api/snapshot").await;
+        assert!(expired.get("driveSample").is_none());
+        assert!(!expired["sensors"].to_string().contains("drive-nvme"));
+        assert_eq!(expired["sensors"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -5954,6 +6191,47 @@ pub(crate) mod tests {
             let (status, body) = request_json(router(state.clone()), uri).await;
             assert_eq!(status, StatusCode::OK, "{uri}: {body}");
         }
+    }
+
+    #[tokio::test]
+    async fn update_checks_require_local_operator_and_token() {
+        let (_fixture, state) = test_state("update-local").await;
+        for (method, path) in [("PUT", "/api/updates"), ("POST", "/api/updates/check")] {
+            for (peer, token, expected) in [
+                ("127.0.0.1:1234", "", StatusCode::UNAUTHORIZED),
+                ("192.0.2.1:1234", TEST_SETTINGS_TOKEN, StatusCode::FORBIDDEN),
+            ] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(SETTINGS_TOKEN_HEADER, token)
+                    .body(Body::from(r#"{"daily":true}"#))
+                    .unwrap();
+                let response = router(state.clone()).oneshot(request).await.unwrap();
+                assert_eq!(response.status(), expected);
+            }
+        }
+        assert!(!state.store.daily_updates_enabled().await.unwrap());
+        let request = Request::builder()
+            .method("PUT")
+            .uri("/api/updates")
+            .extension(ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>().unwrap()))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
+            .body(Body::from(r#"{"daily":true}"#))
+            .unwrap();
+        assert_eq!(
+            router(state.clone())
+                .oneshot(request)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert!(state.store.daily_updates_enabled().await.unwrap());
+        state.store.close().await.unwrap();
     }
 
     #[tokio::test]

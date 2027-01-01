@@ -37,7 +37,7 @@ pub struct MetricDescriptor {
     pub semantic_convention: bool,
 }
 
-pub const METRIC_REGISTRY: [MetricDescriptor; 17] = [
+pub const METRIC_REGISTRY: [MetricDescriptor; 21] = [
     MetricDescriptor {
         name: "system.cpu.utilization",
         unit: "1",
@@ -156,6 +156,34 @@ pub const METRIC_REGISTRY: [MetricDescriptor; 17] = [
         family: "network_io",
         description: "Aggregate non-loopback network transmit throughput in bytes per second.",
         semantic_convention: false,
+    },
+    MetricDescriptor {
+        name: "hw.temperature",
+        unit: "Cel",
+        family: "hardware",
+        description: "Temperature by chip, channel or graphics adapter.",
+        semantic_convention: true,
+    },
+    MetricDescriptor {
+        name: "hw.gpu.utilization",
+        unit: "1",
+        family: "hardware",
+        description: "Fraction of graphics processing capacity in use.",
+        semantic_convention: true,
+    },
+    MetricDescriptor {
+        name: "hw.gpu.memory.utilization",
+        unit: "1",
+        family: "hardware",
+        description: "Fraction of graphics memory in use.",
+        semantic_convention: true,
+    },
+    MetricDescriptor {
+        name: "hw.gpu.memory.usage",
+        unit: "By",
+        family: "hardware",
+        description: "Graphics memory in use in bytes.",
+        semantic_convention: true,
     },
 ];
 
@@ -384,6 +412,10 @@ impl MetricReader for SharedManualReader {
 
 #[derive(Debug)]
 struct Instruments {
+    gpu_bytes: Gauge<u64>,
+    gpu_ratio: Gauge<f64>,
+    gpu_busy: Gauge<f64>,
+    temperature: Gauge<f64>,
     cpu_utilization: Gauge<f64>,
     memory_utilization: Gauge<f64>,
     memory_usage: Gauge<u64>,
@@ -424,6 +456,22 @@ impl Instruments {
         let network_io_rx = descriptor("tinytop.network.io.rx_bytes_per_sec");
         let network_io_tx = descriptor("tinytop.network.io.tx_bytes_per_sec");
         Self {
+            temperature: meter
+                .f64_gauge("hw.temperature")
+                .with_unit(descriptor("hw.temperature").unit)
+                .build(),
+            gpu_busy: meter
+                .f64_gauge("hw.gpu.utilization")
+                .with_unit(descriptor("hw.gpu.utilization").unit)
+                .build(),
+            gpu_ratio: meter
+                .f64_gauge("hw.gpu.memory.utilization")
+                .with_unit(descriptor("hw.gpu.memory.utilization").unit)
+                .build(),
+            gpu_bytes: meter
+                .u64_gauge("hw.gpu.memory.usage")
+                .with_unit(descriptor("hw.gpu.memory.usage").unit)
+                .build(),
             cpu_utilization: meter
                 .f64_gauge(cpu_utilization.name)
                 .with_unit(cpu_utilization.unit)
@@ -559,7 +607,102 @@ fn fixed_resource(settings: &OtelSettings, hostname: &str) -> Resource {
         .build()
 }
 
+const MAX_SENSOR_POINTS: usize = 32;
+const MAX_GPU_DEVICES: usize = 8;
+
+fn hardware_sensor_id(key: &str) -> String {
+    if key.starts_with("hwmon-") || key.starts_with("drive-") {
+        format!("sensor:{key}")
+    } else {
+        // Platform IDs can be derived from a display label or device path.
+        format!("sensor:{}", crate::exporter::sha256_hex(key.as_bytes()))
+    }
+}
+
+fn sensor_key(sensor: &tinytop_store::SensorReading, all: bool) -> &str {
+    let id = sensor.stable_id.as_str();
+    if all {
+        return id;
+    }
+    if id.starts_with("hwmon-") || id.starts_with("drive-") {
+        return id.rsplit_once("-temp").map_or(id, |(chip, _)| chip);
+    }
+    &sensor.chip
+}
+
 impl OtelPipeline {
+    fn record_hardware(
+        &self,
+        snapshot: &SystemSnapshot,
+        disabled: &HashSet<&str>,
+        all: bool,
+        drives: &[tinytop_store::SensorReading],
+    ) {
+        use std::collections::BTreeMap;
+        let emit_temp = !disabled.contains("hw.temperature");
+        if emit_temp {
+            let mut readings = BTreeMap::<&str, f64>::new();
+            for sensor in snapshot
+                .sensors
+                .iter()
+                .filter(|s| !s.stable_id.starts_with("drive-"))
+                .chain(drives)
+            {
+                if sensor.kind != tinytop_store::SensorKind::Temp || !sensor.value.is_finite() {
+                    continue;
+                }
+                let key = sensor_key(sensor, all);
+                if key.is_empty() {
+                    continue;
+                }
+                readings
+                    .entry(key)
+                    .and_modify(|v| *v = v.max(sensor.value))
+                    .or_insert(sensor.value);
+                if readings.len() > MAX_SENSOR_POINTS {
+                    readings.pop_last();
+                }
+            }
+            for (key, value) in readings {
+                self.instruments
+                    .temperature
+                    .record(value, &[KeyValue::new("hw.id", hardware_sensor_id(key))]);
+            }
+        }
+        let mut adapters = snapshot
+            .gpus
+            .iter()
+            .filter(|gpu| !gpu.id.is_empty())
+            .collect::<Vec<_>>();
+        adapters.sort_by_key(|g| &g.id);
+        adapters.dedup_by_key(|g| &g.id);
+        for gpu in adapters.into_iter().take(MAX_GPU_DEVICES) {
+            let attrs = [KeyValue::new("hw.id", format!("gpu:{}", gpu.id))];
+            if emit_temp && let Some(temp) = gpu.temperature_c.filter(|v| v.is_finite()) {
+                self.instruments.temperature.record(temp, &attrs);
+            }
+            if !disabled.contains("hw.gpu.utilization")
+                && let Some(busy) = gpu.busy_percent.filter(|v| (0.0..=100.0).contains(v))
+            {
+                self.instruments.gpu_busy.record(busy / 100.0, &attrs);
+            }
+            if let Some(used) = gpu.memory_used_bytes {
+                if !disabled.contains("hw.gpu.memory.usage") {
+                    self.instruments.gpu_bytes.record(used, &attrs);
+                }
+                if !disabled.contains("hw.gpu.memory.utilization")
+                    && let Some(total) = gpu
+                        .memory_total_bytes
+                        .filter(|&total| total > 0 && used <= total)
+                {
+                    self.instruments
+                        .gpu_ratio
+                        .record(used as f64 / total as f64, &attrs);
+                }
+            }
+        }
+    }
+
     fn record_snapshot(&self, snapshot: &SystemSnapshot, disabled: &HashSet<&str>) {
         if !disabled.contains(descriptor("system.cpu.utilization").name) {
             self.instruments
@@ -719,6 +862,7 @@ impl OtelPipeline {
         &self,
         snapshot: &SystemSnapshot,
         settings: &OtelSettings,
+        drives: &[tinytop_store::SensorReading],
     ) -> Result<(), String> {
         let disabled = settings
             .disabled_metrics
@@ -726,6 +870,7 @@ impl OtelPipeline {
             .map(String::as_str)
             .collect::<HashSet<_>>();
         self.record_snapshot(snapshot, &disabled);
+        self.record_hardware(snapshot, &disabled, settings.all_sensors, drives);
         let metrics = self.collect()?;
         self.exporter
             .export(&metrics)
@@ -923,8 +1068,16 @@ mod tests {
     }
 
     async fn capture_export(
+        settings: OtelSettings,
+        headers: HashMap<String, String>,
+    ) -> CapturedExport {
+        capture_snapshot(settings, headers, fixture_snapshot()).await
+    }
+
+    async fn capture_snapshot(
         mut settings: OtelSettings,
         headers: HashMap<String, String>,
+        snapshot: SystemSnapshot,
     ) -> CapturedExport {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -949,7 +1102,7 @@ mod tests {
             .expect("receiver pipeline should build");
 
         pipeline
-            .collect_and_export(&fixture_snapshot(), &settings)
+            .collect_and_export(&snapshot, &settings, &[])
             .await
             .expect("loopback receiver should accept one export");
         let (headers, body) = receiver.await.expect("receiver should capture one request");
@@ -980,6 +1133,128 @@ mod tests {
             .any(|window| window == value.as_bytes())
     }
 
+    fn sample_temp(id: &str, value: f64) -> tinytop_store::SensorReading {
+        tinytop_store::SensorReading {
+            stable_id: id.into(),
+            chip: "adapter".into(),
+            label: "private-label".into(),
+            kind: tinytop_store::SensorKind::Temp,
+            value,
+            max: None,
+            crit: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn platform_channel_labels_do_not_enter_hardware_attributes() {
+        let mut sample = fixture_snapshot();
+        sample.sensors = vec![sample_temp("windows_sensors:private_label", 46.0)];
+        let out = capture_snapshot(
+            OtelSettings {
+                all_sensors: true,
+                ..Default::default()
+            },
+            HashMap::new(),
+            sample,
+        )
+        .await;
+        assert_eq!(first_f64_value(&out.request, "hw.temperature"), 46.0);
+        assert!(!request_body_contains(&out.body, "private_label"));
+    }
+
+    #[tokio::test]
+    async fn hardware_hottest_per_device_uses_stable_identity_and_respects_disabled_metrics() {
+        let mut s = fixture_snapshot();
+        s.sensors = vec![
+            sample_temp("hwmon-test-0-temp1", 40.0),
+            sample_temp("hwmon-test-0-temp2", 54.0),
+            tinytop_store::SensorReading {
+                kind: tinytop_store::SensorKind::Fan,
+                ..sample_temp("fan1", 1800.0)
+            },
+        ];
+        s.gpus = vec![tinytop_types::GpuSnapshot {
+            id: "pci-0".into(),
+            vendor: "vendor".into(),
+            name: "private-label".into(),
+            driver: "driver".into(),
+            busy_percent: Some(0.0),
+            memory_used_bytes: Some(32),
+            memory_total_bytes: Some(128),
+            temperature_c: None,
+        }];
+        let out = capture_snapshot(OtelSettings::default(), HashMap::new(), s.clone()).await;
+        assert_eq!(first_f64_value(&out.request, "hw.temperature"), 54.0);
+        assert_eq!(
+            metric_attribute_maps(&out.request, "hw.temperature"),
+            vec![BTreeMap::from([(
+                "hw.id".into(),
+                "sensor:hwmon-test-0".into()
+            )])]
+        );
+        assert_eq!(first_f64_value(&out.request, "hw.gpu.utilization"), 0.0);
+        assert_eq!(
+            first_f64_value(&out.request, "hw.gpu.memory.utilization"),
+            0.25
+        );
+        assert_eq!(metric(&out.request, "hw.gpu.memory.usage").unit, "By");
+        assert!(!request_body_contains(&out.body, "private-label"));
+        s.gpus[0].memory_total_bytes = Some(0);
+        s.gpus[0].busy_percent = None;
+        let out = capture_snapshot(
+            OtelSettings {
+                disabled_metrics: vec!["hw.temperature".into(), "hw.gpu.memory.usage".into()],
+                ..Default::default()
+            },
+            HashMap::new(),
+            s,
+        )
+        .await;
+        assert!(
+            !sorted_metric_names(&out.request)
+                .iter()
+                .any(|n| n.starts_with("hw."))
+        );
+    }
+
+    #[tokio::test]
+    async fn hardware_limits_survive_reordering_and_individual_channel_selection() {
+        let mut s = fixture_snapshot();
+        s.sensors = (0..60)
+            .map(|i| sample_temp(&format!("hwmon-test-0-temp{i:02}"), 60.0))
+            .collect();
+        s.gpus = (0..12)
+            .map(|i| tinytop_types::GpuSnapshot {
+                id: format!("pci-{i:02}"),
+                vendor: "vendor".into(),
+                name: "GPU".into(),
+                driver: "driver".into(),
+                busy_percent: Some(50.0),
+                memory_used_bytes: Some(0),
+                memory_total_bytes: Some(16),
+                temperature_c: Some(43.0),
+            })
+            .collect();
+        let settings = OtelSettings {
+            all_sensors: true,
+            ..Default::default()
+        };
+        let out = capture_snapshot(settings.clone(), HashMap::new(), s.clone()).await;
+        s.gpus.reverse();
+        s.sensors.reverse();
+        let reversed = capture_snapshot(settings, HashMap::new(), s).await;
+        for (name, count) in [
+            ("hw.temperature", 40),
+            ("hw.gpu.memory.utilization", 8),
+            ("hw.gpu.utilization", 8),
+            ("hw.gpu.memory.usage", 8),
+        ] {
+            let ids = metric_attribute_maps(&out.request, name);
+            assert_eq!(ids.len(), count);
+            assert_eq!(ids, metric_attribute_maps(&reversed.request, name));
+        }
+    }
+
     #[test]
     fn metric_registry_is_complete_unique_and_well_formed() {
         // Keep this count beside the complete field list so adding or removing an
@@ -988,7 +1263,7 @@ mod tests {
         // paging_utilization, load_average_1m, load_average_5m, load_average_15m,
         // filesystem_utilization, filesystem_usage, load_percent, pressure_some,
         // pressure_full.
-        assert_eq!(METRIC_REGISTRY.len(), 17);
+        assert_eq!(METRIC_REGISTRY.len(), 21);
 
         let names = METRIC_REGISTRY
             .iter()
@@ -1025,6 +1300,7 @@ mod tests {
                         | "load"
                         | "disk_io"
                         | "network_io"
+                        | "hardware"
                 ),
                 "metric {} has an unsupported family {}",
                 metric.name,
@@ -1047,6 +1323,10 @@ mod tests {
         assert_eq!(
             units,
             BTreeMap::from([
+                ("hw.temperature", "Cel"),
+                ("hw.gpu.utilization", "1"),
+                ("hw.gpu.memory.utilization", "1"),
+                ("hw.gpu.memory.usage", "By"),
                 ("system.cpu.load_average.15m", "{thread}"),
                 ("system.cpu.load_average.1m", "{thread}"),
                 ("system.cpu.load_average.5m", "{thread}"),
@@ -1075,6 +1355,10 @@ mod tests {
         assert_eq!(
             semantic_names,
             std::collections::BTreeSet::from([
+                "hw.gpu.utilization",
+                "hw.gpu.memory.utilization",
+                "hw.gpu.memory.usage",
+                "hw.temperature",
                 "system.cpu.load_average.15m",
                 "system.cpu.load_average.1m",
                 "system.cpu.load_average.5m",
@@ -1527,8 +1811,9 @@ mod tests {
         let (_fixture, state) = crate::writer::tests::test_state("otel-failure-collection").await;
         let snapshot = fixture_snapshot();
 
-        let (failure, collections) =
-            tokio::join!(pipeline.collect_and_export(&snapshot, &settings), async {
+        let (failure, collections) = tokio::join!(
+            pipeline.collect_and_export(&snapshot, &settings, &[]),
+            async {
                 crate::writer::collect_and_store(&state)
                     .await
                     .expect("first collection should complete");
@@ -1539,7 +1824,8 @@ mod tests {
                     .stats()
                     .await
                     .expect("store stats should read")
-            });
+            }
+        );
 
         let failure = failure.expect_err("port 1 should refuse the export");
         let mut status = OtelStatus::from_settings(&settings);
@@ -1603,7 +1889,7 @@ mod tests {
         let ((failure, export_resolved), (second_collection_completed, stats)) = tokio::join!(
             async {
                 let failure = pipeline
-                    .collect_and_export(&fixture_snapshot(), &settings)
+                    .collect_and_export(&fixture_snapshot(), &settings, &[])
                     .await;
                 (failure, Instant::now())
             },

@@ -37,3 +37,9 @@ Original findings stay here with their dispositions. See the [0.34.0 release evi
 - 2026-12-25 · PR #3 review 2026-12-25 (minor 16) · `tinytop --llm-guide` and `skills/tinytop/SKILL.md` do not mention `tinytop hub` · released in 0.34.0, CLI and embedded instructions updated
 - 2026-12-25 · PR #3 review 2026-12-25, fix lane · While a hub refuses all history, the machine holds on to its first minute; if three or more minutes in a row are really damaged on the machine, its history waits until they are older than the hub keeps, or until it joins again · open, accepted: losing history without a word is worse
 - 2026-12-25 · hub review M-7, fix lane · When this computer's clock is set back, new samples fall into minutes that were already sent and are not sent again · released in 0.34.0. Commit barrier and persistent replay, ADRs 0057 and 0058. Changes entirely while stopped remain undetectable
+
+## 2027-01-01 · Follow-up to the monitoring plans
+
+- Validate SATA sampling on sleeping hardware and power measurements on a board with readable power channels.
+- Measure mixed-device history under late inserts and pruning before adopting a migration.
+- Keep installation dependent on verifiable provenance and recovery drills. Keep discovery dependent on P1C. Revisit the optional URL prefix with the next routing change.

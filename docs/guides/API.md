@@ -162,7 +162,19 @@ Legacy Bun response:
 }
 ```
 
+### Release checks
+
+See [update checks](UPDATES.md) for the read-only `GET /api/updates` cache,
+the local token-protected `POST /api/updates/check` request and `PUT /api/updates`
+preference. Settings import cannot enable daily checks.
+
 ### GET /api/snapshot
+
+An optional `driveSample` contains `capturedAtMs` and `sensors`. Use this time
+for the slow NVMe and SATA channels. They disappear when disabled or stale.
+Fast sensors have kind `temp` (°C), `fan` (RPM) or `pwm` (raw 0 through 255).
+A missing channel has no reading. Zero fan speed is a valid observation.
+
 
 Returns the latest `SystemSnapshot`. The Rust daemon answers from the collection task's latest in-memory value; before the first collection it returns HTTP `503` with `{"error":"no snapshot yet"}` (the daemon normally collects once before binding). In Bun split mode it proxies to collector `/snapshot/latest`.
 
@@ -331,6 +343,8 @@ Response:
     "sampleHeartbeatMinutes": 15
   },
   "thermal": { "enabled": false, "extraChips": [] },
+  "driveTemps": { "nvme": false, "sata": false },
+  "fans": { "enabled": false, "chips": [] },
   "otel": {
     "enabled": false,
     "endpoint": "http://127.0.0.1:4318/v1/metrics",
@@ -376,9 +390,7 @@ Response:
 `otel.disabledMetrics` is a list of metric names that the Rust daemon does not record or export. It accepts at most 64 unique entries; each must be 1–128 characters matching `^[a-z][a-z0-9._]*$`. An unknown but well-formed name is accepted and preserved so configuration documents can round-trip between different TinyTop versions. An absent `disabledMetrics` key defaults to an empty list, so all metrics are exported.
 
 Each `thermal.extraChips` entry must match `^[a-z0-9_]{1,32}$`. The reserved
-names `amdgpu`, `i915`, and `nvme` are rejected because those temperatures have
-dedicated GPU or later disk-temperature surfaces; validation returns
-`thermal.extraChips must not name a chip already reported elsewhere: amdgpu, i915, nvme`.
+names `amdgpu` and `i915` belong to GPU telemetry. Use `driveTemps.nvme` for NVMe temperatures. Fans can be enabled independently for selected chips.
 
 ### GET /api/packwatch
 
@@ -399,6 +411,13 @@ Example:
 ```bash
 curl -fsS http://127.0.0.1:4274/api/otel/metrics
 ```
+
+Hardware gauges identify devices with `hw.id`. Temperatures use the hottest
+reading per chip or drive slot. Set `otel.allSensors` to true for individual
+channels. Both modes cap sensor readings at 32 and adapters at eight in
+stable ID order. The four hardware metrics add at most 64 points per export.
+GPU memory usage is an instantaneous byte gauge, unlike the convention's
+UpDownCounter. Missing values and undefined ratios produce no point.
 
 Default response:
 
@@ -507,6 +526,70 @@ Default response:
       "family": "pressure",
       "description": "Ten-second Linux PSI full-stall percentage by resource.",
       "semanticConvention": false,
+      "disabled": false
+    },
+    {
+      "name": "tinytop.disk.io.read_bytes_per_sec",
+      "unit": "By/s",
+      "family": "disk_io",
+      "description": "Aggregate whole-disk read throughput in bytes per second.",
+      "semanticConvention": false,
+      "disabled": false
+    },
+    {
+      "name": "tinytop.disk.io.write_bytes_per_sec",
+      "unit": "By/s",
+      "family": "disk_io",
+      "description": "Aggregate whole-disk write throughput in bytes per second.",
+      "semanticConvention": false,
+      "disabled": false
+    },
+    {
+      "name": "tinytop.network.io.rx_bytes_per_sec",
+      "unit": "By/s",
+      "family": "network_io",
+      "description": "Aggregate non-loopback network receive throughput in bytes per second.",
+      "semanticConvention": false,
+      "disabled": false
+    },
+    {
+      "name": "tinytop.network.io.tx_bytes_per_sec",
+      "unit": "By/s",
+      "family": "network_io",
+      "description": "Aggregate non-loopback network transmit throughput in bytes per second.",
+      "semanticConvention": false,
+      "disabled": false
+    },
+    {
+      "name": "hw.temperature",
+      "unit": "Cel",
+      "family": "hardware",
+      "description": "Temperature by chip, channel or graphics adapter.",
+      "semanticConvention": true,
+      "disabled": false
+    },
+    {
+      "name": "hw.gpu.utilization",
+      "unit": "1",
+      "family": "hardware",
+      "description": "Fraction of graphics processing capacity in use.",
+      "semanticConvention": true,
+      "disabled": false
+    },
+    {
+      "name": "hw.gpu.memory.utilization",
+      "unit": "1",
+      "family": "hardware",
+      "description": "Fraction of graphics memory in use.",
+      "semanticConvention": true,
+      "disabled": false
+    },
+    {
+      "name": "hw.gpu.memory.usage",
+      "unit": "By",
+      "family": "hardware",
+      "description": "Graphics memory in use in bytes.",
+      "semanticConvention": true,
       "disabled": false
     }
   ],
@@ -668,7 +751,7 @@ Every row has `capturedAtMs`, `id`, `vendor`, `name`, and `driver`. `busyPercent
 
 ### GET /api/history/sensors
 
-Rust daemon endpoint for stored hardware sensor readings. It accepts inclusive `sinceMs` / `untilMs`, `limit` from `1` through `10000` (default `120`), and optional `sensor` as an exact `stableId` match. Snake-case time aliases are also accepted. `limit` counts readings, not ticks, and keeps the newest; results are ordered oldest first. The list is empty unless thermals are, or have been, enabled.
+Rust daemon endpoint for stored hardware sensor readings. It accepts inclusive `sinceMs` / `untilMs`, `limit` from `1` through `10000` (default `120`), and optional `sensor` as an exact `stableId` match. Snake-case time aliases are also accepted. `limit` counts readings, not ticks, and keeps the newest; results are ordered oldest first. Any enabled sensor source can contribute rows, including independently enabled drives and fans.
 
 ```bash
 curl -fsS 'http://127.0.0.1:4274/api/history/sensors?sensor=hwmon-coretemp-0-temp1&limit=1'
@@ -850,7 +933,7 @@ tinytop token --header | curl -fsS -X POST http://127.0.0.1:4274/api/alerts/test
 | `400` | `{ "error": "alerts.webhookUrl must be an http:// or https:// URL ... save a valid URL first" }` |
 | `502` | `{ "ok": false, "error": "webhook returned HTTP 500" }` — the error never contains the URL or a header value |
 
-Delivery has a 3 s connect and 5 s total timeout and does not follow redirects. A critical/recovery message has the same JSON shape: `source`, `kind` (`critical`, `recovery`, `test`), `metric` (`cpu`, `memory`, `disk`, `load`, `pressure`, `temperature`), `value`, `threshold`, `unit` (`%` or `°C`, absent in a test message), `host`, `timestampMs`, `message` and `text` (a copy of `message` for chat-style receivers). `disk` and `temperature` messages also carry `resource` (the mount, chip or GPU), and `temperature` messages from a chip carry `sensor` (the label of its hottest sensor). Every disk and chip has its own streak, cooldown and recovery. `alerts.disks` (default `true`) and `alerts.temperature` (default `false`) switch these two on and off (ADR 0047).
+Delivery has a 3 s connect and 5 s total timeout and does not follow redirects. A critical/recovery message has the same JSON shape: `source`, `kind` (`critical`, `recovery`, `test`), `metric` (`cpu`, `memory`, `disk`, `load`, `pressure`, `temperature`), `value`, `threshold`, `unit` (`%` or `°C`, absent in a test message), `host`, `timestampMs`, `message` and `text` (a copy of `message` for chat-style receivers). `disk` and `temperature` messages also carry `resource` (the mount, drive slot, chip or GPU), and `temperature` messages from a chip carry `sensor` (the channel with the least critical headroom). Every disk, drive slot and chip has its own streak, cooldown and recovery. `alerts.disks` (default `true`) and `alerts.temperature` (default `false`) switch these two on and off (ADR 0047).
 
 ### CLI: `db stats --json`
 

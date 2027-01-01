@@ -36,6 +36,7 @@ mod redact;
 mod service;
 mod settings_token;
 mod skill;
+mod update;
 mod writer;
 
 const DEFAULT_HOST: &str = "127.0.0.1";
@@ -115,6 +116,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "mode" => run_mode_cmd(rest).await,
         "export" => run_export_cmd(rest).await,
         "token" => run_token_cmd(rest),
+        "update" => update::cli(rest).await,
         "hub" => hub_cmd::run(rest).await,
         "packwatch" => packwatch::cli(rest).await.map_err(Into::into),
         "mcp" => run_mcp(rest).await,

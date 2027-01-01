@@ -606,6 +606,20 @@ pub fn restart_if_installed() -> Result<Option<String>, Box<dyn std::error::Erro
     }
 }
 
+#[cfg(target_os = "linux")]
+fn sata_hint(sys: &Path) -> Option<&'static str> {
+    if sys.join("module/drivetemp").is_dir() {
+        return None;
+    }
+    // NVMe and virtual SCSI disks alone do not require drivetemp.
+    std::fs::read_dir(sys.join("block")).ok()?.flatten().any(|entry|{
+        entry.path().join("device").canonicalize().is_ok_and(|device| {
+            device.ancestors().filter_map(|p|p.file_name()?.to_str()).any(|name|
+                name.strip_prefix("ata").is_some_and(|n| !n.is_empty() && n.bytes().all(|b|b.is_ascii_digit())))
+        })
+    }).then_some("SATA disk detected. To expose temperatures, load the driver with sudo modprobe drivetemp. Reading temperatures can delay spin-down.")
+}
+
 /// Runs `tinytop status` / `tinytop doctor` directly from the Rust binary.
 pub async fn run_status(
     host: &str,
@@ -667,6 +681,10 @@ pub async fn run_status(
     } else {
         None
     };
+    #[cfg(target_os = "linux")]
+    let drive_hint = sata_hint(Path::new("/sys"));
+    #[cfg(not(target_os = "linux"))]
+    let drive_hint: Option<&str> = None;
     let persisted_mode = persisted_settings
         .as_ref()
         .map(|s| s.mode.as_str())
@@ -729,6 +747,7 @@ pub async fn run_status(
                 "dashboardUrl": base_url,
                 "mcpUrl": mcp_url,
                 "daemon": daemon_json,
+                "sataTemperatureHint": drive_hint,
                 "export": export_json,
                 "sqlite": {
                     "path": db_display,
@@ -760,6 +779,9 @@ pub async fn run_status(
         help::paint("Mode:         ", help::DIM, color),
         help::paint(persisted_mode, help::COMMAND, color)
     );
+    if let Some(hint) = drive_hint {
+        println!("{hint}");
+    }
     if persisted_mode != "headless" {
         println!(
             "{} {}",
@@ -858,6 +880,26 @@ pub async fn run_status(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sata_doctor_only_recommends_missing_driver_on_ata_devices() {
+        let sys = std::env::temp_dir().join(format!("tinytop-sata-doctor-{}", std::process::id()));
+        std::fs::create_dir(&sys).unwrap();
+        std::fs::create_dir_all(sys.join("block/vda/device")).unwrap();
+        assert!(super::sata_hint(&sys).is_none());
+        std::fs::create_dir_all(sys.join("block/sda")).unwrap();
+        std::fs::create_dir_all(sys.join("ata5/host0")).unwrap();
+        std::os::unix::fs::symlink(sys.join("ata5/host0"), sys.join("block/sda/device")).unwrap();
+        assert!(
+            super::sata_hint(&sys)
+                .unwrap()
+                .contains("modprobe drivetemp")
+        );
+        std::fs::create_dir_all(sys.join("module/drivetemp")).unwrap();
+        assert!(super::sata_hint(&sys).is_none());
+        std::fs::remove_dir_all(&sys).unwrap();
+    }
+
     use super::*;
 
     #[test]

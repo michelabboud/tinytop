@@ -755,7 +755,7 @@ fn tool_definitions() -> Vec<JsonValue> {
         json!({
             "name": "get_history_sensors",
             "title": "Get Temperature History",
-            "description": "Return stored hardware sensor readings (temperatures in °C) over a recent window, oldest first. Empty unless thermals are enabled in Settings. When truncated is true, only the newest readings in the window are returned.",
+            "description": "Return stored hardware sensor readings (temp in °C, fan in RPM and pwm as raw 0–255) over a recent window, oldest first. Collection requires the corresponding sensor setting. When truncated is true, only the newest readings in the window are returned.",
             "annotations": read_only_annotations(),
             "inputSchema": {
                 "type": "object",

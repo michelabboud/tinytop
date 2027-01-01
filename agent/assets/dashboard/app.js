@@ -27,6 +27,8 @@ import {
   formatCount,
   describeGpuAdapter,
   formatGpuPercent,
+  displaySensors,
+  formatFanValue,
   formatSensorThreshold,
   formatSensorValue,
   formatSwapBytes,
@@ -40,6 +42,7 @@ import {
   classifySensorSubsystem,
   isCockpitLayout,
   isCoreLikeSensor,
+  isTemperatureSensor,
   formatPressureValue,
   formatResourceAttributes,
   historyWindowFor,
@@ -94,6 +97,7 @@ import {
   validateFilesystemSettings,
   validateOtelSettings,
   validateRetentionLadder,
+  validateFanSettings,
   validateThermalSettings,
   createSettingsFetch,
 } from "./ladder-rules.js";
@@ -275,6 +279,7 @@ const DEFAULT_DAEMON_SETTINGS = {
     headersEnvVar: "TINYTOP_OTEL_HEADERS",
     serviceName: "tinytop",
     resourceAttributes: {},
+    allSensors: false,
     disabledMetrics: [],
   },
   thermal: {
@@ -541,6 +546,9 @@ const elements = {
   thermalBarLegend: document.querySelector("#thermal-bar-legend"),
   thermalResetPeakButton: document.querySelector("#thermal-reset-peak-button"),
   thermalGroups: document.querySelector("#thermal-groups"),
+  fanReadings: document.querySelector("#fan-readings"),
+  fanCards: document.querySelector("#fan-cards"),
+  driveCapture: document.querySelector("#drive-capture"),
   thermalCollapseButton: document.querySelector("#thermal-collapse-button"),
   thermalModeButtons: [...document.querySelectorAll("[data-thermal-mode]")],
   thermalSortButtons: [...document.querySelectorAll("[data-thermal-sort]")],
@@ -697,9 +705,16 @@ const elements = {
   daemonOtelEndpoint: document.querySelector("#daemon-otel-endpoint"),
   daemonOtelIntervalSec: document.querySelector("#daemon-otel-interval-sec"),
   daemonOtelHeadersEnvVar: document.querySelector("#daemon-otel-headers-env-var"),
+  daemonOtelAllSensors: document.querySelector("#daemon-otel-all-sensors"),
   daemonOtelServiceName: document.querySelector("#daemon-otel-service-name"),
   daemonOtelResourceAttributes: document.querySelector("#daemon-otel-resource-attributes"),
   thermalSettingsGroup: document.querySelector("#thermal-settings-group"),
+  driveSettingsGroup: document.querySelector("#drive-settings-group"),
+  fanSettingsGroup: document.querySelector("#fan-settings-group"),
+  daemonDriveNvme: document.querySelector("#daemon-drive-nvme"),
+  daemonDriveSata: document.querySelector("#daemon-drive-sata"),
+  daemonFanEnabled: document.querySelector("#daemon-fan-enabled"),
+  daemonFanChips: document.querySelector("#daemon-fan-chips"),
   daemonThermalEnabled: document.querySelector("#daemon-thermal-enabled"),
   daemonThermalExtraChips: document.querySelector("#daemon-thermal-extra-chips"),
   webhookSettingsGroup: document.querySelector("#alerts-settings-group"),
@@ -900,6 +915,8 @@ function cloneSettings(settings = DEFAULT_DAEMON_SETTINGS) {
       resourceAttributes: { ...(settings.otel?.resourceAttributes ?? {}) },
       disabledMetrics: [...(settings.otel?.disabledMetrics ?? [])],
     },
+    ...(settings.driveTemps && { driveTemps: { ...settings.driveTemps } }),
+    ...(settings.fans && { fans: { ...settings.fans, chips: [...(settings.fans.chips ?? [])] } }),
     thermal: {
       ...settings.thermal,
       extraChips: [...(settings.thermal?.extraChips ?? [])],
@@ -1059,10 +1076,15 @@ function settingsFormControls() {
     elements.daemonOtelEndpoint,
     elements.daemonOtelIntervalSec,
     elements.daemonOtelHeadersEnvVar,
+    elements.daemonOtelAllSensors,
     elements.daemonOtelServiceName,
     elements.daemonOtelResourceAttributes,
     elements.daemonThermalEnabled,
     elements.daemonThermalExtraChips,
+    elements.daemonDriveNvme,
+    elements.daemonDriveSata,
+    elements.daemonFanEnabled,
+    elements.daemonFanChips,
     elements.daemonAlertsEnabled,
     elements.daemonAlertsWebhookUrl,
     elements.daemonAlertsHeadersEnvVar,
@@ -1568,6 +1590,7 @@ function openSettingsDialog() {
     persist: state.pendingSettingsTab === null,
   });
   void fetchMetricRegistry();
+  void refreshReleaseCheck();
   void loadAdvancedSettingsDocument();
 }
 
@@ -2869,17 +2892,48 @@ function renderGpus(gpus) {
   );
 }
 
+function buildFanCard(sensor) {
+  const card = document.createElement("article");
+  card.className = "thermal-card fan-card";
+  const kind = document.createElement("span");
+  kind.className = "thermal-chip-tag";
+  const chipIndex = /-(\d+)-(?:fan|pwm)\d+$/u.exec(sensor.stableId ?? "");
+  const chip = chipIndex ? `${sensor.chip} #${Number(chipIndex[1]) + 1}` : sensor.chip;
+  kind.textContent = `${chip} · ${sensor.kind === "pwm" ? "PWM duty" : "Fan speed"}`;
+  const value = document.createElement("strong");
+  value.className = "fan-value";
+  value.textContent = formatFanValue(sensor);
+  const label = document.createElement("span");
+  label.className = "thermal-label";
+  label.textContent = sensor.label || sensor.stableId;
+  label.title = label.textContent;
+  card.append(kind, value, label);
+  return card;
+}
+
 function renderThermals(sensors, options) {
   const opts = options ?? {};
-  const list = Array.isArray(sensors) ? sensors : [];
+  const readings = Array.isArray(sensors) ? sensors : [];
+  const list = readings.filter(isTemperatureSensor);
+  const fans = readings.filter((sensor) => formatFanValue(sensor) !== null);
   if (!elements.thermalPanel) return;
-  if (state) state.renderedSensors = list;
-  elements.thermalPanel.hidden = list.length === 0;
-  elements.thermalPanel.dataset.hasThermal = String(list.length > 0);
+  state.renderedSensors = readings;
+  const count = list.length + fans.length;
+  elements.thermalPanel.hidden = count === 0;
+  elements.thermalPanel.dataset.hasThermal = String(count > 0);
+  if (elements.fanReadings && elements.fanCards) {
+    elements.fanReadings.hidden = fans.length === 0;
+    elements.fanCards.replaceChildren(...fans.map(buildFanCard));
+  }
+  if (elements.driveCapture) {
+    const driveTime = list.find((sensor) => Number.isFinite(sensor.capturedAtMs))?.capturedAtMs;
+    elements.driveCapture.hidden = driveTime === undefined;
+    elements.driveCapture.textContent = driveTime === undefined ? "" : `Drive temperatures sampled at ${new Date(driveTime).toLocaleTimeString()}`;
+  }
   if (state.daemonSettings.enabledSections.overview === false || state.daemonSettings.enabledSections.thermals === false) {
     elements.thermalPanel.hidden = true;
   }
-  setText(elements.thermalCount, `${list.length} ${list.length === 1 ? "sensor" : "sensors"}`);
+  setText(elements.thermalCount, `${count} ${count === 1 ? "sensor" : "sensors"}`);
 
   const validModes = new Set(["cards", "grouped", "trends", "arcs", "leds"]);
   const viewMode = validModes.has(state.thermalViewMode) ? state.thermalViewMode : "cards";
@@ -2907,8 +2961,9 @@ function renderThermals(sensors, options) {
         state.thermalHistory.set(key, series);
       }
       const last = series[series.length - 1];
-      if (!last || nowMs - last.atMs >= 250 || last.value !== sensor.value) {
-        series.push({ atMs: nowMs, value: sensor.value });
+      const atMs = Number.isFinite(sensor.capturedAtMs) ? sensor.capturedAtMs : nowMs;
+      if (!last || atMs - last.atMs >= 250 || last.value !== sensor.value) {
+        series.push({ atMs, value: sensor.value });
         if (series.length > maxPts) series.shift();
       }
     }
@@ -2935,7 +2990,7 @@ function renderThermals(sensors, options) {
     }
     setText(elements.thermalSummary, parts.join(" · "));
   } else {
-    setText(elements.thermalSummary, "Live hardware temperatures, sorted by headroom.");
+    setText(elements.thermalSummary, fans.length ? "Fan speed and PWM duty · read only" : "Live hardware temperatures, sorted by headroom.");
   }
 
   elements.thermalPanel.classList?.toggle("thermal-panel--collapsed", collapsed);
@@ -2948,9 +3003,11 @@ function renderThermals(sensors, options) {
     elements.thermalCollapseButton.textContent = collapsed ? "Expand" : "Collapse";
   }
   for (const button of elements.thermalModeButtons ?? []) {
+    button.disabled = list.length === 0;
     button.setAttribute("aria-pressed", String(button.dataset?.thermalMode === viewMode));
   }
   for (const button of elements.thermalSortButtons ?? []) {
+    button.disabled = list.length === 0;
     button.setAttribute("aria-pressed", String(button.dataset?.thermalSort === sortMode));
   }
 
@@ -3913,7 +3970,7 @@ function renderSnapshotDetails(snapshot) {
   renderGpus(snapshot.gpus);
   // Stored samples carry sensors too; only the newest live one feeds the
   // session peak and the rolling sparkline.
-  renderThermals(snapshot.sensors, { record: snapshot.timestamp === state.lastSnapshot?.timestamp });
+  renderThermals(displaySensors(snapshot), { record: snapshot.timestamp === state.lastSnapshot?.timestamp });
   renderProcesses(snapshot.processes);
 }
 
@@ -4118,6 +4175,7 @@ function validateDaemonSettings(settings = collectDaemonSettingsFromForm()) {
   }
   if (state.thermalAvailable) {
     errors.push(...validateThermalSettings(settings.thermal));
+    if (settings.fans) errors.push(...validateFanSettings(settings.fans));
   }
   if (state.alertsAvailable) {
     errors.push(...validateAlertSettings(settings.alerts));
@@ -4217,7 +4275,11 @@ function resetSettingsForm() {
 }
 
 function restoreDefaultSettings() {
-  populateDaemonSettings(DEFAULT_DAEMON_SETTINGS, { resetBaseline: false });
+  populateDaemonSettings({
+    ...DEFAULT_DAEMON_SETTINGS,
+    ...(state.settingsBaseline?.driveTemps && { driveTemps: { nvme: false, sata: false } }),
+    ...(state.settingsBaseline?.fans && { fans: { enabled: false, chips: [] } }),
+  }, { resetBaseline: false });
   state.settingsDirty = true;
   renderSettingsDirtyIndicator();
   renderSettingsStatus("Factory defaults staged.");
@@ -4290,11 +4352,16 @@ function populateDaemonSettings(settings, { resetBaseline = true } = {}) {
     setControlValue(elements.daemonOtelEndpoint, nextSettings.otel.endpoint);
     setControlValue(elements.daemonOtelIntervalSec, nextSettings.otel.intervalSec);
     setControlValue(elements.daemonOtelHeadersEnvVar, nextSettings.otel.headersEnvVar);
+    setCheckboxValue(elements.daemonOtelAllSensors, nextSettings.otel.allSensors);
     setControlValue(elements.daemonOtelServiceName, nextSettings.otel.serviceName);
     setControlValue(elements.daemonOtelResourceAttributes, formatResourceAttributes(nextSettings.otel.resourceAttributes));
     state.otelResourceAttributeErrors = [];
   }
   if (state.thermalAvailable) {
+    setCheckboxValue(elements.daemonDriveNvme, nextSettings.driveTemps?.nvme ?? false);
+    setCheckboxValue(elements.daemonDriveSata, nextSettings.driveTemps?.sata ?? false);
+    setCheckboxValue(elements.daemonFanEnabled, nextSettings.fans?.enabled ?? false);
+    setControlValue(elements.daemonFanChips, formatThermalExtraChips(nextSettings.fans?.chips));
     setCheckboxValue(elements.daemonThermalEnabled, nextSettings.thermal.enabled);
     setControlValue(elements.daemonThermalExtraChips, formatThermalExtraChips(nextSettings.thermal.extraChips));
   }
@@ -4475,6 +4542,7 @@ function daemonSettingsControlManifest() {
       ["Interval seconds", elements.daemonOtelIntervalSec],
       ["Headers environment variable", elements.daemonOtelHeadersEnvVar],
       ["Service name", elements.daemonOtelServiceName],
+      ["Individual temperature channels", elements.daemonOtelAllSensors],
       ["Resource attributes", elements.daemonOtelResourceAttributes],
     );
     // The metric checkboxes are queried THROUGH this container, and
@@ -4487,6 +4555,12 @@ function daemonSettingsControlManifest() {
       ["Collect CPU thermals", elements.daemonThermalEnabled],
       ["Additional hwmon chips", elements.daemonThermalExtraChips],
     );
+    if (state.daemonSettings.driveTemps) {
+      entries.push(["NVMe temperatures", elements.daemonDriveNvme], ["SATA temperatures", elements.daemonDriveSata]);
+    }
+    if (state.daemonSettings.fans) {
+      entries.push(["Fan readings", elements.daemonFanEnabled], ["Fan chips", elements.daemonFanChips]);
+    }
   }
   if (state.alertsAvailable) {
     entries.push(
@@ -4573,6 +4647,9 @@ function syncRetentionLadderAvailability() {
   setHidden(elements.daemonRollupRetentionDaysDerived, !state.retentionLadderAvailable);
   setHidden(elements.otelSettingsGroup, !state.otelAvailable);
   setHidden(elements.thermalSettingsGroup, !state.thermalAvailable);
+  const isLinux = state.lastSnapshot?.identity?.platform === "linux";
+  setHidden(elements.driveSettingsGroup, !isLinux || !state.thermalAvailable || !state.daemonSettings?.driveTemps);
+  setHidden(elements.fanSettingsGroup, !isLinux || !state.thermalAvailable || !state.daemonSettings?.fans);
   setHidden(elements.webhookSettingsGroup, !state.alertsAvailable);
   setHidden(elements.interfacesSettingsGroup, !state.interfacesAvailable);
   setHidden(elements.exportSettingsGroup, !state.exportAvailable);
@@ -4770,6 +4847,7 @@ function collectDaemonSettingsFromForm() {
       endpoint: elements.daemonOtelEndpoint?.value ?? "",
       intervalSec: numberControlValue(elements.daemonOtelIntervalSec, 60),
       headersEnvVar: elements.daemonOtelHeadersEnvVar?.value ?? "",
+      allSensors: Boolean(elements.daemonOtelAllSensors?.checked),
       serviceName: elements.daemonOtelServiceName?.value ?? "",
       resourceAttributes: parsedAttributes.attributes,
       disabledMetrics: state.metricsAvailable
@@ -4851,6 +4929,15 @@ function collectDaemonSettingsFromForm() {
     retentionLadder,
     otel,
     thermal,
+    ...(state.thermalAvailable && state.daemonSettings.driveTemps && {
+      driveTemps: { nvme: Boolean(elements.daemonDriveNvme?.checked), sata: Boolean(elements.daemonDriveSata?.checked) },
+    }),
+    ...(state.thermalAvailable && state.daemonSettings.fans && {
+      fans: {
+        enabled: Boolean(elements.daemonFanEnabled?.checked),
+        chips: parseThermalExtraChips(elements.daemonFanChips?.value ?? ""),
+      },
+    }),
     alerts,
     interfaces,
     export: exportSettings,
@@ -5438,7 +5525,9 @@ async function fetchSnapshot() {
     const response = await fetch(apiPath("/api/snapshot"), { cache: "no-store" });
     if (!response.ok) throw new Error(`Snapshot failed with HTTP ${response.status}`);
     const snapshot = await response.json();
+    const platformChanged = state.lastSnapshot?.identity?.platform !== snapshot.identity?.platform;
     state.lastSnapshot = snapshot;
+    if (platformChanged) syncRetentionLadderAvailability();
     state.lastSnapshotAtMs = Date.now();
     if (snapshot?.sampler) {
       state.samplerHealth = snapshot.sampler;
@@ -6485,7 +6574,7 @@ elements.thermalExpandButton?.addEventListener("click", () => {
 elements.thermalResetPeakButton?.addEventListener("click", () => {
   state.thermalSessionMax.clear();
   for (const sensor of state.renderedSensors) {
-    if (Number.isFinite(sensor?.value)) {
+    if (isTemperatureSensor(sensor) && Number.isFinite(sensor.value)) {
       state.thermalSessionMax.set(sensorIdentityKey(sensor), sensor.value);
     }
   }
@@ -6898,7 +6987,7 @@ function buildCockpitStatusCard(snapshot) {
     kicker.append(badge, lbl);
     top.append(kicker, colSeg);
 
-    const sensors = Array.isArray(snapshot?.sensors) ? snapshot.sensors : [];
+    const sensors = displaySensors(snapshot).filter(isTemperatureSensor);
     const tSummary = summarizeSensors(sensors);
     const rootFs = snapshot ? rootFilesystem(snapshot.filesystems) : null;
     const lagText =
@@ -6925,7 +7014,7 @@ function buildCockpitStatusCard(snapshot) {
         tag: "THERMALS & DISK",
         title:
           sensors.length > 0
-            ? `${sensors.length} Sensors Cool · Drives OK`
+            ? `${sensors.length} temperature ${sensors.length === 1 ? "sensor" : "sensors"}`
             : rootFs
               ? `Root FS ${formatPercent(rootFs.usedPercent)} Used`
               : "Storage Nominal",
@@ -7244,6 +7333,9 @@ function buildCockpitThermalsPanel(snapshot) {
     state.cockpitThermalHover = false;
   };
 
+  const readings = displaySensors(snapshot);
+  const sensors = readings.filter(isTemperatureSensor);
+  const fans = readings.filter((sensor) => formatFanValue(sensor) !== null);
   const slideIndex = state.cockpitThermalSlide % COCKPIT_THERMAL_SLIDES.length;
   const ctrl = document.createElement("div");
   ctrl.className = "cockpit-car-ctrl";
@@ -7270,14 +7362,14 @@ function buildCockpitThermalsPanel(snapshot) {
   nextBtn.textContent = "▶";
   ctrl.append(prevBtn, dots, nextBtn);
 
-  card.append(buildCockpitCardHead(`Thermals · ${COCKPIT_THERMAL_SLIDES[slideIndex]}`, "thermals", ctrl));
-
-  const sensors = Array.isArray(snapshot?.sensors) ? snapshot.sensors : [];
-  if (sensors.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "cockpit-empty";
-    empty.textContent = "No thermal sensors reported on this host.";
-    card.append(empty);
+  const fanOnly = sensors.length === 0;
+  const title = fanOnly ? "Fans and PWM" : `Thermals · ${COCKPIT_THERMAL_SLIDES[slideIndex]}`;
+  card.append(buildCockpitCardHead(title, "thermals", fanOnly ? null : ctrl));
+  if (fanOnly) {
+    const grid = document.createElement("div");
+    grid.className = "cockpit-thermal-grid cockpit-fans";
+    grid.append(...fans.map(buildFanCard));
+    card.append(grid);
     return card;
   }
 
@@ -7352,6 +7444,10 @@ function buildCockpitThermalsPanel(snapshot) {
     const chosen = (filtered.length > 0 ? filtered : ordered).slice(0, 6);
     const grid = document.createElement("div");
     grid.className = "cockpit-thermal-grid";
+    if (slideIndex === 3 && fans.length > 0) {
+      grid.classList.add("cockpit-fans");
+      grid.append(...fans.map(buildFanCard));
+    }
     for (const s of chosen) grid.append(buildCockpitThermalCard(s));
     card.append(grid);
   }
@@ -7676,7 +7772,7 @@ function renderCockpit(snapshot) {
   }
 
   const gpus = Array.isArray(snapshot?.gpus) ? snapshot.gpus : [];
-  const sensors = Array.isArray(snapshot?.sensors) ? snapshot.sensors : [];
+  const sensors = displaySensors(snapshot);
   const primaryGpu = gpus[0] ?? null;
   const showGpu = sec.gpu !== false && primaryGpu !== null;
   const showStatus = sec.status !== false;
@@ -7684,7 +7780,8 @@ function renderCockpit(snapshot) {
   const showHistory = sec.history !== false;
   // Auto-collapse Thermals when the host reports zero thermal sensors (e.g. WSL/VMs)
   // so neighboring panels expand cleanly instead of leaving an empty placeholder box.
-  const showThermals = sec.thermals !== false && sensors.length > 0;
+  const showThermals = sec.thermals !== false &&
+    sensors.some((sensor) => isTemperatureSensor(sensor) || formatFanValue(sensor) !== null);
   const showProcesses = sec.processes !== false;
   const showSecondary = sec.filesystem !== false || sec.pressure !== false;
 
@@ -8252,6 +8349,82 @@ window.addEventListener("resize", () => {
   }
 });
 
+// The update preference is local to this daemon. Never send it through the
+// dashboard document, settings preview, import or export.
+const releaseCheck = {
+  group: document.querySelector("#updates-group"),
+  manual: document.querySelector("#update-check"),
+  daily: document.querySelector("#update-daily"),
+  result: document.querySelector("#update-result"),
+  message: document.querySelector("#update-message"),
+  notice: document.querySelector("#release-notice"),
+  link: document.querySelector("#update-release"),
+  lastSuccess: "",
+  busy: false,
+};
+
+function renderReleaseCheck(info) {
+  const { group, daily, result, notice, link } = releaseCheck;
+  setHidden(group, false);
+  daily.setAttribute("aria-checked", String(info.daily));
+  setText(daily, info.daily ? "Daily checks on" : "Daily checks off");
+  const labels = {
+    available: "Update available",
+    current: "Up to date",
+    ahead: "This build is newer than the latest release",
+    unchecked: "No successful check yet",
+    stale: "Previous result expired",
+  };
+  const last = info.lastSuccessMs ? " Last success " + new Date(info.lastSuccessMs).toLocaleString() + "." : "";
+  releaseCheck.lastSuccess = last;
+  const fresh = !info.failed && info.status !== "stale";
+  const versions = "Installed " + info.installed + (fresh && info.latest ? ", latest " + info.latest : "") + ".";
+  const label = info.failed ? "Last check failed" : labels[info.status];
+  setText(result, [label + ".", versions, info.method, last].filter(Boolean).join(" "));
+  const available = fresh && info.status === "available";
+  setText(notice, available ? "TinyTop " + info.latest + " available · Settings → General → Daemon" : "");
+  setHidden(notice, !available);
+  const validVersion = fresh && /^\d+\.\d+\.\d+$/u.test(info.latest);
+  setHidden(link, !validVersion);
+  if (validVersion) link.href = "https://github.com/michelabboud/tinytop/releases/tag/v" + info.latest;
+  else link.removeAttribute("href");
+}
+
+async function refreshReleaseCheck(action = "read") {
+  const ui = releaseCheck;
+  if (IS_EMBED_VIEW || !ui.group || ui.busy) return;
+  ui.busy = true;
+  ui.manual.disabled = ui.daily.disabled = true;
+  const read = action === "read";
+  const manual = action === "manual";
+  if (!read) setText(ui.message, manual ? "Checking GitHub…" : "Saving preference…");
+  try {
+    const url = apiPath(manual ? "/api/updates/check" : "/api/updates");
+    const response = read ? await fetch(url, { cache: "no-store" })
+      : await settingsFetch(url, manual ? { method: "POST", cache: "no-store" } : {
+        method: "PUT", cache: "no-store", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ daily: ui.daily.getAttribute("aria-checked") !== "true" }),
+      });
+    const info = await response.json();
+    if (!response.ok) throw new Error(info.error || "Update checks unavailable.");
+    renderReleaseCheck(info);
+    setText(ui.message, "");
+  } catch (error) {
+    if (!read || !ui.group.hidden) setText(ui.message, error instanceof Error ? error.message : "Update checks unavailable.");
+    if (read || manual) {
+      setHidden(ui.notice, true);
+      setHidden(ui.link, true);
+      setText(ui.result, "Current release status unavailable." + ui.lastSuccess);
+    }
+  } finally {
+    ui.busy = false;
+    ui.manual.disabled = ui.daily.disabled = false;
+  }
+}
+
+releaseCheck.manual?.addEventListener("click", () => refreshReleaseCheck("manual"));
+releaseCheck.daily?.addEventListener("click", () => refreshReleaseCheck("daily"));
+
 async function startDashboard() {
   const settings = await fetchSettings();
   applyInitialBrowserSettings(settings);
@@ -8260,6 +8433,12 @@ async function startDashboard() {
   await fetchHistoryCoverage();
   await fetchSnapshot();
   state.timer = window.setInterval(fetchSnapshot, state.pollMs);
+  if (!IS_EMBED_VIEW) {
+    void refreshReleaseCheck();
+    // Only read the daemon cache. The browser never asks GitHub directly.
+    const releaseCacheRefreshMs = 15 * 60 * 1000;
+    window.setInterval(() => refreshReleaseCheck(), releaseCacheRefreshMs);
+  }
 }
 
 startDashboard();

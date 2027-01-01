@@ -19,6 +19,8 @@
 
 TinyTop runs quietly on your own machine (`127.0.0.1`) so you can inspect live CPU, memory, swap, load, Disk & Network I/O, GPU, filesystems, processes, and multi-day history in your browser — with **no cloud account, no Docker stack, no external database, and no Node/Bun runtime required**.
 
+[Release checks](https://github.com/michelabboud/tinytop/blob/main/docs/guides/UPDATES.md) are off by default. Run `tinytop update check` to contact GitHub once, or choose daily checks in Settings → General → Daemon. Checks never install software.
+
 ---
 
 ## Install TinyTop
@@ -295,8 +297,26 @@ Disabled by default (`thermal.enabled = false`). Enable under **Settings → The
 ### Optional Local Threshold Webhook Alerts
 Disabled by default (`alerts.enabled = false`). Configure under **Settings → General → Alerts** with consecutive-tick gating, cooldown, recovery notifications, an environment-variable-only secret header (`headersEnvVar`), and a live **Send test alert** button (`POST /api/alerts/test`). Alerts watch CPU, RAM, load and pressure, every disk (`alerts.disks`, on by default), and if you turn on `alerts.temperature`, GPU temperature and with thermals on the hottest sensor of each chip.
 
+[Linux drive and cooling settings](https://github.com/michelabboud/tinytop/blob/main/docs/guides/SENSORS.md)
+let you enable NVMe, SATA and selected fan chips independently. They default
+to off. Reading a SATA sensor can keep a disk awake.
+
 ### Optional OpenTelemetry (OTLP/HTTP) Export
 Disabled by default (`otel.enabled = false`). Pushes `METRIC_REGISTRY` gauges (including CPU, memory, swap, load, filesystems, pressure, Disk I/O, and Network I/O) over OTLP HTTP/protobuf. Supply auth headers via a service environment variable such as `TINYTOP_OTEL_HEADERS="authorization=Bearer <token>"` (never stored in SQLite or config exports).
+
+Enabled exporters also send the following hardware gauges when readings exist.
+Disable individual names in Metrics. By default TinyTop reports the hottest
+temperature per chip or drive slot. Select individual channels in settings
+to report each one. Either mode exports up to 32 sensor readings plus up
+to eight GPUs in stable device order, at most 64 additional points per export.
+
+| Gauge | Unit | Reading |
+| --- | --- | --- |
+| `hw.temperature` | Cel | Chip, channel, drive or GPU temperature |
+| `hw.gpu.utilization` | 1 | Busy fraction |
+| `hw.gpu.memory.utilization` | 1 | Used fraction of known capacity |
+| `hw.gpu.memory.usage` | By | Current bytes in use |
+
 
 ### Headless Mode & Scheduled File / Remote Auto-Export
 Run `tinytop mode headless` (or `tinytop serve --headless`) to collect into SQLite with **zero TCP port bound**. Configure scheduled or one-shot exports directly in SQLite via `tinytop config set`:

@@ -1005,6 +1005,23 @@ h1 {
   transition: border-color 140ms ease, background 140ms ease;
 }
 
+.drive-capture,
+.fan-readings h3 {
+  margin: 0.5rem 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.thermal-card.fan-card {
+  --thermal-accent: var(--cyan);
+}
+
+.fan-value {
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
 .thermal-card--cool {
   --thermal-accent: var(--green);
 }
@@ -4925,6 +4942,10 @@ body[data-layout="wallboard"] .app-shell {
   flex: 1;
   min-height: 0;
   align-content: start;
+}
+
+.cockpit-fans {
+  overflow-y: auto;
 }
 
 .cockpit-t-card {

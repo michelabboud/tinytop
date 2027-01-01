@@ -160,6 +160,7 @@ export const THERMAL_SUBSYSTEM_LIMITS = Object.freeze({
   "CPU / PMU": Object.freeze({ warn: 85, crit: 95 }),
   GPU: Object.freeze({ warn: 80, crit: 88 }),
   "SoC / Die": Object.freeze({ warn: 90, crit: 100 }),
+  Drives: Object.freeze({ warn: 70, crit: 80 }),
   "Storage / NAND": Object.freeze({ warn: 70, crit: 80 }),
   Battery: Object.freeze({ warn: 45, crit: 55 }),
   "Power / VRM": Object.freeze({ warn: 90, crit: 110 }),
@@ -213,6 +214,41 @@ export function sensorThermalTierLabel(tier) {
   }
 }
 
+export function isTemperatureSensor(sensor) {
+  return sensor?.kind === "temp" || sensor?.kind === "temperature";
+}
+
+function driveKey(sensor) {
+  return /^drive-(?:nvme|sata)-.+-temp[0-9]+$/u.test(sensor?.stableId)
+    ? sensor.stableId.replace(/-temp[0-9]+$/u, "")
+    : null;
+}
+
+// The daemon expires this envelope when the next slow sample is due. Keep
+// the original capture time so a dashboard poll never creates a new reading.
+export function displaySensors(snapshot) {
+  const sensors = Array.isArray(snapshot?.sensors) ? snapshot.sensors : [];
+  const sample = snapshot?.driveSample;
+  if (!Number.isFinite(sample?.capturedAtMs) || !Array.isArray(sample.sensors)) return sensors;
+  const drives = sample.sensors.filter((sensor) => isTemperatureSensor(sensor) && driveKey(sensor));
+  const ids = new Set(drives.map((sensor) => sensor.stableId));
+  return [
+    ...sensors.filter((sensor) => !ids.has(sensor?.stableId)),
+    ...drives.map((sensor) => ({ ...sensor, capturedAtMs: sample.capturedAtMs })),
+  ];
+}
+
+const PWM_FULL_SCALE = 255;
+
+export function formatFanValue(sensor) {
+  if (!Number.isFinite(sensor?.value) || sensor.value < 0) return null;
+  if (sensor.kind === "fan") return `${sensor.value} RPM`;
+  if (sensor.kind === "pwm" && sensor.value <= PWM_FULL_SCALE) {
+    return `${Math.round(sensor.value * 100 / PWM_FULL_SCALE)}%`;
+  }
+  return null;
+}
+
 export function sensorIdentityKey(sensor) {
   if (typeof sensor?.stableId === "string" && sensor.stableId.length > 0) return sensor.stableId;
   const chip = typeof sensor?.chip === "string" && sensor.chip.length > 0 ? sensor.chip : "unknown";
@@ -223,6 +259,7 @@ export function sensorIdentityKey(sensor) {
 export function classifySensorSubsystem(sensor) {
   const chip = typeof sensor?.chip === "string" ? sensor.chip.trim() : "";
   const chipLower = chip.toLowerCase();
+  if (driveKey(sensor)) return "Drives";
   if (chip.length > 0 && !GENERIC_THERMAL_CHIPS.has(chipLower)) {
     return chip;
   }
@@ -306,7 +343,7 @@ export function shortCoreLabel(label, index) {
 
 export function sortSensorsByTemperature(sensors) {
   if (!Array.isArray(sensors) || sensors.length === 0) return [];
-  return [...sensors].sort((a, b) => {
+  return sensors.filter(isTemperatureSensor).sort((a, b) => {
     const aFinite = Number.isFinite(a?.value);
     const bFinite = Number.isFinite(b?.value);
     if (aFinite !== bFinite) return aFinite ? -1 : 1;
@@ -320,7 +357,7 @@ export function sortSensorsByTemperature(sensors) {
 export function sortSensorsForView(sensors, sortMode = "headroom") {
   if (sortMode === "temp") return sortSensorsByTemperature(sensors);
   if (!Array.isArray(sensors) || sensors.length === 0) return [];
-  return [...sensors].sort((a, b) => {
+  return sensors.filter(isTemperatureSensor).sort((a, b) => {
     const aRoom = sensorHeadroomC(a);
     const bRoom = sensorHeadroomC(b);
     if (aRoom !== bRoom) return aRoom - bRoom;
@@ -334,7 +371,7 @@ export function sortSensorsForView(sensors, sortMode = "headroom") {
 }
 
 export function summarizeSensors(sensors) {
-  const list = Array.isArray(sensors) ? sensors : [];
+  const list = Array.isArray(sensors) ? sensors.filter(isTemperatureSensor) : [];
   if (list.length === 0) {
     return { count: 0, peak: null, leastHeadroom: null, average: null, hotCount: 0, criticalCount: 0 };
   }
@@ -427,6 +464,7 @@ export function groupSensorsByChip(sensors) {
   if (!Array.isArray(sensors) || sensors.length === 0) return [];
   const groups = new Map();
   for (const sensor of sensors) {
+    if (!isTemperatureSensor(sensor)) continue;
     const chip = typeof sensor?.chip === "string" && sensor.chip.length > 0 ? sensor.chip : "unknown";
     if (!groups.has(chip)) groups.set(chip, []);
     groups.get(chip).push(sensor);
@@ -977,6 +1015,8 @@ export function settingsPutPayload(
     };
   } else {
     delete payload.thermal;
+    delete payload.driveTemps;
+    delete payload.fans;
   }
   return payload;
 }
@@ -984,7 +1024,7 @@ export function settingsPutPayload(
 const THERMAL_CHIP_ERROR = "thermal.extraChips entries must match ^[a-z0-9_]{1,32}$";
 const THERMAL_CHIP_COUNT_ERROR = "thermal.extraChips accepts at most 16 chip names";
 export const THERMAL_RESERVED_CHIP_ERROR =
-  "thermal.extraChips must not name a chip already reported elsewhere: amdgpu, i915, nvme";
+  "thermal.extraChips must not name a chip already reported elsewhere: amdgpu, i915";
 const THERMAL_RESERVED_CHIPS = new Set(["amdgpu", "i915", "nvme"]);
 
 function thermalChipDuplicateError(chip) {
@@ -998,10 +1038,22 @@ export function validateThermalSettings(thermal) {
   const seen = new Set();
   for (const chip of extraChips) {
     if (typeof chip !== "string" || !/^[a-z0-9_]{1,32}$/u.test(chip)) return [THERMAL_CHIP_ERROR];
+    if (chip === "nvme") return ["Use driveTemps.nvme instead of thermal.extraChips for nvme"];
     if (THERMAL_RESERVED_CHIPS.has(chip)) return [THERMAL_RESERVED_CHIP_ERROR];
     if (seen.has(chip)) return [thermalChipDuplicateError(chip)];
     seen.add(chip);
   }
+  return [];
+}
+
+export function validateFanSettings(fans) {
+  const chips = Array.isArray(fans?.chips) ? fans.chips : [];
+  if (fans?.enabled && chips.length === 0) return ["Enter at least one hwmon chip to collect fans."];
+  if (chips.length > 16) return ["fans.chips accepts at most 16 chip names"];
+  if (chips.some((chip) => typeof chip !== "string" || !/^[a-z0-9_]{1,32}$/u.test(chip))) {
+    return ["fans.chips entries must match ^[a-z0-9_]{1,32}$"];
+  }
+  if (new Set(chips).size !== chips.length) return ["fans.chips must contain distinct chip names"];
   return [];
 }
 
@@ -1958,11 +2010,20 @@ export function deriveStatusAlerts(snapshot, thresholds = {}, options = {}) {
     }
   }
 
-  const sensors = Array.isArray(snapshot.sensors) ? snapshot.sensors : [];
+  const sensors = [];
+  const worstDriveChannels = new Map();
+  for (const sensor of displaySensors(snapshot)) {
+    if (!isTemperatureSensor(sensor) || !Number.isFinite(sensor.value)) continue;
+    const drive = driveKey(sensor);
+    if (!drive) sensors.push(sensor);
+    else if (!worstDriveChannels.has(drive) || sensorHeadroomC(sensor) < sensorHeadroomC(worstDriveChannels.get(drive))) {
+      worstDriveChannels.set(drive, sensor);
+    }
+  }
+  sensors.push(...worstDriveChannels.values());
   const historyMap = options.thermalHistory;
   const thermalAlerts = [];
   for (const sensor of sensors) {
-    if (!sensor || sensor.kind !== "temperature" || !Number.isFinite(Number(sensor.value))) continue;
     const temp = Number(sensor.value);
     const limits = sensorEffectiveLimits(sensor);
     const tier = sensorHeadroomTier(sensor);
@@ -1979,7 +2040,7 @@ export function deriveStatusAlerts(snapshot, thresholds = {}, options = {}) {
         ? `over ${Math.round(limits.crit)}°C crit`
         : `${Math.round(headroom)}°C headroom left`;
       thermalAlerts.push({
-        id: `thermal-${key}`,
+        id: `thermal-${driveKey(sensor) ?? key}`,
         sev,
         label: `${label} ${Math.round(temp)}°C`,
         title: sev === "crit" ? `${label} · Over Critical` : sev === "warn" ? `${label} · Running Hot` : `${label} · Warming Fast`,

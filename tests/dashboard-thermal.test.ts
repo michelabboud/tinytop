@@ -86,6 +86,7 @@ function thermalRenderer(overrides: Record<string, unknown> = {}) {
   const body = new FakeElement("div");
   const barLegend = new FakeElement("div");
   const groups = new FakeElement("div");
+  const fanCards = new FakeElement("div");
   const collapseButton = new FakeElement("button");
   const cardsModeButton = new FakeElement("button");
   cardsModeButton.dataset.thermalMode = "cards";
@@ -110,6 +111,8 @@ function thermalRenderer(overrides: Record<string, unknown> = {}) {
     thermalBody: body,
     thermalBarLegend: barLegend,
     thermalGroups: groups,
+    fanCards,
+    fanReadings: new FakeElement("section"),
     thermalCollapseButton: collapseButton,
     thermalModeButtons: [cardsModeButton, groupedModeButton, trendsModeButton, arcsModeButton, ledsModeButton],
     thermalSortButtons: [headroomSortButton, tempSortButton],
@@ -141,6 +144,8 @@ function thermalRenderer(overrides: Record<string, unknown> = {}) {
     "state",
     "document",
     "setText",
+    "isTemperatureSensor",
+    "formatFanValue",
     "classifySensorSubsystem",
     "formatSensorThreshold",
     "formatSensorValue",
@@ -160,12 +165,14 @@ function thermalRenderer(overrides: Record<string, unknown> = {}) {
     "summarizeSensors",
     "THERMAL_TOP_CARD_LIMIT",
     "THERMAL_HISTORY_MAX_POINTS",
-    `${extractFunction(source, "renderThermals")}; return renderThermals;`,
+    `${extractFunction(source, "buildFanCard")}; ${extractFunction(source, "renderThermals")}; return renderThermals;`,
   )(
     elements,
     state,
     document,
     setText,
+    rules.isTemperatureSensor,
+    rules.formatFanValue,
     rules.classifySensorSubsystem,
     rules.formatSensorThreshold,
     rules.formatSensorValue,
@@ -188,6 +195,7 @@ function thermalRenderer(overrides: Record<string, unknown> = {}) {
   ) as (sensors?: unknown[], options?: Record<string, unknown>) => void;
   return {
     render,
+    fanCards,
     panel,
     summary,
     count,
@@ -341,10 +349,25 @@ describe("dashboard thermal formatting rules", () => {
 });
 
 describe("dashboard thermal settings rules", () => {
-  test.each(["amdgpu", "i915", "nvme"])("rejects reserved non-CPU chip %s inline", (chip) => {
+  test.each(["amdgpu", "i915"])("rejects reserved non-CPU chip %s inline", (chip) => {
     expect(rules.validateThermalSettings({ enabled: true, extraChips: [chip] })).toEqual([
-      "thermal.extraChips must not name a chip already reported elsewhere: amdgpu, i915, nvme",
+      "thermal.extraChips must not name a chip already reported elsewhere: amdgpu, i915",
     ]);
+  });
+
+  test("points NVMe users to the separate opt-in and validates fan chip names", () => {
+    expect(rules.validateThermalSettings({ extraChips: ["nvme"] })).toEqual([
+      "Use driveTemps.nvme instead of thermal.extraChips for nvme",
+    ]);
+    expect(rules.validateFanSettings({ enabled: false, chips: [] })).toEqual([]);
+    expect(rules.validateFanSettings({ enabled: true, chips: ["amdgpu", "nct6775"] })).toEqual([]);
+    for (const chips of [[], ["nct", "nct"], ["../hwmon"], Array.from({length: 17}, (_, i) => "c" + i)]) {
+      expect(rules.validateFanSettings({ enabled: true, chips })).toHaveLength(1);
+    }
+    const settings = { thermal: { enabled: false, extraChips: [] }, driveTemps: { nvme: true, sata: false },
+      fans: { enabled: true, chips: ["nct6775"] } };
+    expect(rules.settingsPutPayload(settings, false, false, true)).toEqual(settings);
+    expect(rules.settingsPutPayload(settings, false, false, false)).toEqual({});
   });
 
   test("still accepts an ordinary explicitly configured CPU chip", () => {
@@ -441,7 +464,7 @@ describe("dashboard thermal DOM contracts", () => {
     expect(html).toContain('id="daemon-thermal-extra-chips"');
     expect(html).toContain('id="thermal-status"');
     expect(app).toContain(
-      "renderThermals(snapshot.sensors, { record: snapshot.timestamp === state.lastSnapshot?.timestamp })",
+      "renderThermals(displaySensors(snapshot), { record: snapshot.timestamp === state.lastSnapshot?.timestamp })",
     );
     expect(app).toContain("renderThermalCoverage(coverage?.thermal)");
     expect(styles).toContain(".thermal-panel");
@@ -520,6 +543,59 @@ describe("dashboard thermal DOM contracts", () => {
     expect(withClass(groups, "thermal-bar-tick--warn")).toHaveLength(5);
     expect(withClass(groups, "thermal-bar-tick--crit")).toHaveLength(5);
     expect(expandWrap.hidden).toBe(true);
+  });
+
+  test("pairs cooling cards by adapter on a dual GPU machine", () => {
+    const { render, fanCards } = thermalRenderer();
+    render([0, 1].flatMap((gpu) => ["fan", "pwm"].map((kind) => ({
+      stableId: `hwmon-amdgpu-${gpu}-${kind}1`, chip: "amdgpu", kind, value: 100,
+    }))));
+    const tags = withClass(fanCards, "thermal-chip-tag").map((node) => node.textContent);
+    expect(tags.sort()).toEqual(["amdgpu #1 · Fan speed", "amdgpu #1 · PWM duty",
+      "amdgpu #2 · Fan speed", "amdgpu #2 · PWM duty"]);
+  });
+
+  test("keeps fan and PWM values out of temperature summaries, headroom, bars and session peaks", () => {
+    const { render, fanCards, groups, panel, summary, state } = thermalRenderer();
+    const fans = [
+      { kind: "fan", chip: "board", label: "Fan", value: 1200 },
+      { kind: "fan", chip: "board", label: "Idle", value: 0 },
+      { kind: "pwm", chip: "board", label: "Duty", value: 128 },
+      { kind: "pwm", chip: "board", label: "Full", value: 255 },
+      { kind: "pwm", chip: "board", label: "Off", value: 0 },
+    ];
+    const all = [...fans, ...sheepSensors, { kind: "power", value: 999 }];
+    expect(rules.summarizeSensors(all)).toEqual(rules.summarizeSensors(sheepSensors));
+    expect(rules.groupSensorsByChip(all)).toEqual(rules.groupSensorsByChip(sheepSensors));
+    expect(rules.sortSensorsByTemperature(all)).toEqual(rules.sortSensorsByTemperature(sheepSensors));
+    for (const mode of ["cards", "grouped", "leds", "arcs", "trends"]) {
+      state.thermalViewMode = mode;
+      render(all);
+      expect(withClass(fanCards, "fan-value").map((node) => node.textContent)).toEqual([
+        "1200 RPM", "0 RPM", "50%", "100%", "0%",
+      ]);
+      expect(state.thermalSessionMax.size).toBe(5);
+      expect(summary.textContent).toContain("Avg 52.0 °C");
+    }
+    render(fans);
+    expect(panel.hidden).toBe(false);
+    expect(groups.children).toHaveLength(0);
+    render([]);
+    expect(panel.hidden).toBe(true);
+    expect(fanCards.children).toHaveLength(0);
+  });
+
+  test("deduplicates drive snapshots and plots each slow sample once", () => {
+    const sensor = { stableId: "drive-nvme-0000_01_00_0-temp1", kind: "temp", chip: "nvme", value: 70 };
+    const driveSample = { capturedAtMs: 1000, sensors: [sensor] };
+    const list = rules.displaySensors({ sensors: [sensor], driveSample });
+    expect(list).toEqual(rules.displaySensors({ sensors: [], driveSample }));
+    expect(list).toHaveLength(1);
+    expect(rules.groupSensorsForDisplay(list)[0].name).toBe("Drives");
+    const { render, state } = thermalRenderer();
+    render(list, { nowMs: 2000 });
+    render(list, { nowMs: 3000 });
+    expect(state.thermalHistory.get(sensor.stableId)).toEqual([{ atMs: 1000, value: 70 }]);
   });
 
   test("supports all five thermal views (Cards, Grouped + Core Strip, Trends, Arcs, LEDs), Show all, and Collapse", () => {

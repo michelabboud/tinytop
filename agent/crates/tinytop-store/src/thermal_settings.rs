@@ -6,7 +6,7 @@ use crate::StoreError;
 
 /// Chips excluded from the collector's `extraChips` allow-list: `amdgpu` and
 /// `i915` already feed `gpus[].temperatureC` (ADR 0022/0025), while `nvme`
-/// belongs to the parent sensors plan's later disk-temperature slice.
+/// belongs to the separate drive temperature reader (ADR 0062).
 pub const RESERVED_EXTRA_CHIPS: [&str; 3] = ["amdgpu", "i915", "nvme"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,13 +17,66 @@ pub struct ThermalSettings {
     pub extra_chips: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DriveTemps {
+    pub nvme: bool,
+    pub sata: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Fans {
+    pub enabled: bool,
+    pub chips: Vec<String>,
+}
+
+impl Fans {
+    pub fn validate(&self) -> Result<(), StoreError> {
+        if self.enabled && self.chips.is_empty() {
+            return Err(StoreError::Validation(
+                "fans.chips requires at least one chip when enabled".into(),
+            ));
+        }
+        if self.chips.len() > MAX_CHIPS {
+            return Err(StoreError::Validation(
+                "fans.chips accepts at most 16 chip names".into(),
+            ));
+        }
+        let mut seen = HashSet::new();
+        for chip in &self.chips {
+            if !valid_chip(chip) {
+                return Err(StoreError::Validation(
+                    "fans.chips entries must match ^[a-z0-9_]{1,32}$".into(),
+                ));
+            }
+            if !seen.insert(chip) {
+                return Err(StoreError::Validation(format!(
+                    "fans.chips contains duplicate chip name {chip:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+const MAX_CHIPS: usize = 16;
+const MAX_CHIP_LEN: usize = 32;
+
+fn valid_chip(chip: &str) -> bool {
+    (1..=MAX_CHIP_LEN).contains(&chip.len())
+        && chip
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
 impl ThermalSettings {
     pub fn default_for_serde() -> Self {
         Self::default()
     }
 
     pub fn validate(&self) -> Result<(), StoreError> {
-        if self.extra_chips.len() > 16 {
+        if self.extra_chips.len() > MAX_CHIPS {
             return Err(StoreError::Validation(
                 "thermal.extraChips accepts at most 16 chip names".to_string(),
             ));
@@ -31,19 +84,19 @@ impl ThermalSettings {
 
         let mut seen = HashSet::with_capacity(self.extra_chips.len());
         for chip in &self.extra_chips {
-            if chip.is_empty()
-                || chip.len() > 32
-                || !chip
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-            {
+            if !valid_chip(chip) {
                 return Err(StoreError::Validation(
                     "thermal.extraChips entries must match ^[a-z0-9_]{1,32}$".to_string(),
                 ));
             }
+            if chip == "nvme" {
+                return Err(StoreError::Validation(
+                    "Use driveTemps.nvme instead of thermal.extraChips for nvme".into(),
+                ));
+            }
             if RESERVED_EXTRA_CHIPS.contains(&chip.as_str()) {
                 return Err(StoreError::Validation(
-                    "thermal.extraChips must not name a chip already reported elsewhere: amdgpu, i915, nvme"
+                    "thermal.extraChips must not name a chip already reported elsewhere: amdgpu, i915"
                         .to_string(),
                 ));
             }
@@ -129,13 +182,60 @@ mod tests {
     #[test]
     fn reserved_extra_chip_names_are_rejected() {
         // Break caught: thermal overrides duplicate temperatures reported by dedicated surfaces.
-        let message = "thermal.extraChips must not name a chip already reported elsewhere: amdgpu, i915, nvme";
-        for value in ["amdgpu", "i915", "nvme"] {
+        let message =
+            "thermal.extraChips must not name a chip already reported elsewhere: amdgpu, i915";
+        assert_eq!(
+            validation_message(&ThermalSettings {
+                enabled: true,
+                extra_chips: vec!["nvme".into()]
+            }),
+            "Use driveTemps.nvme instead of thermal.extraChips for nvme"
+        );
+        for value in ["amdgpu", "i915"] {
             let settings = ThermalSettings {
                 enabled: true,
                 extra_chips: vec![value.to_string()],
             };
             assert_eq!(validation_message(&settings), message, "{value}");
+        }
+    }
+
+    #[test]
+    fn independent_hardware_options_round_trip_and_survive_old_imports() {
+        let previous = DashboardSettings::default();
+        let mut settings = previous.clone();
+        settings.drive_temps.sata = true;
+        settings.fans.enabled = true;
+        settings.fans.chips.push("amdgpu".into());
+        let wire = serde_json::to_value(export_document(&settings, 1, "test")).unwrap();
+        assert_eq!(
+            wire["settings"]["driveTemps"],
+            json!({"sata":true,"nvme":false})
+        );
+        assert_eq!(
+            DashboardSettings::from_document(wire["settings"].clone(), None).unwrap(),
+            settings
+        );
+        assert_eq!(
+            DashboardSettings::changed_keys(&previous, &settings),
+            ["driveTemps", "fans"]
+        );
+        let mut old = serde_json::to_value(&previous).unwrap();
+        for key in ["fans", "driveTemps"] {
+            old.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(
+            DashboardSettings::from_document(old, Some(&settings)).unwrap(),
+            settings
+        );
+        for invalid in [
+            vec![],
+            vec!["invalid/path"],
+            vec!["chip", "chip"],
+            vec!["foo"; 17],
+        ] {
+            settings.fans.chips = invalid.into_iter().map(String::from).collect();
+            assert!(settings.validate().is_err());
         }
     }
 

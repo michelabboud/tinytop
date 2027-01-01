@@ -65,3 +65,6 @@ This directory tracks architectural decisions that are expensive to reverse or l
 | [0059](0059-packwatch.md) | Accepted for planning (2026-12-29) | PackWatch peers exchange observations and decide locally. |
 | [0060](0060-packwatch-snapshots.md) | Accepted (2026-12-30) | Opt-in PackWatch snapshots remain separate from telemetry. |
 | [0061](0061-local-recovery.md) | Accepted (2026-12-30) | Local service recovery requires explicit consent and durable limits. |
+| [0062](0062-linux-drives-and-fans.md) | Accepted (2027-01-01) | Linux drive slot identity, independent opt-ins and read-only fan sensors. |
+| [0063](0063-update-detection.md) | Accepted (2027-01-01) | Local consent for release checks stays outside imported settings. |
+| [0064](0064-bounded-hardware-metrics.md) | Accepted (2027-01-01) | Bounded temperature and GPU gauges with stable device IDs. |

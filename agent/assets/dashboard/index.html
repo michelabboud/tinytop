@@ -19,6 +19,7 @@
           <div class="brand-copy">
             <h1>TinyTop</h1>
             <p class="daemon-version" id="daemon-version">Detecting collector</p>
+            <p class="daemon-version" id="release-notice" hidden></p>
             <div class="runtime-chip-row">
               <span class="runtime-pill" id="runtime-summary">Detecting</span>
               <span class="runtime-reason" id="runtime-reason">Waiting for runtime details</span>
@@ -351,10 +352,15 @@
               </span>
               <button type="button" class="thermal-reset-peak-button" id="thermal-reset-peak-button">Reset peak</button>
             </div>
+            <p class="drive-capture" id="drive-capture" hidden></p>
             <div class="thermal-groups" id="thermal-groups"></div>
             <div class="thermal-expand-wrap" id="thermal-expand-wrap" hidden>
               <button type="button" class="mini-button secondary thermal-expand-button" id="thermal-expand-button"></button>
             </div>
+            <section class="fan-readings" id="fan-readings" aria-labelledby="fan-heading" hidden>
+              <h3 id="fan-heading">Fans and PWM</h3>
+              <div class="thermal-cards" id="fan-cards"></div>
+            </section>
           </div>
         </section>
 
@@ -696,6 +702,16 @@
                     <input id="daemon-include-container-mounts" type="checkbox" role="switch" />
                     <span>Include container mounts</span>
                   </label>
+                </fieldset>
+                <fieldset class="settings-group daemon-settings-group" id="updates-group" hidden>
+                  <legend class="settings-legend">TinyTop updates</legend>
+                  <p class="settings-help">Checks contact GitHub for release metadata. Nothing is installed. These actions take effect immediately on this machine and require its settings token.</p>
+                  <button class="mini-button secondary" type="button" id="update-check">Check for updates</button>
+                  <button class="mini-button secondary" type="button" id="update-daily" role="switch" aria-checked="false">Daily checks off</button>
+                  <p class="settings-help settings-runtime-note" id="update-result" role="status"></p>
+                  <p class="settings-help settings-runtime-note" id="update-message" role="status"></p>
+                  <a id="update-release" target="_blank" rel="noreferrer" hidden>View release on GitHub</a>
+                  <a href="https://github.com/michelabboud/tinytop/blob/main/INSTALL.md#upgrade" target="_blank" rel="noreferrer">Upgrade guide</a>
                 </fieldset>
                 <fieldset class="settings-group daemon-settings-group" id="interfaces-settings-group" hidden>
                   <legend class="settings-legend">Interfaces &amp; API<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-general-interfaces" aria-label="About interfaces and API">?</button></legend>
@@ -1190,6 +1206,10 @@
                 <input id="daemon-otel-service-name" type="text" />
               </label>
               <label class="settings-wide-field">
+                <input id="daemon-otel-all-sensors" type="checkbox" />
+                <span>Export individual temperature channels (up to 32) instead of the hottest per chip</span>
+              </label>
+              <label class="settings-wide-field">
                 <span>Resource attributes</span>
                 <textarea id="daemon-otel-resource-attributes" class="settings-wide-field" placeholder="key=value, one per line"></textarea>
               </label>
@@ -1224,6 +1244,30 @@
                 <textarea id="daemon-thermal-extra-chips" placeholder="Comma- or newline-separated chip names"></textarea>
               </label>
               <p class="settings-help settings-runtime-note">coretemp and k10temp are built in. Add only trusted CPU chip names that match lowercase letters, numbers, or underscores.</p>
+            </fieldset>
+            <fieldset class="settings-group" id="drive-settings-group" hidden>
+              <legend>Drive temperatures · Linux</legend>
+              <label class="toggle-row">
+                <input id="daemon-drive-nvme" type="checkbox" role="switch" />
+                <span>NVMe temperatures</span>
+              </label>
+              <label class="toggle-row">
+                <input id="daemon-drive-sata" type="checkbox" role="switch" aria-describedby="drive-sata-note" />
+                <span>SATA temperatures</span>
+              </label>
+              <p class="settings-help settings-runtime-note" id="drive-sata-note">Drive readings use the detail interval. SATA needs the drivetemp module. Reading it may wake sleeping disks or delay spin-down. Remove drivetemp from Additional hwmon chips to stop legacy reads too.</p>
+            </fieldset>
+            <fieldset class="settings-group" id="fan-settings-group" hidden>
+              <legend>Fan speed and PWM · Linux</legend>
+              <label class="toggle-row">
+                <input id="daemon-fan-enabled" type="checkbox" role="switch" />
+                <span>Read fan speed and PWM duty</span>
+              </label>
+              <label class="settings-wide-field">
+                <span>Fan chips</span>
+                <textarea id="daemon-fan-chips" placeholder="For example, nct6798, amdgpu" aria-describedby="fan-chip-note"></textarea>
+              </label>
+              <p class="settings-help settings-runtime-note" id="fan-chip-note">Enter up to 16 hwmon chip names, separated by commas or new lines. Read-only monitoring never changes fan speed.</p>
             </fieldset>
             </div>
 

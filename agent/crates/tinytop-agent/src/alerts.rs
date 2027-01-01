@@ -96,6 +96,29 @@ impl AlertEvaluator {
         self.metrics.clear();
     }
 
+    /// Fast ticks without a drive sample do not constitute either a recovery
+    /// or a breach. Forget an old streak after an entire missed detail cycle,
+    /// including across a suspend where no intervening ticks ran.
+    fn expire_drives(&mut self, settings: &DashboardSettings, now_ms: i64, poll_ms: u64) {
+        let stale_after_ms = settings
+            .retention_ladder
+            .detail_interval_sec
+            .saturating_mul(MS_PER_SEC)
+            .max(i64::try_from(poll_ms).unwrap_or(i64::MAX))
+            .saturating_mul(2);
+        self.metrics.retain(|(metric, resource), state| {
+            if *metric != "temperature" {
+                return true;
+            }
+            let enabled = match resource.as_deref() {
+                Some(id) if id.starts_with("drive-sata-") => settings.drive_temps.sata,
+                Some(id) if id.starts_with("drive-nvme-") => settings.drive_temps.nvme,
+                _ => return true,
+            };
+            enabled && now_ms.saturating_sub(state.last_seen_ms) < stale_after_ms
+        });
+    }
+
     pub(crate) fn evaluate(
         &mut self,
         settings: &AlertSettings,
@@ -140,8 +163,14 @@ impl AlertEvaluator {
         let keep_ms = cooldown_ms.max(ABSENT_STATE_MS);
         // A metric that was switched off starts afresh when it is switched on
         // again, instead of reporting a recovery from long ago.
-        self.metrics.retain(|(metric, _), state| {
-            is_watched(settings, metric) && now_ms.saturating_sub(state.last_seen_ms) <= keep_ms
+        self.metrics.retain(|(metric, resource), state| {
+            // Drive freshness has its own deadline based on actual collection cadence.
+            let drive = *metric == "temperature"
+                && resource
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("drive-nvme-") || r.starts_with("drive-sata-"));
+            is_watched(settings, metric)
+                && (drive || now_ms.saturating_sub(state.last_seen_ms) <= keep_ms)
         });
         events
     }
@@ -213,12 +242,14 @@ impl AlertRuntime {
         settings: &DashboardSettings,
         snapshot: &SystemSnapshot,
         now_ms: i64,
+        poll_ms: u64,
     ) {
         let events = {
             let mut evaluator = self
                 .evaluator
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            evaluator.expire_drives(settings, now_ms, poll_ms);
             let readings = readings_from(snapshot, &settings.thresholds, &settings.alerts);
             evaluator.evaluate(&settings.alerts, &readings, now_ms)
         };
@@ -420,6 +451,52 @@ mod tests {
 
     fn cpu(value: Option<f64>) -> Vec<Reading> {
         vec![Reading::percent("cpu", value, 90)]
+    }
+
+    #[test]
+    fn overnight_drive_gap_never_reports_a_false_recovery() {
+        let mut config = DashboardSettings {
+            alerts: settings(2, 60, true),
+            ..Default::default()
+        };
+        config.alerts.temperature = true;
+        config.drive_temps.nvme = true;
+        config.retention_ladder.detail_interval_sec = 15;
+        let actual_poll_ms = 60_000;
+        let mut evaluator = AlertEvaluator::default();
+        let drive = |value| {
+            [Reading {
+                metric: "temperature",
+                resource: Some("drive-nvme-1".into()),
+                sensor: None,
+                unit: "°C",
+                critical: 80.,
+                value: Some(value),
+            }]
+        };
+        assert!(
+            evaluator
+                .evaluate(&config.alerts, &drive(81.), 0)
+                .is_empty()
+        );
+        evaluator.expire_drives(&config, 30_000, actual_poll_ms);
+        assert!(evaluator.evaluate(&config.alerts, &[], 30_000).is_empty());
+        evaluator.expire_drives(&config, 60_000, actual_poll_ms);
+        assert_eq!(
+            evaluator
+                .evaluate(&config.alerts, &drive(83.), 60_000)
+                .len(),
+            1
+        );
+        evaluator.expire_drives(&config, 8 * ABSENT_STATE_MS, actual_poll_ms);
+        assert!(
+            evaluator
+                .evaluate(&config.alerts, &drive(46.), 8 * ABSENT_STATE_MS)
+                .is_empty()
+        );
+        config.drive_temps.nvme = false;
+        evaluator.expire_drives(&config, 8 * ABSENT_STATE_MS + 1, actual_poll_ms);
+        assert!(evaluator.metrics.is_empty());
     }
 
     #[test]
@@ -764,7 +841,7 @@ mod tests {
         settings.thresholds.disk_critical = 95;
 
         let runtime = Arc::new(AlertRuntime::new());
-        runtime.process_snapshot(&settings, &snapshot, 1_000);
+        runtime.process_snapshot(&settings, &snapshot, 1_000, 1_000);
         tokio::time::timeout(Duration::from_secs(10), async {
             while runtime.lock_status().sent_count < DISKS as u64 {
                 tokio::time::sleep(Duration::from_millis(10)).await;

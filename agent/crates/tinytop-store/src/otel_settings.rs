@@ -27,6 +27,8 @@ pub struct OtelSettings {
     pub headers_env_var: String,
     pub service_name: String,
     #[serde(default)]
+    pub all_sensors: bool,
+    #[serde(default)]
     pub disabled_metrics: Vec<String>,
     #[serde(default)]
     pub resource_attributes: BTreeMap<String, String>,
@@ -41,6 +43,7 @@ impl Default for OtelSettings {
             interval_sec: 60,
             headers_env_var: "TINYTOP_OTEL_HEADERS".to_string(),
             service_name: "tinytop".to_string(),
+            all_sensors: false,
             disabled_metrics: Vec::new(),
             resource_attributes: BTreeMap::new(),
         }
@@ -222,10 +225,30 @@ mod tests {
                 interval_sec: 60,
                 headers_env_var: "TINYTOP_OTEL_HEADERS".to_string(),
                 service_name: "tinytop".to_string(),
+                all_sensors: false,
                 disabled_metrics: Vec::new(),
                 resource_attributes: BTreeMap::new(),
             }
         );
+    }
+
+    #[test]
+    fn legacy_import_preserves_explicit_channel_selection() {
+        let mut previous = DashboardSettings::default();
+        previous.otel.all_sensors = true;
+        let mut document = json!(DashboardSettings::default());
+        document["otel"]
+            .as_object_mut()
+            .unwrap()
+            .remove("allSensors");
+        let selected = DashboardSettings::from_document(document, Some(&previous)).unwrap();
+        assert!(selected.otel.all_sensors);
+        let round_trip = DashboardSettings::from_document(json!(selected), None).unwrap();
+        assert!(round_trip.otel.all_sensors);
+        let cleared =
+            DashboardSettings::from_document(json!(DashboardSettings::default()), Some(&previous))
+                .unwrap();
+        assert!(!cleared.otel.all_sensors);
     }
 
     #[test]
