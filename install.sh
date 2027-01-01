@@ -489,6 +489,12 @@ main() {
     xattr -d com.apple.quarantine "$dest_bin" >/dev/null 2>&1 || true
   fi
 
+  # A digest-specific, empty directory records installer provenance. mkdir
+  # never follows or replaces an existing entry. It grants no update authority.
+  receipt="$INSTALL_DIR/.tinytop-install-sh-$VERIFIED_SHA256"
+  if ! (umask 077 && mkdir "$receipt") 2>/dev/null && [ ! -d "$receipt" ]; then
+    warn "Could not record the optional install.sh receipt. Update checks may show an unknown installer."
+  fi
   say "Verified SHA-256 (${VERIFIED_SHA256})"
   say "Installed TinyTop to: ${dest_bin}"
 

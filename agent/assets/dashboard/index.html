@@ -19,6 +19,7 @@
           <div class="brand-copy">
             <h1>TinyTop</h1>
             <p class="daemon-version" id="daemon-version">Detecting collector</p>
+            <p class="daemon-version" id="release-notice" hidden></p>
             <div class="runtime-chip-row">
               <span class="runtime-pill" id="runtime-summary">Detecting</span>
               <span class="runtime-reason" id="runtime-reason">Waiting for runtime details</span>
@@ -696,6 +697,16 @@
                     <input id="daemon-include-container-mounts" type="checkbox" role="switch" />
                     <span>Include container mounts</span>
                   </label>
+                </fieldset>
+                <fieldset class="settings-group daemon-settings-group" id="updates-group" hidden>
+                  <legend class="settings-legend">TinyTop updates</legend>
+                  <p class="settings-help">Checks contact GitHub for release metadata. Nothing is installed. These actions take effect immediately on this machine and require its settings token.</p>
+                  <button class="mini-button secondary" type="button" id="update-check">Check for updates</button>
+                  <button class="mini-button secondary" type="button" id="update-daily" role="switch" aria-checked="false">Daily checks off</button>
+                  <p class="settings-help settings-runtime-note" id="update-result" role="status"></p>
+                  <p class="settings-help settings-runtime-note" id="update-message" role="status"></p>
+                  <a id="update-release" target="_blank" rel="noreferrer" hidden>View release on GitHub</a>
+                  <a href="https://github.com/michelabboud/tinytop/blob/main/INSTALL.md#upgrade" target="_blank" rel="noreferrer">Upgrade guide</a>
                 </fieldset>
                 <fieldset class="settings-group daemon-settings-group" id="interfaces-settings-group" hidden>
                   <legend class="settings-legend">Interfaces &amp; API<button class="settings-help-toggle" type="button" aria-expanded="false" aria-controls="help-general-interfaces" aria-label="About interfaces and API">?</button></legend>

@@ -16,6 +16,7 @@ pub mod private_files;
 pub mod retention_ladder;
 pub mod settings_transfer;
 pub mod thermal_settings;
+pub mod update;
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},

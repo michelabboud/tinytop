@@ -14,7 +14,9 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Query, RawQuery, Request, State, rejection::JsonRejection},
+    extract::{
+        ConnectInfo, DefaultBodyLimit, Query, RawQuery, Request, State, rejection::JsonRejection,
+    },
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -381,6 +383,7 @@ pub(crate) struct AppState {
     settings_token: Arc<Result<SettingsToken, String>>,
     pub(crate) otel: Arc<Mutex<OtelStatus>>,
     pub(crate) alerts: Arc<AlertRuntime>,
+    updates: Arc<crate::update::Checks>,
     pub(crate) latest_snapshot: Arc<watch::Sender<Option<Arc<SystemSnapshot>>>>,
     sampler_health: Arc<std::sync::Mutex<SamplerHealthState>>,
 }
@@ -732,6 +735,7 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
         settings_token: Arc::clone(&settings_token),
         otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
         alerts: Arc::new(AlertRuntime::new()),
+        updates: Arc::default(),
         latest_snapshot: Arc::new(latest_snapshot),
         sampler_health: Arc::new(std::sync::Mutex::new(SamplerHealthState::new(
             options.poll_ms,
@@ -779,6 +783,12 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             shutdown_rx.clone(),
         ),
         spawn_auto_export_loop_with_shutdown(state.clone(), shutdown_rx.clone()),
+        tokio::spawn(
+            state
+                .updates
+                .clone()
+                .run(state.store.clone(), shutdown_rx.clone()),
+        ),
         crate::hub_link::spawn_with_collector(
             state.store.clone(),
             state.latest_snapshot.subscribe(),
@@ -815,9 +825,12 @@ pub async fn serve(mut options: ServeOptions) -> Result<(), ServeError> {
             }
         }
 
-        axum::serve(listener, app)
-            .with_graceful_shutdown(stopped)
-            .await
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(stopped)
+        .await
     } else {
         println!("TinyTop Rust daemon running in headless mode (no dashboard listener bound)");
         println!("History database: {}", options.sqlite_url);
@@ -872,6 +885,16 @@ fn router(state: AppState) -> Router {
         )
         .route("/api/otel/metrics", get(get_otel_metrics))
         .route(
+            "/api/updates",
+            put(set_daily_checks)
+                .route_layer(needs_token.clone())
+                .get(update_status),
+        )
+        .route(
+            "/api/updates/check",
+            post(check_updates).route_layer(needs_token.clone()),
+        )
+        .route(
             "/api/alerts/test",
             post(post_alert_test).route_layer(needs_token.clone()),
         )
@@ -919,6 +942,64 @@ fn router(state: AppState) -> Router {
         ))
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
         .with_state(state)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DailyChecks {
+    daily: bool,
+}
+
+fn update_error(status: StatusCode, message: &str) -> Response {
+    no_store((status, Json(json!({"error":message}))))
+}
+
+async fn update_status(State(state): State<AppState>) -> Response {
+    match state.updates.status(&state.store).await {
+        Ok(value) => no_store(Json(value)),
+        Err(error) => update_error(StatusCode::SERVICE_UNAVAILABLE, error),
+    }
+}
+
+async fn set_daily_checks(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Json(choice): Json<DailyChecks>,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return update_error(
+            StatusCode::FORBIDDEN,
+            "Change update checks from the local dashboard.",
+        );
+    }
+    if state
+        .store
+        .set_daily_updates_enabled(choice.daily)
+        .await
+        .is_err()
+    {
+        return update_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Could not save update preferences.",
+        );
+    }
+    update_status(State(state)).await
+}
+
+async fn check_updates(
+    State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Response {
+    if !peer.ip().is_loopback() {
+        return update_error(
+            StatusCode::FORBIDDEN,
+            "Run update checks from the local dashboard.",
+        );
+    }
+    if let Err(error) = state.updates.check(&state.store, true).await {
+        return update_error(StatusCode::SERVICE_UNAVAILABLE, error);
+    }
+    update_status(State(state)).await
 }
 
 fn is_external_api_gated_path(path: &str) -> bool {
@@ -3167,6 +3248,7 @@ pub(crate) mod tests {
             interfaces: Arc::new(InterfaceRuntime::new(&settings, false, false)),
             otel: Arc::new(Mutex::new(OtelStatus::from_settings(&settings.otel))),
             alerts: Arc::new(AlertRuntime::new()),
+            updates: Arc::default(),
             latest_snapshot: Arc::new(latest_snapshot),
             sampler_health: Arc::new(std::sync::Mutex::new(SamplerHealthState::new(
                 u64::try_from(settings.poll_interval_ms).unwrap_or(1_500),
@@ -5954,6 +6036,47 @@ pub(crate) mod tests {
             let (status, body) = request_json(router(state.clone()), uri).await;
             assert_eq!(status, StatusCode::OK, "{uri}: {body}");
         }
+    }
+
+    #[tokio::test]
+    async fn update_checks_require_local_operator_and_token() {
+        let (_fixture, state) = test_state("update-local").await;
+        for (method, path) in [("PUT", "/api/updates"), ("POST", "/api/updates/check")] {
+            for (peer, token, expected) in [
+                ("127.0.0.1:1234", "", StatusCode::UNAUTHORIZED),
+                ("192.0.2.1:1234", TEST_SETTINGS_TOKEN, StatusCode::FORBIDDEN),
+            ] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(SETTINGS_TOKEN_HEADER, token)
+                    .body(Body::from(r#"{"daily":true}"#))
+                    .unwrap();
+                let response = router(state.clone()).oneshot(request).await.unwrap();
+                assert_eq!(response.status(), expected);
+            }
+        }
+        assert!(!state.store.daily_updates_enabled().await.unwrap());
+        let request = Request::builder()
+            .method("PUT")
+            .uri("/api/updates")
+            .extension(ConnectInfo("127.0.0.1:1234".parse::<SocketAddr>().unwrap()))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(SETTINGS_TOKEN_HEADER, TEST_SETTINGS_TOKEN)
+            .body(Body::from(r#"{"daily":true}"#))
+            .unwrap();
+        assert_eq!(
+            router(state.clone())
+                .oneshot(request)
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert!(state.store.daily_updates_enabled().await.unwrap());
+        state.store.close().await.unwrap();
     }
 
     #[tokio::test]

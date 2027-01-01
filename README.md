@@ -19,6 +19,8 @@
 
 TinyTop runs quietly on your own machine (`127.0.0.1`) so you can inspect live CPU, memory, swap, load, Disk & Network I/O, GPU, filesystems, processes, and multi-day history in your browser — with **no cloud account, no Docker stack, no external database, and no Node/Bun runtime required**.
 
+[Release checks](docs/guides/UPDATES.md) are off by default. Run `tinytop update check` to contact GitHub once, or choose daily checks in Settings → General → Daemon. Checks never install software.
+
 ---
 
 ## Install TinyTop

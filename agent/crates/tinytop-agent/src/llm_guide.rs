@@ -51,6 +51,7 @@ const COMPACT_GUIDE: &str = r#"# tinytop for agents
 ## Core rules for agents
 
 - **Read-only by default:** Never call `PUT /api/settings`, `POST /api/settings/import`, `db reset`, `db vacuum`, or kill processes unless the owner explicitly asks.
+- **Check for updates:** `tinytop update check --json` contacts GitHub once when explicitly requested. It never installs anything. Daily checks are disabled by default.
 - **No secret leakage:** Never read or print webhook/OTel secret env vars (`TINYTOP_OTEL_HEADERS`, alert header secrets). Settings/exports store env-var names only.
 - **Loopback safety & interface switches:** `serve` refuses non-loopback binds (`0.0.0.0`, LAN IPs) unless `--allow-remote` or `TINYTOP_ALLOW_REMOTE=1` is explicitly passed. `/mcp` rejects non-loopback browser `Origin` headers with `403`. MCP (`interfaces.mcpEnabled`) and External JSON API (`interfaces.externalApiEnabled`, dashboard-only mode when off) can be toggled live in Settings or hard-disabled via `--no-mcp`, `--no-api`, and `--no-dashboard`.
 - **Port collisions:** Default ports are `4274` (Linux/WSL/macOS) and `4275` (Windows). Use `port check --pick-free` or `serve --auto-port` (`4277..4324`) when occupied by another process; keep `4274` when `status == "tinytop"`.

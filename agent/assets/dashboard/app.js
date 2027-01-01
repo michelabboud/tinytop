@@ -1568,6 +1568,7 @@ function openSettingsDialog() {
     persist: state.pendingSettingsTab === null,
   });
   void fetchMetricRegistry();
+  void refreshReleaseCheck();
   void loadAdvancedSettingsDocument();
 }
 
@@ -4990,6 +4991,12 @@ function restartPollingTimer() {
   if (!state.timer) return;
   window.clearInterval(state.timer);
   state.timer = window.setInterval(fetchSnapshot, state.pollMs);
+  if (!IS_EMBED_VIEW) {
+    void refreshReleaseCheck();
+    // Only read the daemon cache. The browser never asks GitHub directly.
+    const releaseCacheRefreshMs = 15 * 60 * 1000;
+    window.setInterval(() => refreshReleaseCheck(), releaseCacheRefreshMs);
+  }
 }
 
 async function responseErrorMessage(response, fallback) {
@@ -8252,6 +8259,73 @@ window.addEventListener("resize", () => {
   }
 });
 
+// The update preference is local to this daemon. Never send it through the
+// dashboard document, settings preview, import or export.
+const releaseCheck = {
+  group: document.querySelector("#updates-group"),
+  manual: document.querySelector("#update-check"),
+  daily: document.querySelector("#update-daily"),
+  result: document.querySelector("#update-result"),
+  message: document.querySelector("#update-message"),
+  notice: document.querySelector("#release-notice"),
+  link: document.querySelector("#update-release"),
+  busy: false,
+};
+
+function renderReleaseCheck(info) {
+  const { group, daily, result, notice, link } = releaseCheck;
+  setHidden(group, false);
+  daily.setAttribute("aria-checked", String(info.daily));
+  setText(daily, info.daily ? "Daily checks on" : "Daily checks off");
+  const labels = {
+    available: "Update available",
+    current: "Up to date",
+    ahead: "This build is newer than the latest release",
+    unchecked: "No successful check yet",
+  };
+  const last = info.lastSuccessMs ? " Last success " + new Date(info.lastSuccessMs).toLocaleString() + "." : "";
+  const versions = "Installed " + info.installed + (info.latest ? ", latest " + info.latest : "") + ".";
+  setText(result, [info.failed ? "Last check failed." : "", labels[info.status] + ".", versions, info.method, last].filter(Boolean).join(" "));
+  const available = info.status === "available" && !info.failed;
+  setText(notice, available ? "TinyTop " + info.latest + " available · Settings → General → Daemon" : "");
+  setHidden(notice, !available);
+  const validVersion = /^\d+\.\d+\.\d+$/u.test(info.latest);
+  setHidden(link, !validVersion);
+  if (validVersion) link.href = "https://github.com/michelabboud/tinytop/releases/tag/v" + info.latest;
+  else link.removeAttribute("href");
+}
+
+async function refreshReleaseCheck(action = "read") {
+  const ui = releaseCheck;
+  if (IS_EMBED_VIEW || !ui.group || ui.busy) return;
+  ui.busy = true;
+  ui.manual.disabled = ui.daily.disabled = true;
+  const read = action === "read";
+  const manual = action === "manual";
+  if (!read) setText(ui.message, manual ? "Checking GitHub…" : "Saving preference…");
+  try {
+    const url = apiPath(manual ? "/api/updates/check" : "/api/updates");
+    const response = read ? await fetch(url, { cache: "no-store" })
+      : await settingsFetch(url, manual ? { method: "POST", cache: "no-store" } : {
+        method: "PUT", cache: "no-store", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ daily: ui.daily.getAttribute("aria-checked") !== "true" }),
+      });
+    const info = await response.json();
+    if (!response.ok) throw new Error(info.error || "Update checks unavailable.");
+    renderReleaseCheck(info);
+    setText(ui.message, "");
+  } catch (error) {
+    if (!read || !ui.group.hidden) setText(ui.message, error instanceof Error ? error.message : "Update checks unavailable.");
+    if (manual) setHidden(ui.notice, true);
+  } finally {
+    ui.busy = false;
+    ui.manual.disabled = ui.daily.disabled = false;
+  }
+}
+
+releaseCheck.manual?.addEventListener("click", () => refreshReleaseCheck("manual"));
+releaseCheck.daily?.addEventListener("click", () => refreshReleaseCheck("daily"));
+
 async function startDashboard() {
   const settings = await fetchSettings();
   applyInitialBrowserSettings(settings);
@@ -8260,6 +8334,12 @@ async function startDashboard() {
   await fetchHistoryCoverage();
   await fetchSnapshot();
   state.timer = window.setInterval(fetchSnapshot, state.pollMs);
+  if (!IS_EMBED_VIEW) {
+    void refreshReleaseCheck();
+    // Only read the daemon cache. The browser never asks GitHub directly.
+    const releaseCacheRefreshMs = 15 * 60 * 1000;
+    window.setInterval(() => refreshReleaseCheck(), releaseCacheRefreshMs);
+  }
 }
 
 startDashboard();
