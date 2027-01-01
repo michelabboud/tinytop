@@ -5,6 +5,10 @@ on:
     paths:
       - "agent/**"
       - "tests/**"
+      - "scripts/prefix-qa.*"
+      - "scripts/*update-proof.py"
+      - "scripts/process-ui-qa.mjs"
+      - "scripts/measure-device-history.py"
       - "scripts/ci-windows-shutdown.py"
       - "scripts/packwatch-native-qa.py"
       - ".github/workflows/workspace-qa.yml"
@@ -78,3 +82,31 @@ jobs:
       - name: Build packaged crates without uploading
         if: runner.os == 'Linux' && (success() || failure())
         run: cargo publish --workspace --locked --registry crates-io --dry-run
+
+      - name: Profile a populated SQLite writer and mixed device retention
+        if: runner.os == 'Linux' && (success() || failure())
+        run: |
+          set -euo pipefail
+          python3 ../scripts/test-update-proof.py
+          test "$(df --output=avail -k . | tail -1)" -gt 4194304
+          cargo test --locked -j 2 -p tinytop-store --test ladder_maintenance profile_populated_history_writer -- --ignored --nocapture
+          python3 ../scripts/measure-device-history.py
+
+      - name: Check compact process controls and settings behind nginx and Caddy
+        if: runner.os == 'Linux' && (success() || failure())
+        working-directory: .
+        run: |
+          set -euo pipefail
+          qa="$(mktemp -d "$RUNNER_TEMP/prefix.XXXXXXXX")"
+          sudo apt-get update -qq
+          (
+            cd "$qa"
+            apt-get download nginx caddy
+            for pkg in ./*.deb; do dpkg-deb -x "$pkg" "$qa"; done
+          )
+          npm install --prefix "$qa" --ignore-scripts --no-audit --no-fund playwright@1.61.1
+          export NODE_PATH="$qa/node_modules"
+          export CHROME_BIN="$(command -v google-chrome)"
+          test -x "$CHROME_BIN"
+          node scripts/process-ui-qa.mjs
+          python3 scripts/prefix-qa.py agent/target/debug/tinytop --nginx "$qa/usr/sbin/nginx" --caddy "$qa/usr/bin/caddy"

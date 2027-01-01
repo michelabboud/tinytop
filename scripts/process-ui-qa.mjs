@@ -52,6 +52,12 @@ try {
   const header = panel.locator("th[aria-sort]");
   assert.equal(await header.getAttribute("aria-sort"), "descending");
   assert.equal(await header.innerText().then(text => text.toUpperCase()), "CPU");
+  for (const density of ["comfortable", "compact"]) {
+    await panel.locator("#process-density").selectOption(density);
+    assert.equal(await panel.getAttribute("data-density"), density);
+    assert.equal(await header.getAttribute("aria-sort"), "descending");
+    assert.equal((await header.innerText()).toUpperCase(), "CPU");
+  }
   assert.equal(await panel.locator("td.gpu-cell").isVisible(), true);
   const layout = await panel.locator(".table-wrap").evaluate(node => ({
     visible: node.clientWidth,

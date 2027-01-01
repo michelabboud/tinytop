@@ -106,3 +106,17 @@ gh attestation verify "$binary" --repo michelabboud/tinytop \
 Require the approved native asset name, size and digest too. Verify that
 altering one byte of a disposable copy fails verification. Keep installation
 disabled until the proof and rollback drills in ADR 0067 have real receipts.
+
+For the local Linux qualification drill use Python 3.11 or newer with
+the already downloaded reviewed asset. Supply the highest accepted version
+as the floor. The script stages a private copy, checks the original proof,
+changes one byte in the copy and reruns verification. Neither file executes.
+
+```sh
+python3 scripts/qualify-update-proof.py "$binary" --version "${tag#v}" \
+  --installed "$installed" --floor "$floor" --commit "$commit" \
+  --digest "$sha256" --size "$bytes"
+```
+
+Record both diagnostics. A missing tool, network failure or inconclusive
+negative control cannot count toward installation approval.

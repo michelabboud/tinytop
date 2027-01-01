@@ -2731,7 +2731,7 @@ function filteredProcesses(processes) {
   });
 }
 
-function syncProcessSortButtons(sort = state.processSort) {
+function syncProcessSortButtons(sort) {
   for (const button of elements.processSortButtons) {
     const active = button.dataset.processSort === sort.key;
     const header = button.closest("th");
@@ -5023,7 +5023,6 @@ function syncProcessControls() {
   setControlValue(elements.processSearch, state.processFilter);
   setControlValue(elements.processDensity, state.processDensity);
   if (elements.processPanel) elements.processPanel.dataset.density = state.processDensity;
-  syncProcessSortButtons();
 }
 
 function applyInitialBrowserSettings(settings) {
